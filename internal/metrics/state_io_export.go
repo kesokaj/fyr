@@ -510,6 +510,7 @@ func exportSanitizedVerdicts(ctx context.Context, db sqlQueryer, repoID string, 
 		args = append(args, sinceMS)
 	}
 	q := `SELECT ts, COALESCE(repo_id, ''), target, model, COALESCE(worker_model, ''), COALESCE(worker_session_id, ''), fallback_reason, criterion_hash, verdict, ` +
+		coalesceCol(cols, "", "failure_cause", "''") + `, ` +
 		coalesceCol(cols, "", "panel_id", "''") + `, ` + coalesceCol(cols, "", "panel_round", "0") + `, ` + coalesceCol(cols, "", "panel_seat", "0") + `, ` + coalesceCol(cols, "", "consensus_policy", "''") + `, ` + coalesceCol(cols, "", "row_kind", "'single'") + ` FROM judge_verdicts`
 	if len(conds) > 0 {
 		q += ` WHERE ` + strings.Join(conds, ` AND `)
@@ -527,13 +528,23 @@ func scanSanitizedVerdicts(ctx context.Context, db sqlQueryer, q string, args []
 	var out []JudgeVerdictRow
 	for rows.Next() {
 		var r JudgeVerdictRow
-		if err := rows.Scan(&r.TS, &r.RepoID, &r.Target, &r.Model, &r.WorkerModel, &r.WorkerSessionID, &r.FallbackReason, &r.CriterionHash, &r.Verdict, &r.PanelID, &r.PanelRound, &r.PanelSeat, &r.ConsensusPolicy, &r.RowKind); err != nil {
+		if err := rows.Scan(&r.TS, &r.RepoID, &r.Target, &r.Model, &r.WorkerModel, &r.WorkerSessionID, &r.FallbackReason, &r.CriterionHash, &r.Verdict, &r.FailureCause, &r.PanelID, &r.PanelRound, &r.PanelSeat, &r.ConsensusPolicy, &r.RowKind); err != nil {
 			return nil, err
 		}
 		r.RepoID, r.Target = clipSanitizedText(r.RepoID, 256), clipSanitizedText(r.Target, 256)
 		r.Model, r.WorkerModel = clipSanitizedText(r.Model, 128), clipSanitizedText(r.WorkerModel, 128)
 		r.WorkerSessionID, r.CriterionHash = clipSanitizedText(r.WorkerSessionID, 128), clipSanitizedText(r.CriterionHash, 128)
 		r.FallbackReason, r.Verdict = clipSanitizedText(r.FallbackReason, 400), clipSanitizedText(r.Verdict, 32)
+		switch strings.ToLower(strings.TrimSpace(r.FailureCause)) {
+		case FailureCauseSemantic:
+			r.FailureCause = FailureCauseSemantic
+		case FailureCauseDeniedActions:
+			r.FailureCause = FailureCauseDeniedActions
+		case FailureCauseSchemaTransport:
+			r.FailureCause = FailureCauseSchemaTransport
+		default:
+			r.FailureCause = ""
+		}
 		r.PanelID, r.ConsensusPolicy = clipSanitizedText(r.PanelID, 128), clipSanitizedText(r.ConsensusPolicy, 32)
 		r.PanelRound, r.PanelSeat = max(0, r.PanelRound), max(0, r.PanelSeat)
 		if r.RowKind = strings.ToLower(clipSanitizedText(r.RowKind, 32)); r.RowKind == "" {

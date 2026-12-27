@@ -51,11 +51,11 @@ func TestSchemaV15ToV16(t *testing.T) {
 	}
 	s15.Close()
 
-	// 2. Reopen at v16: existing rows keep -1 / 0 defaults.
+	// 2. Reopen at current schema (v17): existing rows keep -1 / 0 defaults.
 	migrations = saved
 	s16 := openT(t, dbPath)
-	if got := s16.meta(t, "schema"); got != "16" {
-		t.Fatalf("upgraded schema = %q, want 16", got)
+	if got := s16.meta(t, "schema"); got != "17" {
+		t.Fatalf("upgraded schema = %q, want 17", got)
 	}
 	var legacySkill int
 	if err := s16.db.QueryRow(`SELECT skill_loaded FROM trials WHERE run = 'v15/row/1'`).Scan(&legacySkill); err != nil || legacySkill != -1 {
@@ -132,17 +132,17 @@ func TestSchemaV15ToV16(t *testing.T) {
 		t.Fatalf("InsertBackgroundRun v16: %v", err)
 	}
 
-	// 5. Export / import round-trip + v15 NDJSON backward compat + schema 17 refusal.
+	// 5. Export / import round-trip + v15 NDJSON backward compat + schema 18 refusal.
 	exp, err := ExportSanitizedState(s16, "", now.Add(-time.Hour))
 	if err != nil {
 		t.Fatalf("ExportSanitizedState: %v", err)
 	}
-	if exp.Schema != 16 {
-		t.Fatalf("exp.Schema = %d, want 16", exp.Schema)
+	if exp.Schema != 17 {
+		t.Fatalf("exp.Schema = %d, want 17", exp.Schema)
 	}
 	dest := openT(t, filepath.Join(dir, "dest.db"))
-	if _, err := ImportSanitizedState(dest, SanitizedMetricsExport{Schema: 17}, false); !errors.Is(err, ErrNewerSchema) {
-		t.Fatalf("ImportSanitizedState(schema 17) = %v, want ErrNewerSchema", err)
+	if _, err := ImportSanitizedState(dest, SanitizedMetricsExport{Schema: 18}, false); !errors.Is(err, ErrNewerSchema) {
+		t.Fatalf("ImportSanitizedState(schema 18) = %v, want ErrNewerSchema", err)
 	}
 	if cnt, err := ImportSanitizedState(dest, exp, false); err != nil || cnt.Trials != 6 || cnt.BackgroundRuns != 2 {
 		t.Fatalf("ImportSanitizedState v16 = (%+v, %v), want 6 trials and 2 background_runs", cnt, err)
@@ -193,11 +193,11 @@ func TestSchemaV15ToV16(t *testing.T) {
 		t.Fatalf("invalid import rows = (%+v, %v), want 0 inserted / 2 skipped", badCnt, err)
 	}
 
-	// 6. Future schema 17 refused untouched.
+	// 6. Future schema 18 refused untouched.
 	if _, err := s16.db.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s16.db.Exec(`UPDATE meta SET value = '17' WHERE key = 'schema'`); err != nil {
+	if _, err := s16.db.Exec(`UPDATE meta SET value = '18' WHERE key = 'schema'`); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s16.db.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`); err != nil {
@@ -208,15 +208,15 @@ func TestSchemaV15ToV16(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if s17, err := Open(dbPath); err == nil {
-		s17.Close()
-		t.Fatal("Open accepted schema 17")
+	if s18, err := Open(dbPath); err == nil {
+		s18.Close()
+		t.Fatal("Open accepted schema 18")
 	} else if !errors.Is(err, ErrNewerSchema) {
-		t.Fatalf("schema 17 err = %v, want ErrNewerSchema", err)
+		t.Fatalf("schema 18 err = %v, want ErrNewerSchema", err)
 	}
 	after, err := os.ReadFile(dbPath)
 	if err != nil || !bytes.Equal(before, after) {
-		t.Fatalf("refused schema 17 store was modified (err=%v)", err)
+		t.Fatalf("refused schema 18 store was modified (err=%v)", err)
 	}
 }
 

@@ -11,8 +11,15 @@ import (
 	"github.com/kesokaj/fyr/internal/trail"
 )
 
+// Allowed JudgeVerdictRow.FailureCause values (schema 17+, D5).
+const (
+	FailureCauseSemantic        = "semantic"
+	FailureCauseDeniedActions   = "denied_actions"
+	FailureCauseSchemaTransport = "schema_transport"
+)
+
 // JudgeVerdictRow records one cross-family gate or judge verdict in metrics.db
-// (schema 9+, extended in schema 11 with repo_id/worker attribution and schema 15 with panel metadata).
+// (schema 9+, extended in schema 11 with repo_id/worker attribution, schema 15 with panel metadata, and schema 17 with failure_cause).
 type JudgeVerdictRow struct {
 	ID              int64  `json:"id,omitempty"`
 	TS              int64  `json:"ts"`
@@ -25,6 +32,7 @@ type JudgeVerdictRow struct {
 	FallbackReason  string `json:"fallback_reason"`
 	CriterionHash   string `json:"criterion_hash"`
 	Verdict         string `json:"verdict"`
+	FailureCause    string `json:"failure_cause,omitempty"`
 	PanelID         string `json:"panel_id,omitempty"`
 	PanelRound      int    `json:"panel_round,omitempty"`
 	PanelSeat       int    `json:"panel_seat,omitempty"`
@@ -60,8 +68,8 @@ func (s *Store) RecordJudgeVerdict(row JudgeVerdictRow) error {
 		return err
 	}
 	_, err = s.db.Exec(
-		`INSERT INTO judge_verdicts(ts, project_root, repo_id, target, model, worker_model, worker_session_id, fallback_reason, criterion_hash, verdict, panel_id, panel_round, panel_seat, consensus_policy, row_kind) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		norm.TS, norm.ProjectRoot, norm.RepoID, norm.Target, norm.Model, norm.WorkerModel, norm.WorkerSessionID, norm.FallbackReason, norm.CriterionHash, norm.Verdict, norm.PanelID, norm.PanelRound, norm.PanelSeat, norm.ConsensusPolicy, norm.RowKind,
+		`INSERT INTO judge_verdicts(ts, project_root, repo_id, target, model, worker_model, worker_session_id, fallback_reason, criterion_hash, verdict, failure_cause, panel_id, panel_round, panel_seat, consensus_policy, row_kind) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		norm.TS, norm.ProjectRoot, norm.RepoID, norm.Target, norm.Model, norm.WorkerModel, norm.WorkerSessionID, norm.FallbackReason, norm.CriterionHash, norm.Verdict, norm.FailureCause, norm.PanelID, norm.PanelRound, norm.PanelSeat, norm.ConsensusPolicy, norm.RowKind,
 	)
 	return err
 }
@@ -92,10 +100,46 @@ func normalizeJudgeVerdictRow(r JudgeVerdictRow) (JudgeVerdictRow, error) {
 	r.WorkerSessionID = clipPrintable(r.WorkerSessionID, 128)
 	r.Target = clipPrintable(r.Target, 256)
 	r.FallbackReason = clipPrintable(r.FallbackReason, 400)
+	if err := normalizeJudgeFailureCause(&r); err != nil {
+		return JudgeVerdictRow{}, err
+	}
 	if err := normalizeJudgePanelFields(&r); err != nil {
 		return JudgeVerdictRow{}, err
 	}
 	return r, nil
+}
+
+func normalizeJudgeFailureCause(r *JudgeVerdictRow) error {
+	raw := strings.TrimSpace(r.FailureCause)
+	fc := strings.ToLower(raw)
+	switch fc {
+	case "", FailureCauseSemantic, FailureCauseDeniedActions, FailureCauseSchemaTransport:
+	default:
+		return fmt.Errorf("metrics: judge_verdicts: invalid failure_cause %q", clipPrintable(raw, 64))
+	}
+	v := strings.ToUpper(strings.TrimSpace(r.Verdict))
+	switch v {
+	case "PASS", "ESCALATE":
+		if fc != "" {
+			return fmt.Errorf("metrics: judge_verdicts: %s verdict forbids failure_cause %q", v, fc)
+		}
+	case "ERROR":
+		if fc == "" {
+			fc = FailureCauseSchemaTransport
+		} else if fc != FailureCauseSchemaTransport {
+			return fmt.Errorf("metrics: judge_verdicts: ERROR verdict forbids failure_cause %q", fc)
+		}
+	case "FAIL":
+		if fc != "" && fc != FailureCauseSemantic && fc != FailureCauseDeniedActions {
+			return fmt.Errorf("metrics: judge_verdicts: FAIL verdict forbids failure_cause %q", fc)
+		}
+	default:
+		if fc != "" {
+			return fmt.Errorf("metrics: judge_verdicts: verdict %q forbids failure_cause %q", v, fc)
+		}
+	}
+	r.FailureCause = fc
+	return nil
 }
 
 func normalizeJudgePanelFields(r *JudgeVerdictRow) error {
@@ -146,11 +190,16 @@ func isSystemTempPath(slash string) bool {
 // aggregation), scratch/sandbox smoke project roots are excluded.
 func (s *Store) JudgeVerdicts(project string, since, now time.Time) ([]JudgeVerdictRow, error) {
 	where, args := judgeVerdictsWhere(project, since, now)
+	cols := tableCols(s.db, "judge_verdicts")
+	fcCol := `''`
+	if cols["failure_cause"] {
+		fcCol = `COALESCE(failure_cause, '')`
+	}
 	panelCols := `'', 0, 0, '', 'single'`
-	if tableCols(s.db, "judge_verdicts")["row_kind"] {
+	if cols["row_kind"] {
 		panelCols = `COALESCE(panel_id, ''), COALESCE(panel_round, 0), COALESCE(panel_seat, 0), COALESCE(consensus_policy, ''), COALESCE(NULLIF(row_kind, ''), 'single')`
 	}
-	q := `SELECT id, ts, project_root, COALESCE(repo_id, ''), target, model, COALESCE(worker_model, ''), COALESCE(worker_session_id, ''), fallback_reason, criterion_hash, verdict, ` + panelCols + ` FROM judge_verdicts`
+	q := `SELECT id, ts, project_root, COALESCE(repo_id, ''), target, model, COALESCE(worker_model, ''), COALESCE(worker_session_id, ''), fallback_reason, criterion_hash, verdict, ` + fcCol + `, ` + panelCols + ` FROM judge_verdicts`
 	if where != "" {
 		q += ` WHERE ` + where
 	}
@@ -164,7 +213,7 @@ func (s *Store) JudgeVerdicts(project string, since, now time.Time) ([]JudgeVerd
 	var out []JudgeVerdictRow
 	for rows.Next() {
 		var r JudgeVerdictRow
-		if err := rows.Scan(&r.ID, &r.TS, &r.ProjectRoot, &r.RepoID, &r.Target, &r.Model, &r.WorkerModel, &r.WorkerSessionID, &r.FallbackReason, &r.CriterionHash, &r.Verdict, &r.PanelID, &r.PanelRound, &r.PanelSeat, &r.ConsensusPolicy, &r.RowKind); err != nil {
+		if err := rows.Scan(&r.ID, &r.TS, &r.ProjectRoot, &r.RepoID, &r.Target, &r.Model, &r.WorkerModel, &r.WorkerSessionID, &r.FallbackReason, &r.CriterionHash, &r.Verdict, &r.FailureCause, &r.PanelID, &r.PanelRound, &r.PanelSeat, &r.ConsensusPolicy, &r.RowKind); err != nil {
 			return nil, err
 		}
 		if excludeSandbox && isSandboxJudgeProject(r.ProjectRoot) {

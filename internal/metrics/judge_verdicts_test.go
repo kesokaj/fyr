@@ -1,6 +1,8 @@
 package metrics
 
 import (
+	"bytes"
+	"database/sql"
 	"os"
 	"path/filepath"
 	"strings"
@@ -9,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/kesokaj/fyr/internal/redact"
+	"github.com/kesokaj/fyr/internal/sqliteutil"
 )
 
 func TestV910InferWorkerAttribution(t *testing.T) {
@@ -352,5 +355,218 @@ func TestJudgeVerdictsFilesNoSecretPatterns(t *testing.T) {
 				t.Errorf("%s:%d matched secret needle %q: %s", name, idx+1, cls, strings.TrimSpace(line))
 			}
 		}
+	}
+}
+
+func TestJudgeVerdictFailureCauseSplit(t *testing.T) {
+	saved := migrations
+	t.Cleanup(func() { migrations = saved })
+	if len(saved) < 17 {
+		t.Fatalf("len(migrations) = %d, want >= 17", len(saved))
+	}
+
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "metrics.db")
+	now := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
+	ts := now.Add(-30 * time.Minute).UnixMilli()
+
+	// 1. Seed a v16 DB without failure_cause, verify RO read safety on v16, then migrate v16 -> v17.
+	migrations = saved[:16]
+	s16 := openT(t, dbPath)
+	if got := s16.meta(t, "schema"); got != "16" {
+		t.Fatalf("v16 schema = %q, want 16", got)
+	}
+	if _, err := s16.db.Exec(
+		`INSERT INTO judge_verdicts(ts, project_root, repo_id, target, model, worker_model, fallback_reason, criterion_hash, verdict, row_kind)
+		 VALUES (?, '/repo/a', 'git:github.com/org/a', 'work/v16-leg', 'claude-opus-5-5-high', 'gemini-4-neon-high', '', 'h-v16', 'FAIL', 'single')`,
+		ts,
+	); err != nil {
+		t.Fatalf("seed v16 verdict: %v", err)
+	}
+	if _, err := s16.db.Exec(`SELECT failure_cause FROM judge_verdicts`); err == nil {
+		t.Fatal("v16 fixture unexpectedly has failure_cause column")
+	}
+	s16.Close()
+
+	// Read unmigrated v16 DB with v17 binary (tableCols guard).
+	migrations = saved
+	rawDB, err := sql.Open("sqlite", sqliteutil.DSN(dbPath)+"&mode=ro")
+	if err != nil {
+		t.Fatal(err)
+	}
+	roStore := &Store{db: rawDB, path: dbPath}
+	v16Rows, err := roStore.JudgeVerdicts("", time.Time{}, time.Time{})
+	rawDB.Close()
+	if err != nil || len(v16Rows) != 1 || v16Rows[0].FailureCause != "" {
+		t.Fatalf("v16 RO JudgeVerdicts = (%+v, %v), want 1 row with empty FailureCause", v16Rows, err)
+	}
+
+	// Reopen RW to migrate v16 -> v17.
+	s17 := openT(t, dbPath)
+	if got := s17.meta(t, "schema"); got != "17" {
+		t.Fatalf("v17 schema = %q, want 17", got)
+	}
+	migratedRows, err := s17.JudgeVerdicts("", time.Time{}, time.Time{})
+	if err != nil || len(migratedRows) != 1 || migratedRows[0].FailureCause != "" {
+		t.Fatalf("migrated v16 row = (%+v, %v), want 1 row with empty FailureCause", migratedRows, err)
+	}
+
+	// 2. Cross-field validation: must-fail combinations and raw prose rejection.
+	base := JudgeVerdictRow{
+		TS: ts + 1000, ProjectRoot: "/repo/a", RepoID: "git:github.com/org/a",
+		Target: "work/val", Model: "claude-opus-5-5-high", WorkerModel: "gemini-4-neon-high",
+		CriterionHash: "h-val",
+	}
+	badCases := []struct {
+		name, verdict, cause string
+	}{
+		{"pass_semantic", "PASS", "semantic"},
+		{"pass_denied", "PASS", "denied_actions"},
+		{"pass_transport", "PASS", "schema_transport"},
+		{"escalate_semantic", "ESCALATE", "semantic"},
+		{"escalate_transport", "ESCALATE", "schema_transport"},
+		{"error_semantic", "ERROR", "semantic"},
+		{"error_denied", "ERROR", "denied_actions"},
+		{"fail_transport", "FAIL", "schema_transport"},
+		{"fail_prose", "FAIL", "timeout: connection refused"},
+		{"error_prose", "ERROR", "raw transport error message"},
+		{"fail_unknown_enum", "FAIL", "other"},
+		{"fail_ctrl_byte", "FAIL", "semantic\x00"},
+	}
+	for _, tc := range badCases {
+		r := base
+		r.Verdict, r.FailureCause = tc.verdict, tc.cause
+		if err := s17.RecordJudgeVerdict(r); err == nil {
+			t.Errorf("%s: RecordJudgeVerdict(verdict=%q, cause=%q) succeeded, want validation error", tc.name, tc.verdict, tc.cause)
+		}
+	}
+
+	// 3. Must-pass combinations including ERROR+"" -> "schema_transport" and legacy FAIL+"".
+	goodCases := []struct {
+		target, verdict, inCause, wantCause string
+		offsetMS                            int64
+	}{
+		{"work/pass-ok", "PASS", "", "", 1000},
+		{"work/esc-ok", "ESCALATE", "", "", 2000},
+		{"work/err-norm", "ERROR", "", "schema_transport", 3000},
+		{"work/err-explicit", "ERROR", "schema_transport", "schema_transport", 4000},
+		{"work/fail-legacy", "FAIL", "", "", 5000},
+		{"work/fail-sem", "FAIL", "semantic", "semantic", 6000},
+		{"work/fail-den", "FAIL", "denied_actions", "denied_actions", 7000},
+	}
+	for _, tc := range goodCases {
+		r := base
+		r.TS = ts + tc.offsetMS
+		r.Target = tc.target
+		r.Verdict = tc.verdict
+		r.FailureCause = tc.inCause
+		if err := s17.RecordJudgeVerdict(r); err != nil {
+			t.Fatalf("RecordJudgeVerdict(%s): %v", tc.target, err)
+		}
+	}
+
+	allRows, err := s17.JudgeVerdicts("", time.Time{}, time.Time{})
+	if err != nil || len(allRows) != 1+len(goodCases) {
+		t.Fatalf("JudgeVerdicts = (%d rows, %v), want %d", len(allRows), err, 1+len(goodCases))
+	}
+	byTarget := map[string]JudgeVerdictRow{}
+	for _, r := range allRows {
+		byTarget[r.Target] = r
+	}
+	for _, tc := range goodCases {
+		if got := byTarget[tc.target].FailureCause; got != tc.wantCause {
+			t.Errorf("target %s FailureCause = %q, want %q", tc.target, got, tc.wantCause)
+		}
+	}
+
+	// 4. ExportSanitizedState -> ImportSanitizedState round-trip & idempotent dedup.
+	exp, err := ExportSanitizedState(s17, "git:github.com/org/a", now.Add(-2*time.Hour))
+	if err != nil {
+		t.Fatalf("ExportSanitizedState: %v", err)
+	}
+	if exp.Schema != 17 || len(exp.JudgeVerdicts) != 1+len(goodCases) {
+		t.Fatalf("export schema=%d verdicts=%d, want 17 and %d", exp.Schema, len(exp.JudgeVerdicts), 1+len(goodCases))
+	}
+	dest := openT(t, filepath.Join(dir, "dest.db"))
+	c1, err := ImportSanitizedState(dest, exp, false)
+	if err != nil || c1.JudgeVerdicts != 1+len(goodCases) || c1.Inserted != 1+len(goodCases) {
+		t.Fatalf("first import = (%+v, %v), want %d inserted", c1, err, 1+len(goodCases))
+	}
+	c2, err := ImportSanitizedState(dest, exp, false)
+	if err != nil || c2.Inserted != 0 || c2.Skipped != 1+len(goodCases) {
+		t.Fatalf("re-import = (%+v, %v), want 0 inserted, %d skipped", c2, err, 1+len(goodCases))
+	}
+	// Invalid failure_cause in import payload is skipped cleanly.
+	badImp, err := ImportSanitizedState(dest, SanitizedMetricsExport{
+		Schema: 17,
+		JudgeVerdicts: []JudgeVerdictRow{{
+			TS: ts + 99000, RepoID: "git:github.com/org/a", Target: "work/bad-imp",
+			Model: "claude-opus-5-5-high", CriterionHash: "h-bad", Verdict: "PASS", FailureCause: "semantic",
+		}},
+	}, false)
+	if err != nil || badImp.Inserted != 0 || badImp.Skipped != 1 {
+		t.Fatalf("invalid import row = (%+v, %v), want 0 inserted, 1 skipped", badImp, err)
+	}
+	impRows, err := dest.JudgeVerdicts("", time.Time{}, time.Time{})
+	if err != nil || len(impRows) != 1+len(goodCases) {
+		t.Fatalf("dest JudgeVerdicts = (%d, %v)", len(impRows), err)
+	}
+	impByTarget := map[string]JudgeVerdictRow{}
+	for _, r := range impRows {
+		impByTarget[r.Target] = r
+	}
+	for _, tc := range goodCases {
+		if got := impByTarget[tc.target].FailureCause; got != tc.wantCause {
+			t.Errorf("round-tripped %s FailureCause = %q, want %q", tc.target, got, tc.wantCause)
+		}
+	}
+
+	// 5. Wave-matched + unmatched cause tallying, ERROR vs FAIL separation, panel_seat skip, and report rendering.
+	tStore := openT(t, filepath.Join(dir, "tally.db"))
+	tallyRows := []JudgeVerdictRow{
+		// Matches wave-1 (FAIL + semantic) -> MUST still increment JudgeSemantic, NOT double-count JudgeFailed.
+		{TS: ts + 100, ProjectRoot: "/proj/t", Target: "2026-12-27-1100/w-sem", Model: "claude-opus-5-5-high", WorkerModel: "gemini-4-neon-high", CriterionHash: "h1", Verdict: "FAIL", FailureCause: "semantic"},
+		// Matches wave-2 (FAIL + denied_actions) -> MUST still increment JudgeDenied, NOT double-count JudgeFailed.
+		{TS: ts + 200, ProjectRoot: "/proj/t", Target: "2026-12-27-1100/w-den", Model: "claude-opus-5-5-high", WorkerModel: "gemini-4-neon-high", CriterionHash: "h2", Verdict: "FAIL", FailureCause: "denied_actions"},
+		// Unmatched FAIL + semantic -> increments JudgeFailed AND JudgeSemantic.
+		{TS: ts + 300, ProjectRoot: "/proj/t", Target: "work/unmatched-sem", Model: "claude-opus-5-5-high", WorkerModel: "gemini-4-neon-high", CriterionHash: "h3", Verdict: "FAIL", FailureCause: "semantic"},
+		// Unmatched ERROR -> increments JudgeError ONLY, NEVER JudgeFailed.
+		{TS: ts + 400, ProjectRoot: "/proj/t", Target: "work/unmatched-err", Model: "claude-opus-5-5-high", WorkerModel: "gemini-4-neon-high", CriterionHash: "h4", Verdict: "ERROR"},
+		// Unmatched PASS -> increments JudgePassed only.
+		{TS: ts + 500, ProjectRoot: "/proj/t", Target: "work/unmatched-pass", Model: "claude-opus-5-5-high", WorkerModel: "gemini-4-neon-high", CriterionHash: "h5", Verdict: "PASS"},
+		// panel_seat rows MUST be skipped (do not inflate causes).
+		{TS: ts + 600, ProjectRoot: "/proj/t", Target: "work/panel-1", Model: "claude-opus-5-5-high", CriterionHash: "h6", Verdict: "ERROR", PanelID: "p1", PanelRound: 1, PanelSeat: 1, RowKind: "panel_seat"},
+		{TS: ts + 601, ProjectRoot: "/proj/t", Target: "work/panel-1", Model: "claude-opus-5-5-high", CriterionHash: "h6", Verdict: "FAIL", FailureCause: "denied_actions", PanelID: "p1", PanelRound: 1, PanelSeat: 2, RowKind: "panel_seat"},
+	}
+	for _, r := range tallyRows {
+		if err := tStore.RecordJudgeVerdict(r); err != nil {
+			t.Fatalf("seed tally %+v: %v", r, err)
+		}
+	}
+	waves := []waveRow{
+		{Stamp: "2026-12-27-1100", Worker: "w-sem", ProjectRoot: "/proj/t", Model: "gemini-4-neon-high", JudgeModel: "claude-opus-5-5-high", JudgeVerdict: "FAIL"},
+		{Stamp: "2026-12-27-1100", Worker: "w-den", ProjectRoot: "/proj/t", Model: "gemini-4-neon-high", JudgeModel: "claude-opus-5-5-high", JudgeVerdict: "FAIL"},
+	}
+	sum := newSummary(now.Add(-2*time.Hour), now)
+	sum.F.JudgeFailed = 2 // pre-populated by SummarizeWorkWaves for the 2 wave FAILs
+	if err := tStore.populateJudgeVerdictsHealth(sum, ShowOptions{Project: "/proj/t"}, waves, now.Add(-2*time.Hour), now); err != nil {
+		t.Fatalf("populateJudgeVerdictsHealth: %v", err)
+	}
+	if sum.F.JudgePassed != 1 || sum.F.JudgeFailed != 3 || sum.F.JudgeSemantic != 2 || sum.F.JudgeDenied != 1 || sum.F.JudgeError != 1 {
+		t.Fatalf("sum.F = (pass=%d fail=%d sem=%d den=%d err=%d), want (1, 3, 2, 1, 1)",
+			sum.F.JudgePassed, sum.F.JudgeFailed, sum.F.JudgeSemantic, sum.F.JudgeDenied, sum.F.JudgeError)
+	}
+	if sum.Health.JudgePassed != 1 || sum.Health.JudgeFailed != 3 || sum.Health.JudgeSemantic != 2 || sum.Health.JudgeDenied != 1 || sum.Health.JudgeError != 1 {
+		t.Fatalf("sum.Health = (pass=%d fail=%d sem=%d den=%d err=%d), want (1, 3, 2, 1, 1)",
+			sum.Health.JudgePassed, sum.Health.JudgeFailed, sum.Health.JudgeSemantic, sum.Health.JudgeDenied, sum.Health.JudgeError)
+	}
+
+	// Report rendering shows non-zero cause breakdown.
+	var mdBuf bytes.Buffer
+	if err := RenderMarkdownReport(&mdBuf, sum, nil, now); err != nil {
+		t.Fatalf("RenderMarkdownReport: %v", err)
+	}
+	if !strings.Contains(mdBuf.String(), "Judge failure causes (semantic / denied / error)") || !strings.Contains(mdBuf.String(), "2 / 1 / 1") {
+		t.Errorf("markdown report missing cause breakdown:\n%s", mdBuf.String())
 	}
 }

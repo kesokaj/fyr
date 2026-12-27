@@ -101,6 +101,7 @@ func SameModelFamily(workerModel, judgeModel string) bool {
 }
 
 // NormJudgeVerdict normalizes judge verdict text to "PASS", "FAIL", or "".
+// ERROR verdicts return "" so JudgeFailed is never inflated by transport/schema errors (D5).
 func NormJudgeVerdict(raw string) string {
 	v := strings.ToUpper(strings.TrimSpace(raw))
 	switch {

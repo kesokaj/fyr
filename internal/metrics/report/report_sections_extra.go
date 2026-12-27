@@ -16,6 +16,11 @@ func triggerCoverageSection(s *Summary) reportSection {
 		[]string{"PreInvocation timeout rate", FmtPctRatio(s.E.TimeoutRatePct, s.E.TimedOutTurns, s.E.TurnVets), "= 0%"},
 		[]string{"PreInvocation latency (p50 / p95)", FmtP50P95MS(s.E.P50DurationMS, s.E.P95DurationMS), "< 250ms"},
 		[]string{"Judge verdicts (PASS / FAIL)", fmt.Sprintf("%d / %d", tc.JudgePassed, tc.JudgeFailed), "-"},
+	)
+	if causeVal := formatJudgeCauses(h.JudgeSemantic, h.JudgeDenied, h.JudgeError); causeVal != "" {
+		t.Rows = append(t.Rows, []string{"Judge failure causes (semantic / denied / error)", causeVal, "-"})
+	}
+	t.Rows = append(t.Rows,
 		[]string{"Build-time questions", fmt.Sprint(tc.BuildTimeQuestions), "= 0"},
 		[]string{"Search : grep", fmtSearchGrepKPI(tc), ">= 1.0"},
 		[]string{"Read-ledger blocks", fmt.Sprint(tc.ReadLedgerBlocks), "> 0"},

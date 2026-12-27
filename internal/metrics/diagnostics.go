@@ -262,8 +262,12 @@ func appendRunAndEvalSignals(out []DiagnosticSignal, sum Summary, evals []EvalRo
 		failRate := round4(float64(sum.Health.JudgeFailed) / float64(jTotal))
 		if failRate >= 0.33 {
 			sev := pickSev(failRate >= 0.50, "high", "medium")
+			detail := fmt.Sprintf("%d of %d judge verdicts failed (%.1f%%)", sum.Health.JudgeFailed, jTotal, failRate*100)
+			if causes := formatJudgeFailCauseDetail(sum.Health); causes != "" {
+				detail += " [" + causes + "]"
+			}
 			out = append(out, makeSignal(pfx, "judge_fail_rate", sev, "F.judge_failed",
-				failRate, 0, jTotal, fmt.Sprintf("%d of %d judge verdicts failed (%.1f%%)", sum.Health.JudgeFailed, jTotal, failRate*100)))
+				failRate, 0, jTotal, detail))
 		}
 	}
 	if sum.F.Workers >= minDiagnosticRuns && float64(sum.F.Failed)/float64(sum.F.Workers) >= 0.33 {
@@ -276,6 +280,20 @@ func appendRunAndEvalSignals(out []DiagnosticSignal, sum Summary, evals []EvalRo
 		out = appendBackgroundRunSignals(out, sum, pfx)
 	}
 	return appendEvalSignals(out, evals, pfx)
+}
+
+func formatJudgeFailCauseDetail(h HealthSignals) string {
+	var parts []string
+	if h.JudgeSemantic > 0 {
+		parts = append(parts, fmt.Sprintf("semantic=%d", h.JudgeSemantic))
+	}
+	if h.JudgeDenied > 0 {
+		parts = append(parts, fmt.Sprintf("denied=%d", h.JudgeDenied))
+	}
+	if h.JudgeError > 0 {
+		parts = append(parts, fmt.Sprintf("error=%d", h.JudgeError))
+	}
+	return strings.Join(parts, ", ")
 }
 
 func appendBackgroundRunSignals(out []DiagnosticSignal, sum Summary, pfx string) []DiagnosticSignal {

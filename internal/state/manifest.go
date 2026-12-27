@@ -20,7 +20,7 @@ const (
 	MetricsSanitizedEntry = "metrics_sanitized.ndjson"
 	SIMLedgerEntry        = "sim_ledger.ndjson"
 	MaxBrainSchema        = 7
-	MaxMetricsSchema      = 16
+	MaxMetricsSchema      = 17
 )
 
 var (

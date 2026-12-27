@@ -145,12 +145,22 @@ func autonomySection(s *Summary, series []Serie) reportSection {
 	}
 	addSeriesRow(&t, series, "Cross-family Judge (PASS / FAIL / fallback)", agyCol(fmt.Sprintf("%d / %d / %d",
 		s.F.JudgePassed, s.F.JudgeFailed, s.F.JudgeFallback)))
+	if causeVal := formatJudgeCauses(s.F.JudgeSemantic, s.F.JudgeDenied, s.F.JudgeError); causeVal != "" {
+		addSeriesRow(&t, series, "Judge failure causes (semantic / denied / error)", agyCol(causeVal))
+	}
 	if pairVal := formatJudgePairings(s.F); pairVal != "" {
 		addSeriesRow(&t, series, "Judge pairings (cross-family / cross-subfamily / same-model)", agyCol(pairVal))
 	}
 	appendAutonomyV9Rows(&t, series, s)
 	addSeriesRow(&t, series, "Subagent tool calls", func(v string) string { return fmtTopCounts(s.D.SubagentToolCalls[v], 5) })
 	return reportSection{Title: "4. Autonomy & Model Routing", Table: t}
+}
+
+func formatJudgeCauses(semantic, denied, errCnt int) string {
+	if semantic == 0 && denied == 0 && errCnt == 0 {
+		return ""
+	}
+	return fmt.Sprintf("%d / %d / %d", semantic, denied, errCnt)
 }
 
 func formatJudgePairings(f WorkSummary) string {

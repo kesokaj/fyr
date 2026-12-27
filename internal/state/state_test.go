@@ -196,8 +196,8 @@ func TestV910MetricsV14AndStateRoundTrip(t *testing.T) {
 		t.Fatalf("Export v14: %v", err)
 	}
 	m := expRes.Manifest
-	if m.MetricsSchema != 16 || m.Counts.OrchestrationRuns != 2 || m.Counts.BackgroundRuns != 1 || m.Counts.TurnVets != 1 || m.Counts.Trials != 1 {
-		t.Fatalf("unexpected v16 manifest: %+v", m)
+	if m.MetricsSchema != 17 || m.Counts.OrchestrationRuns != 2 || m.Counts.BackgroundRuns != 1 || m.Counts.TurnVets != 1 || m.Counts.Trials != 1 {
+		t.Fatalf("unexpected v17 manifest: %+v", m)
 	}
 	if !slices.Contains(m.RepoIDs, "git:github.com/org/alpha") || !slices.Contains(m.RepoIDs, "git:github.com/org/beta") {
 		t.Fatalf("manifest RepoIDs missing orchestration repos: %v", m.RepoIDs)
@@ -373,13 +373,13 @@ func assertLegacyCompatAndV17Refusal(t *testing.T) {
 		t.Fatalf("v15 imported trial skill_loaded = %+v, want -1", trials)
 	}
 
-	// Future v17 bundle must be refused BEFORE touching target home or opening SQLite.
-	v17Zip := writeCustomZip(t, []rawZipSpec{
-		{name: ManifestEntry, body: validManifestBytes(t, 6, 17, nil, nil)},
+	// Future v18 bundle must be refused BEFORE touching target home or opening SQLite.
+	v18Zip := writeCustomZip(t, []rawZipSpec{
+		{name: ManifestEntry, body: validManifestBytes(t, 6, 18, nil, nil)},
 		{name: BrainRecordsEntry},
 		{name: MetricsSanitizedEntry},
 	})
-	assertRejectedNoDBTouch(t, v17Zip, "unsupported metrics_schema 17")
+	assertRejectedNoDBTouch(t, v18Zip, "unsupported metrics_schema 18")
 }
 
 func TestMaxMetricsSchemaMatchesMetrics(t *testing.T) {

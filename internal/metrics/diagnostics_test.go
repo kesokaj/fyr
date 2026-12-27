@@ -327,3 +327,67 @@ func findDiagSignal(sigs []DiagnosticSignal, rule string) (DiagnosticSignal, boo
 	}
 	return DiagnosticSignal{}, false
 }
+
+func TestJudgeFailRateCauseAnnotation(t *testing.T) {
+	t.Parallel()
+	// 1. ERROR-only verdicts must NEVER trigger judge_fail_rate or inflate its denominator.
+	errOnly := newSummary(time.Unix(0, 0), time.Unix(86400, 0))
+	errOnly.Health.JudgePassed = 3
+	errOnly.Health.JudgeFailed = 0
+	errOnly.Health.JudgeError = 5
+	if rep := BuildDiagnosticReport(*errOnly, nil, "global", ""); hasDiagRule(rep.Signals, "judge_fail_rate") {
+		t.Fatalf("ERROR-only verdicts triggered judge_fail_rate: %+v", rep.Signals)
+	}
+
+	// 2. Mixed semantic + denied + error: denominator stays JudgePassed + JudgeFailed (1 + 2 = 3),
+	// failRate = 2/3 (high), and summary annotates all non-zero cause counts.
+	mixed := newSummary(time.Unix(0, 0), time.Unix(86400, 0))
+	mixed.Health.JudgePassed = 1
+	mixed.Health.JudgeFailed = 2
+	mixed.Health.JudgeSemantic = 1
+	mixed.Health.JudgeDenied = 1
+	mixed.Health.JudgeError = 4
+	rep := BuildDiagnosticReport(*mixed, nil, "global", "")
+	sig, ok := findDiagSignal(rep.Signals, "judge_fail_rate")
+	if !ok {
+		t.Fatalf("expected judge_fail_rate signal, got %+v", rep.Signals)
+	}
+	if sig.SampleSize != 3 || sig.Current != round4(2.0/3.0) {
+		t.Fatalf("judge_fail_rate sample=%d current=%v, want sample=3 current=%.4f (error must not change denominator)",
+			sig.SampleSize, sig.Current, round4(2.0/3.0))
+	}
+	for _, want := range []string{"2 of 3 judge verdicts failed", "semantic=1", "denied=1", "error=4"} {
+		if !strings.Contains(sig.Summary, want) {
+			t.Errorf("judge_fail_rate Summary = %q, missing %q", sig.Summary, want)
+		}
+	}
+
+	// 3. Only denied non-zero omits zero semantic/error annotations.
+	deniedOnly := newSummary(time.Unix(0, 0), time.Unix(86400, 0))
+	deniedOnly.Health.JudgePassed = 2
+	deniedOnly.Health.JudgeFailed = 2
+	deniedOnly.Health.JudgeDenied = 2
+	repDenied := BuildDiagnosticReport(*deniedOnly, nil, "global", "")
+	sigDenied, ok := findDiagSignal(repDenied.Signals, "judge_fail_rate")
+	if !ok {
+		t.Fatalf("expected judge_fail_rate for deniedOnly, got %+v", repDenied.Signals)
+	}
+	if !strings.Contains(sigDenied.Summary, "denied=2") ||
+		strings.Contains(sigDenied.Summary, "semantic=") ||
+		strings.Contains(sigDenied.Summary, "error=") {
+		t.Errorf("deniedOnly Summary = %q, want only denied=2", sigDenied.Summary)
+	}
+
+	// 4. Legacy zero causes omits bracket annotation entirely.
+	legacy := newSummary(time.Unix(0, 0), time.Unix(86400, 0))
+	legacy.Health.JudgePassed = 1
+	legacy.Health.JudgeFailed = 2
+	repLegacy := BuildDiagnosticReport(*legacy, nil, "global", "")
+	sigLegacy, ok := findDiagSignal(repLegacy.Signals, "judge_fail_rate")
+	if !ok {
+		t.Fatalf("expected judge_fail_rate for legacy, got %+v", repLegacy.Signals)
+	}
+	if strings.Contains(sigLegacy.Summary, "semantic=") || strings.Contains(sigLegacy.Summary, "denied=") || strings.Contains(sigLegacy.Summary, "error=") {
+		t.Errorf("legacy zero-cause Summary unexpectedly annotated: %q", sigLegacy.Summary)
+	}
+}

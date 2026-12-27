@@ -50,6 +50,9 @@ func (s *Summary) putSecondBrainAndWaves(put func(string, float64)) {
 	put("F.judge_passed", float64(s.F.JudgePassed))
 	put("F.judge_failed", float64(s.F.JudgeFailed))
 	put("F.judge_fallback", float64(s.F.JudgeFallback))
+	put("F.judge_error", float64(s.F.JudgeError))
+	put("F.judge_denied", float64(s.F.JudgeDenied))
+	put("F.judge_semantic", float64(s.F.JudgeSemantic))
 }
 
 func (s *Summary) putHealthNumbers(put func(string, float64)) {

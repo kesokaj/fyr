@@ -40,8 +40,8 @@ func TestMigrationTenToEleven(t *testing.T) {
 
 	migrations = saved
 	s11 := openT(t, p)
-	if got := s11.meta(t, "schema"); got != "16" {
-		t.Fatalf("schema = %q, want 16", got)
+	if got := s11.meta(t, "schema"); got != "17" {
+		t.Fatalf("schema = %q, want 17", got)
 	}
 	assertV11ColumnsAndIndex(t, s11)
 }

@@ -98,6 +98,7 @@ func applyJudgeVerdictRow(sum *Summary, entries []waveJudgeEntry, r JudgeVerdict
 		return
 	}
 	v := show.NormJudgeVerdict(r.Verdict)
+	tallyJudgeFailureCause(sum, r.Verdict, v, r.FailureCause)
 	isFallback := strings.TrimSpace(r.FallbackReason) != ""
 	if idx := matchWaveJudgeEntry(entries, r, v); idx >= 0 {
 		entries[idx].matched = true
@@ -125,6 +126,25 @@ func applyJudgeVerdictRow(sum *Summary, entries []waveJudgeEntry, r JudgeVerdict
 	if isFallback {
 		sum.Health.JudgeFallback++
 		sum.F.JudgeFallback++
+	}
+}
+
+func tallyJudgeFailureCause(sum *Summary, rawVerdict, normVerdict, failureCause string) {
+	if strings.EqualFold(strings.TrimSpace(rawVerdict), "ERROR") {
+		sum.Health.JudgeError++
+		sum.F.JudgeError++
+		return
+	}
+	if normVerdict != "FAIL" {
+		return
+	}
+	switch strings.ToLower(strings.TrimSpace(failureCause)) {
+	case FailureCauseDeniedActions:
+		sum.Health.JudgeDenied++
+		sum.F.JudgeDenied++
+	case FailureCauseSemantic:
+		sum.Health.JudgeSemantic++
+		sum.F.JudgeSemantic++
 	}
 }
 

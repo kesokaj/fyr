@@ -201,6 +201,8 @@ var migrations = []string{
 	ALTER TABLE background_runs ADD COLUMN drafts_invalid INTEGER NOT NULL DEFAULT 0;
 	ALTER TABLE background_runs ADD COLUMN eval_sessions_saved INTEGER NOT NULL DEFAULT 0;
 	ALTER TABLE background_runs ADD COLUMN dup_short_circuits INTEGER NOT NULL DEFAULT 0;`,
+	// 17: judge verdict failure_cause telemetry split (D5).
+	`ALTER TABLE judge_verdicts ADD COLUMN failure_cause TEXT NOT NULL DEFAULT '';`,
 }
 
 // SchemaVersion returns the latest metrics store schema version supported by

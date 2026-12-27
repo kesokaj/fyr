@@ -380,3 +380,45 @@ func TestDoDClosedExcludesOneTurnZeroToolMainProbes(t *testing.T) {
 		t.Fatalf("DoDClosed = %+v, want Of=7 Closed=0 Ambiguous=0 (only the 2 one-turn zero-tool probes excluded)", got)
 	}
 }
+
+func TestNormJudgeVerdictAndCauseNumbers(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		raw  string
+		want string
+	}{
+		{"PASS", "PASS"},
+		{"  pass ", "PASS"},
+		{"FAIL", "FAIL"},
+		{"FAIL_VERIFY", "FAIL"},
+		{"ERROR", ""},
+		{"error", ""},
+		{"ESCALATE", ""},
+		{"", ""},
+	}
+	for _, tc := range cases {
+		if got := NormJudgeVerdict(tc.raw); got != tc.want {
+			t.Errorf("NormJudgeVerdict(%q) = %q, want %q", tc.raw, got, tc.want)
+		}
+	}
+
+	var ws r.WorkSummary
+	AddWaveWorkerCounts(&ws, "PASS", "gemini-4-neon-high", "PASS", "claude-opus-5-5-high", "ERROR")
+	AddWaveWorkerCounts(&ws, "FAIL", "gemini-4-neon-high", "PASS", "claude-opus-5-5-high", "FAIL")
+	if ws.JudgePassed != 0 || ws.JudgeFailed != 1 {
+		t.Fatalf("AddWaveWorkerCounts ERROR/FAIL = (passed=%d failed=%d), want (0, 1)", ws.JudgePassed, ws.JudgeFailed)
+	}
+
+	sum := NewSummary(time.Unix(0, 0), time.Unix(86400, 0))
+	sum.F.JudgePassed = 3
+	sum.F.JudgeFailed = 2
+	sum.F.JudgeError = 4
+	sum.F.JudgeDenied = 1
+	sum.F.JudgeSemantic = 1
+	nums := sum.Numbers()
+	if nums["F.judge_passed"] != 3 || nums["F.judge_failed"] != 2 ||
+		nums["F.judge_error"] != 4 || nums["F.judge_denied"] != 1 || nums["F.judge_semantic"] != 1 {
+		t.Fatalf("Numbers judge counters mismatch: passed=%v failed=%v error=%v denied=%v semantic=%v",
+			nums["F.judge_passed"], nums["F.judge_failed"], nums["F.judge_error"], nums["F.judge_denied"], nums["F.judge_semantic"])
+	}
+}
