@@ -95,6 +95,40 @@ func (k *checker) skillFrontmatterRule() []Finding {
 	return out
 }
 
+// agentFrontmatterRule lints every tracked agents/<name>/agent.md and
+// .agents/agents/<name>/agent.md frontmatter via harness.LintAgentFrontmatter,
+// catching empty tools: [] (BUG-008) and other agent frontmatter errors.
+func (k *checker) agentFrontmatterRule() []Finding {
+	isMarked := k.noIndexed()
+	var out []Finding
+	for _, p := range k.tracked {
+		name, ok := trackedAgentName(p)
+		if !ok || isMarked(path.Dir(p)) {
+			continue
+		}
+		data, err := k.readFile(filepath.FromSlash(p))
+		if err != nil {
+			continue
+		}
+		if err := harness.LintAgentFrontmatter(name, data); err != nil {
+			out = append(out, Finding{Where: p, Rule: "frontmatter", Text: err.Error()})
+		}
+	}
+	return out
+}
+
+func trackedAgentName(p string) (string, bool) {
+	parts := strings.Split(p, "/")
+	switch {
+	case len(parts) == 3 && parts[0] == "agents" && parts[2] == "agent.md":
+		return parts[1], true
+	case len(parts) == 4 && parts[0] == ".agents" && parts[1] == "agents" && parts[3] == "agent.md":
+		return parts[2], true
+	default:
+		return "", false
+	}
+}
+
 // projectAgentsBudgetRule enforces ADR-535's size and directory-tree bounds on
 // a tracked root AGENTS.md: <= 4500 bytes and no > 15-line box-drawing tree block.
 func (k *checker) projectAgentsBudgetRule() []Finding {

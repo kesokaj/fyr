@@ -47,7 +47,7 @@ func testStyleTrack1Scope(t *testing.T) {
 		"skills/VENDORED.md":   "| Skill | Publisher |\n|---|---|\n| vend | ext |\n",
 		"skills/vend/SKILL.md": "---\nname: vend\ndescription: vend skill\n---\nA seamless vendored skill.\n",
 		"rules/r.md":           "---\ntrigger: always_on\n---\nA seamless rule.\n",
-		"agents/a/agent.md":    "---\nname: a\ndescription: a\n---\nA seamless agent.\n",
+		"agents/a/agent.md":    "---\nname: a\ndescription: a\nsubagent: true\nmainAgent: false\ntools: [view_file]\n---\nA seamless agent.\n",
 		".agents/trail.jsonl":  trail,
 	}))
 	rep := run(t, dir)

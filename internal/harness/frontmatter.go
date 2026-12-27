@@ -251,6 +251,14 @@ func LintSkillFrontmatter(entry string, data []byte) (Frontmatter, error) {
 	return fm, nil
 }
 
+// LintAgentFrontmatter validates an agents/<name>/agent.md file's YAML
+// frontmatter: strict YAML syntax, valid agent name, one-line description,
+// agentKeys allowlist, subagent/mainAgent flags, and non-empty known tools.
+func LintAgentFrontmatter(name string, raw []byte) error {
+	_, _, _, err := parseAgent(name, raw)
+	return err
+}
+
 // lintEntries rejects what this lenient parser would read differently from
 // a strict YAML parser: a plain (unquoted, non-block) scalar starting with
 // "#" or containing "#" after a space or tab, which YAML reads as a comment

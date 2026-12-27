@@ -129,6 +129,7 @@ func (k *checker) runDocsAndSpecRules(rep *Report, docsFiles []string, living, s
 	rep.Findings = append(rep.Findings, k.contextRulesBudgetRule()...)
 	rep.Findings = append(rep.Findings, k.projectAgentsBudgetRule()...)
 	rep.Findings = append(rep.Findings, k.skillFrontmatterRule()...)
+	rep.Findings = append(rep.Findings, k.agentFrontmatterRule()...)
 	rep.Findings = append(rep.Findings, k.evalOverfitRule()...)
 	rep.Findings = append(rep.Findings, k.testAttributionRule(docsFiles)...)
 	styleFindings, styleNotes := k.docsStyleRule(docsFiles, living)

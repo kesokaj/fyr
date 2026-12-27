@@ -44,7 +44,7 @@ func TestSkillAndAgentNamesMustBeOneLocalSegment(t *testing.T) {
 		writeFile(t, filepath.Join(repo, "skills", "dir", "SKILL.md"),
 			"---\nname: "+tc.name+"\ndescription: \"a skill\"\n---\nbody\n")
 		writeFile(t, filepath.Join(repo, "agents", "file", "agent.md"),
-			"---\nname: "+tc.name+"\ndescription: \"an agent\"\nsubagent: true\nmainAgent: false\n---\nbody\n")
+			"---\nname: "+tc.name+"\ndescription: \"an agent\"\nsubagent: true\nmainAgent: false\ntools: [view_file]\n---\nbody\n")
 		_, serr := loadSkills(DirSource(repo))
 		_, aerr := loadAgents(DirSource(repo))
 		if tc.bad {

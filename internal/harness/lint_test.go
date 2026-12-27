@@ -245,7 +245,7 @@ func TestLintSeesEveryKeyAYAMLReaderSees(t *testing.T) {
 			_, err := loadSkills(DirSource(repo))
 			return err
 		}},
-		"agent": {[]string{"name: x", "description: d", "subagent: true", "mainAgent: false"}, [3]string{"model", "", ""}, func(front string) error {
+		"agent": {[]string{"name: x", "description: d", "subagent: true", "mainAgent: false", "tools: [view_file]"}, [3]string{"model", "", ""}, func(front string) error {
 			repo := newRepo(t)
 			writeAgent(t, repo, "x", "---\n"+front+"---\nbody\n")
 			_, err := loadAgents(DirSource(repo))

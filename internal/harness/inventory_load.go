@@ -59,7 +59,6 @@ func parseSkill(entry, dir string, data []byte) (Skill, error) {
 // readAgent reads agents/<entry>/agent.md into an Agent.
 func readAgent(src Source, entry string) (Agent, error) {
 	p := path.Join("agents", entry, "agent.md")
-	shown := entry + "/agent.md"
 	raw, err := src.readRegular(p)
 	if errors.Is(err, fs.ErrNotExist) {
 		return Agent{}, fmt.Errorf("%s has no agent.md", src.path(path.Join("agents", entry)))
@@ -67,26 +66,35 @@ func readAgent(src Source, entry string) (Agent, error) {
 	if err != nil {
 		return Agent{}, err
 	}
+	name, body, fm, err := parseAgent(entry, raw)
+	if err != nil {
+		return Agent{}, err
+	}
+	return Agent{Name: name, Description: fm["description"], Path: src.path(p), Front: fm, Body: body, Raw: raw}, nil
+}
+
+// parseAgent splits, strictly parses, and validates an agent.md file.
+func parseAgent(entry string, raw []byte) (name, body string, fm Frontmatter, err error) {
+	shown := entry + "/agent.md"
 	front, body, err := Split(string(raw))
 	if err != nil {
-		return Agent{}, fmt.Errorf("agent %s: %w", shown, err)
+		return "", "", nil, fmt.Errorf("agent %s: %w", shown, err)
 	}
-	fm, err := parseStrict(front)
+	fm, err = parseStrict(front)
 	if err != nil {
-		return Agent{}, fmt.Errorf("agent %s: %w", shown, err)
+		return "", "", nil, fmt.Errorf("agent %s: %w", shown, err)
 	}
-	name := fm["name"]
+	name = fm["name"]
 	if name == "" {
 		name = entry
 	}
 	if err := validName("agent", shown, name); err != nil {
-		return Agent{}, err
+		return "", "", nil, err
 	}
 	if err := checkAgent(name, front, fm); err != nil {
-		return Agent{}, err
+		return "", "", nil, err
 	}
-
-	return Agent{Name: name, Description: fm["description"], Path: src.path(p), Front: fm, Body: body, Raw: raw}, nil
+	return name, body, fm, nil
 }
 
 // checkAgent is the lint of an agent's frontmatter after its name.
@@ -113,7 +121,11 @@ func checkAgent(name, front string, fm Frontmatter) error {
 	if fm["subagent"] != "true" || fm["mainAgent"] != "false" {
 		return fmt.Errorf("agent %s: a harness agent sets subagent: true and mainAgent: false", name)
 	}
-	for _, t := range splitList(fm["tools"]) {
+	tools := splitList(fm["tools"])
+	if len(tools) == 0 {
+		return fmt.Errorf("agent %s: tools must list at least one known tool (tools: [] breaks structured-output finish; BUG-008)", name)
+	}
+	for _, t := range tools {
 		if !slices.Contains(knownTools, t) {
 			return fmt.Errorf("agent %s: tool %q is not one the harness knows (%s)", name, t, strings.Join(knownTools, ", "))
 		}

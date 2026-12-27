@@ -257,3 +257,51 @@ func TestRecordAgentsCarryDataAndWriteFirst(t *testing.T) {
 		t.Errorf("found %d of the %d record agents", seen, len(writeFirst))
 	}
 }
+
+// TestLintAgentFrontmatterRejectsEmptyTools verifies that LintAgentFrontmatter
+// and loadAgents refuse empty/blank/missing tools lists (BUG-008) as well as
+// unknown tools, while accepting valid non-empty known tools lists.
+func TestLintAgentFrontmatterRejectsEmptyTools(t *testing.T) {
+	t.Parallel()
+	const base = "name: x\ndescription: \"an agent\"\nsubagent: true\nmainAgent: false\n"
+	for name, tc := range map[string]struct {
+		front   string
+		wantErr []string
+	}{
+		"empty brackets":     {base + "tools: []\n", []string{"tools must list at least one known tool", "BUG-008"}},
+		"spaced brackets":    {base + "tools: [ ]\n", []string{"tools must list at least one known tool", "BUG-008"}},
+		"blank tools":        {base + "tools:\n", []string{"tools must list at least one known tool", "BUG-008"}},
+		"empty quoted tools": {base + "tools: \"\"\n", []string{"tools must list at least one known tool", "BUG-008"}},
+		"missing tools":      {base, []string{"tools must list at least one known tool", "BUG-008"}},
+		"unknown tool":       {base + "tools: [view_file, Teleport]\n", []string{"x", `"Teleport"`}},
+		"valid flow list":    {base + "tools: [view_file]\n", nil},
+		"valid multi tool":   {base + "tools: [view_file, grep_search]\n", nil},
+		"valid block list":   {base + "tools:\n  - view_file\n  - run_command\n", nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			raw := []byte("---\n" + tc.front + "---\nbody\n")
+			err := LintAgentFrontmatter("x", raw)
+			if len(tc.wantErr) == 0 {
+				if err != nil {
+					t.Fatalf("LintAgentFrontmatter returned unexpected error: %v", err)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatalf("LintAgentFrontmatter accepted %s", name)
+			}
+			for _, w := range tc.wantErr {
+				if !strings.Contains(err.Error(), w) {
+					t.Errorf("err = %q, want substring %q", err.Error(), w)
+				}
+			}
+		})
+	}
+
+	// Confirm loadAgents enforces the same empty-tools refusal.
+	repo := newRepo(t)
+	writeAgent(t, repo, "empty", "---\n"+base+"tools: []\n---\nbody\n")
+	if _, err := loadAgents(DirSource(repo)); err == nil || !strings.Contains(err.Error(), "BUG-008") {
+		t.Errorf("loadAgents with tools: [] = %v, want BUG-008 refusal", err)
+	}
+}
