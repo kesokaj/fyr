@@ -493,8 +493,15 @@ func TestWorkerJudgeCallerModelCrossSubfamilyAndPolicyStage(t *testing.T) {
 	}
 }
 
-func TestRunJudgePrintStagesZeroToolAgentAndPassesAgentFlag(t *testing.T) {
+// TestRunJudgePrintStagesStructuredAgentAndPassesAgentFlag verifies that
+// RunJudgePrint stages the tools: [finish] structured-output fyr-judge agent,
+// passes --agent fyr-judge, and preserves defense-in-depth empty
+// settings.json permissions.allow grants.
+func TestRunJudgePrintStagesStructuredAgentAndPassesAgentFlag(t *testing.T) {
 	t.Parallel()
+	if judgeStructuredAgentName != "fyr-judge" {
+		t.Fatalf("judgeStructuredAgentName = %q, want %q", judgeStructuredAgentName, "fyr-judge")
+	}
 	tmp := t.TempDir()
 	home, repoDir, binDir := filepath.Join(tmp, "home"), filepath.Join(tmp, "repo"), filepath.Join(tmp, "bin")
 	for _, d := range []string{home, repoDir, binDir} {
@@ -522,14 +529,17 @@ func TestRunJudgePrintStagesZeroToolAgentAndPassesAgentFlag(t *testing.T) {
 	if err != nil || out.ExitCode != 0 {
 		t.Fatalf("RunJudgePrint err=%v out=%+v", err, out)
 	}
-	if got, _ := os.ReadFile(agentFlagOut); string(got) != "fyr-judge" {
-		t.Fatalf("--agent flag = %q, want %q", string(got), "fyr-judge")
+	if got, _ := os.ReadFile(agentFlagOut); string(got) != judgeStructuredAgentName {
+		t.Fatalf("--agent flag = %q, want %q", string(got), judgeStructuredAgentName)
 	}
 	agentBytes, err := os.ReadFile(agentCopyOut)
 	if err != nil {
 		t.Fatalf("staged agent.md missing: %v", err)
 	}
 	agentText := string(agentBytes)
+	if agentText != judgeStructuredAgentMD {
+		t.Errorf("staged agent.md drifted from judgeStructuredAgentMD:\ngot:\n%s\nwant:\n%s", agentText, judgeStructuredAgentMD)
+	}
 	for _, want := range []string{
 		"name: fyr-judge",
 		`description: "Isolated structured-output judge evaluating untrusted diff and contract data."`,
@@ -583,6 +593,11 @@ func TestRunJudgePrintStagesZeroToolAgentAndPassesAgentFlag(t *testing.T) {
 	const wantPromptClause = "Do NOT call any filesystem, shell, or network tools (only the structured-output finish tool if provided); judge strictly from the BEGIN DATA blocks provided below."
 	if !strings.Contains(prompt, wantPromptClause) || strings.Contains(prompt, "Do NOT call any tools, run commands, or read files") {
 		t.Errorf("formatWorkerJudgePrompt wording mismatch:\n%s", prompt)
+	}
+	blockedScratch := filepath.Join(tmp, "not-a-dir")
+	writeTestFile(t, blockedScratch, "block", 0o600)
+	if err := stageJudgeStructuredAgent(blockedScratch); err == nil {
+		t.Errorf("stageJudgeStructuredAgent(%q) = nil, want error", blockedScratch)
 	}
 }
 

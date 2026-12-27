@@ -9,8 +9,9 @@ import (
 	"strings"
 )
 
-// ErrJudgeDeniedActions indicates the confined zero-tool judge attempted one or
-// more disallowed tool actions in its `agy --output-format json` envelope.
+// ErrJudgeDeniedActions indicates the confined structured-output judge
+// (`tools: [finish]`, empty `permissions.allow`) attempted one or more
+// disallowed tool actions in its `agy --output-format json` envelope.
 var ErrJudgeDeniedActions = errors.New("judge attempted disallowed tool action(s)")
 
 // IntentVerdictSchema is the strict JSON schema passed to `agy -p --json-schema`

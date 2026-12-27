@@ -50,7 +50,8 @@ const (
 // Antigravity OAuth token can be staged for the isolated judge.
 var ErrNoAuthToken error = worker.ErrNoAuthToken
 
-// ErrJudgeDeniedActions indicates a zero-tool judge attempted disallowed tool actions.
+// ErrJudgeDeniedActions indicates a confined structured-output judge
+// (`tools: [finish]`, empty `permissions.allow`) attempted disallowed tool actions.
 var ErrJudgeDeniedActions error = worker.ErrJudgeDeniedActions
 
 // JudgeExecFunc runs the cross-family judge; overridden in unit tests.
@@ -65,7 +66,9 @@ func RunWorker(ctx context.Context, o WorkerOptions, files ...string) ([]WorkerR
 }
 
 // RunJudgePrint executes `agy -p` inside a temporary confined scratch home
-// under `<home>/<harness.StateDir>/judge-*` with Network: true and empty tool grants.
+// under `<home>/<harness.StateDir>/judge-*` with Network: true, a staged
+// `tools: [finish]` structured-output judge agent, and empty `permissions.allow`
+// grants in `settings.json`.
 func RunJudgePrint(ctx context.Context, opts JudgeExecOptions) (JudgeExecOutput, error) {
 	return worker.RunJudgePrint(ctx, judgeDeps(), opts)
 }
