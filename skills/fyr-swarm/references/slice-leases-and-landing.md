@@ -20,3 +20,17 @@ Run the repository's root ratchet and architecture fitness tests inside the work
 ## 3. Deterministic Landing Only
 
 Always land completed worker branches sequentially through `fyr gate` -> `fyr land`. Never bypass `fyr land` with ad-hoc manual merges, because `fyr land` enforces lease checks, clean working-tree invariants, trailer checks, and authoritative post-merge verification.
+
+## 4. Surviving `work/<slice>` Branch-Ref Recovery
+
+When an active builder worktree (`workspace="share"`) is torn down after completing a turn, the worktree directory disappears while the committed `work/<slice>` branch ref can still survive with unmerged commits:
+
+- Before rebuilding or re-dispatching a slice whose worktree was removed, inspect surviving refs first (`git branch --list 'work/*'`, `git log --oneline main..work/<slice>`, `git diff --stat main...work/<slice>`).
+- If valid commits already exist on `work/<slice>` within the slice's `Files:` lease, verify and land that surviving ref sequentially through `fyr gate` -> `fyr land` instead of discarding completed work or duplicating the slice.
+
+## 5. Coupled-Slice Integration Verification
+
+Isolated per-slice passes do not guarantee combined behavior when parallel slices independently add or tune interacting logic (such as search/retrieval graph edges, ranking heuristics, shared parsers, or multi-stage pipelines):
+
+- After landing coupled slices sequentially onto `main`, run the subsystem's combined integration tests and quality/retrieval benchmarks across the merged tree together rather than relying on isolated slice runs alone.
+- If combined verification regresses even though each slice passed independently, calibrate the coupled slices together on `main` (or in a follow-up calibration slice) before closing the wave.

@@ -140,18 +140,14 @@ Done when: <the phase's Checkpoint expect, verbatim>. Then write the handoff wit
 
 ### Writing Rules
 
-- **The Kickoff is fixed text with the blanks filled** (`rules/session-sizing.md`: the next session starts from it, and nothing else):
-  - `Project:` is the absolute path (other paths are repo-relative). `<handoff ID>` is `HANDOFF-<stamp>-<slug>` (`<stamp>` from `date +%F-%H%M`, `<slug>` lowercase `[a-z0-9-]`), chosen before writing the Kickoff and passed to `--id` so the Kickoff names the stored ID.
-  - Before drafting the Kickoff, run `git describe --tags --abbrev=0` and check open-plan box dates live — update any stale open-plan phase heading (such as an already-shipped release tag) before copying it verbatim into `Kickoff`.
-  - Phase name, `Files:` (`files:` verbatim, omitted when absent), and `Done when:` (`Checkpoint` expect) come from the plan verbatim. The by-hand Kickoff omits `Model:`: the operator picks the model when starting that session.
-  - For a queued Task with no plan, the first line ends `; do: <the ask in one sentence>` and `Done when:` is the Definition of Done. Never add to `Standing approvals`; when nothing is queued, write `Nothing queued; start the next task in a fresh conversation.` In an unscaffolded project (no `AGENTS.md`, no `.agents/`), print the same block in chat only.
-- **Be concise.** Include only what a fresh agent needs to resume without rereading the session.
-- **Records by ID, files by repo-relative path**, because the next reader may be on the other machine where the checkout lives elsewhere; the `Project:` line is the only absolute path. A path in another checkout is written as `<repo name>/<relative path>`.
-- **Reference, don't repeat.** If a spec or plan exists, link to it — don't paste its contents.
-- **Redact sensitive data.** Strip API keys, passwords, tokens, PII, and anything from `~/.zsh_secrets` or `.env` files. Replace with `<REDACTED>`.
-- **Include the branch and commit state.** The next agent needs to know where the code stands.
-- **Next Steps summarize `TODO.md` and never repeat a standing procedure.** A step the project's deploy record records as a by-hand procedure (its § Operator steps: an update at each place, a smoke check after it) is the guide's and the operator's; listing it reads as a question. Point at the guide once when the release changed what those steps pick up; otherwise say nothing. Put any deferred operator action explicitly requested for tracking (`left: operator` finding, undone `who: user` task, or a coordinator's deferred local real-home install in `fyr-swarm` — never operator-managed remote workstation syncs) into `TODO.md` `## Backlog` prefixed `[operator]` first, then summarize `TODO.md` in `## Next Steps` without creating an independent hidden queue (`ADR-541`).
-- **Next Steps never carry an item twice.** An item the previous handoff's Next Steps already held is done in this session, or put to the operator as one line with a recommendation and its answer recorded (and tracked in `TODO.md`). A second handoff listing the same open item is a session that left work waiting.
+- **Kickoff is fixed text with blanks filled** (`rules/session-sizing.md`):
+  - `Project:` is the absolute path (other paths repo-relative). Pick `<handoff ID>` (`HANDOFF-<stamp>-<slug>`, `<stamp>` from `date +%F-%H%M`, `<slug>` `[a-z0-9-]`) first and pass it to `--id`.
+  - Check `git describe --tags --abbrev=0` and open-plan dates live before drafting; fix stale phase headings before copying into `Kickoff`.
+  - **No literal `/fyr-release` in auto-spawned Kickoffs:** Never embed literal `/fyr-release` reminders (even parenthetical or future-release notes) in a pre-release `Kickoff` for `fyr continue spawn` — `release_guard` aborts auto-spawn (exit `4`). Keep release reminders outside auto-spawned Kickoffs until pre-release phases close.
+  - Copy phase name, `Files:` (omit when absent), and `Done when:` (`Checkpoint` expect) verbatim; by-hand Kickoffs omit `Model:`. For a planless Task, end line 1 with `; do: <one-sentence ask>` and set `Done when:` to DoD. Never expand `Standing approvals`; when idle, write `Nothing queued; start the next task in a fresh conversation.` Unscaffolded repos: print in chat only.
+- **Verify-freeze during `fyr verify`:** Never edit tracked files (code, docs, `TODO.md`, `DREAM.md`, checklists) while `fyr verify` runs — concurrent edits invalidate `.agents/scratch/verify.stamp` and force a rerun; draft only under `.agents/scratch/` until it finishes.
+- **Concise, portable, redacted:** Link specs/plans by record ID and files by repo-relative path (`<repo>/<path>` for other checkouts; `Project:` is the only absolute path), state branch/commit status, and replace keys, passwords, tokens, PII, `~/.zsh_secrets`, and `.env` values with `<REDACTED>`.
+- **Next Steps mirror `TODO.md` once:** Never repeat deploy-guide `§ Operator steps` (link once only if changed) and never carry an item across two handoffs (finish it or ask once, record the answer, and track in `TODO.md`). Put deferred operator items (`left: operator`, undone `who: user`, or deferred local real-home installs in `fyr-swarm` — never remote workstation syncs) in `TODO.md` `## Backlog` prefixed `[operator]` first, then summarize `TODO.md` without a hidden queue (`ADR-541`).
 
 ### The worker-mode Kickoff
 
@@ -183,7 +179,7 @@ When run, fix what comes back at the source (plan, `TODO.md`, or the mutable dra
 Verify `command -v fyr` and locate `scripts/check-trailers.sh` up front (`~/.gemini/config/skills/fyr-handoff/scripts/check-trailers.sh` or `.agents/skills/fyr-handoff/scripts/check-trailers.sh`, whichever exists first). Run verification, closure, staging, committing, trailer check, and pushing as **separate ordered commands** — never chain commits onto tests or verification (forbid `go test ... && git commit`, `fyr verify && git commit`, or `git add ... && git commit`). One commit, one push, and one `fyr metrics ingest` per conversation.
 
 1. **Stamped closure (when `fyr verify` wrote a valid `.agents/scratch/verify.stamp`):** Run in strict order:
-   1. Run `fyr verify` as its own bare command if `.agents/scratch/verify.stamp` is not yet fresh on the current tree.
+   1. Run `fyr verify` bare if `.agents/scratch/verify.stamp` is stale (freeze tracked edits until it finishes).
    2. Run `fyr close` **while `verify.stamp` is valid** (`ADR-541`/`ADR-548`/`ADR-549` — embeds `## Verification Digest`, stores the immutable `HANDOFF-*` record, logs `[session]` to `brain.db` `activity_log` (`fyr record log`), and syncs `DREAM.md` `## Auto / Proposals` without auto-committing):
       ```bash
       fyr close --id HANDOFF-<stamp>-<slug> --title "Handoff — <date> — <topic>" --body-file .agents/scratch/handoff-<stamp>.md
