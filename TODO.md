@@ -8,18 +8,14 @@
 
 ## Now
 
-Wave 2 (Phases 2A–2F) — `PLAN-2026-12-26-2106-plan-backlog-dream-queue-zero-out-2026-12-26` — Run 6 parallel disjoint `/fyr-swarm` builder slices (`workflows/phase_loop.py`), gate, land sequentially, and verify:
+Phase 3A — `PLAN-2026-12-26-2106-plan-backlog-dream-queue-zero-out-2026-12-26` — SPEC Parity, Proposal & Backlog Closure, and Full Verify:
 
-- [ ] Phase 2A — Scope `fyr continue` `release_guard` negative caveats & pin `guard` invariants (`D1` + `D7`)
-- [ ] Phase 2B — Filter 1-turn canary/smoke transcripts from `dream` & `auto` learning cohorts (`D2` dream/auto)
-- [ ] Phase 2C — Rename `ZeroTool` judge symbols & comments to `StructuredJudge` (`B2` Go)
-- [ ] Phase 2D — Add `phase_loop.py` judge infra/diff-cap circuit-breaker & align release/audit workflow phrasing (`D5` workflow + `B2` workflows)
-- [ ] Phase 2E — Update review, release, and field-report skills (`B2` skills + `D4/D11` + `D14` + `D2` smoke doc)
-- [ ] Phase 2F — Update handoff, swarm, and feature skills (`D9/D16` + `D17`)
+- [ ] Sync `SPEC-fyr-record`, `SPEC-fyr-gc`, `SPEC-fyr-metrics`, `SPEC-fyr-pre-hook-coordinator`, `SPEC-fyr-sim`, and `SPEC-fyr-conversations` in `brain.db` (`fyr check` -> `0 findings`)
+- [ ] Close all 27 `DREAM.md` global proposals (`13` `rejected`, `14` `applied:<8-char-sha>`), retire 3 graduated memories, clear `B1`–`B3` from `TODO.md` `## Backlog`, and run `fyr record sync-todo` (`0 open proposals`)
+- [ ] Checkpoint — run authoritative `fyr verify` bare (`GOMAXPROCS=8`), tick Phase 3A, advance `TODO.md` `## Now` to Phase 3B, commit & push clean `main`, and run `/fyr-handoff` (auto-spawn Phase 3B)
 
 ## Next
 
-- Phase 3A — SPEC Parity, Proposal & Backlog Closure (`0 open proposals`), and Full Verify (`PLAN-2026-12-26-2106-plan-backlog-dream-queue-zero-out-2026-12-26`)
 - Phase 3B — Multi-Lens Review (`--code --docs --security`), Remediation & Plan Close (`PLAN-2026-12-26-2106-plan-backlog-dream-queue-zero-out-2026-12-26`)
 
 ## Backlog
