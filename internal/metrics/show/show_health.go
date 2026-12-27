@@ -253,7 +253,7 @@ func (d Deps) populateModelFamilyHealth(h *r.HealthSignals, o Options, since, no
 // ClassifyModelFamily buckets a model ID into "gemini", "anthropic", "other", or "".
 func ClassifyModelFamily(model string) string {
 	low := strings.ToLower(strings.TrimSpace(model))
-	if low == "" || strings.HasPrefix(low, "orchestrator(") || strings.HasPrefix(low, "panel:") {
+	if low == "" || low == "unknown" || strings.HasPrefix(low, "orchestrator(") || strings.HasPrefix(low, "panel:") {
 		return ""
 	}
 	switch {

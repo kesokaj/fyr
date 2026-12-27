@@ -25,7 +25,7 @@ func ExtractActivePhaseAndBox(body string) (phaseHeading, nextBox string) {
 
 func checkpointExtractPhaseAndBox(body string) (phaseHeading, nextBox string) {
 	var st checkpointPhaseScan
-	for _, raw := range strings.Split(strings.ReplaceAll(body, "\r\n", "\n"), "\n") {
+	for _, raw := range strings.Split(spawnNormalizeNewlines(body), "\n") {
 		checkpointScanLine(&st, raw)
 	}
 	if p, b, ok := checkpointPickReadyPhase(st.phases); ok {

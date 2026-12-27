@@ -42,7 +42,7 @@ Tagging, Artifact Registry, and the deploy itself live in `cloud-run-deploy`.
 ```bash
 cid=$(docker run --rm -d -p 127.0.0.1:8080:8080 <app>:dev)   # bind to loopback: the box's other interfaces see nothing
 docker ps --filter id=$cid --format '{{.Status}}'   # the container you started is the thing under test
-curl -fsS http://localhost:8080/healthz              # a reply from something else on :8080 is not evidence
+curl -fsS http://localhost:8080/health              # a reply from something else on :8080 is not evidence
 docker logs $cid; docker stop $cid
 ```
 Probe the container you started, not whatever answers on the port: a stale container, another project's service, or a tunnel all return 200 and prove nothing.
@@ -87,7 +87,7 @@ CMD ["/app"]
    needs (a private module proxy token) comes in through `RUN --mount=type=secret,id=netrc,target=/root/.netrc`
    with `--secret id=netrc,src=$HOME/.netrc` on the build command: mounted for that `RUN` only,
    never a layer. Everything else arrives at runtime (Secret Manager on Cloud Run, `env_file` locally).
-6. Health check through the app's `/healthz`. Distroless has no shell or curl, so the
+6. Health check through the app's `/health`. Distroless has no shell or curl, so the
    check is the binary itself (`/app -healthcheck`) or the platform's HTTP probe —
    see [Health Checks](references/health-checks.md).
 7. `USER nonroot` stays; bind a port above 1024 (`PORT`, default 8080).
@@ -128,4 +128,4 @@ docker ps --format "table {{.Names}}\t{{.Status}}\t{{.Ports}}"
 ## Reference Library
 
 - [First-Time Setup](references/setup.md) — `.dockerignore`, compose file for local dependencies, first run
-- [Health Checks](references/health-checks.md) — `/healthz` handler, `-healthcheck` flag for distroless, compose healthcheck
+- [Health Checks](references/health-checks.md) — `/health` handler, `-healthcheck` flag for distroless, compose healthcheck

@@ -149,24 +149,32 @@ func fallbackGateJudgeOnError(ctx context.Context, opts GateOptions, home, agyPa
 	if err != nil {
 		return res, nil
 	}
+	curModel := canonicalGateJudgeModel(home, res.Model)
 	altModel, altFB := "", ""
 	for _, seat := range pickRes.Seats {
-		cand := strings.TrimSpace(seat.Pick.Model)
-		if cand == "" || strings.EqualFold(cand, strings.TrimSpace(res.Model)) {
+		if seat.Pick.Model == "" {
 			continue
 		}
-		if _, verr := evalGateHeadlessModel(home, cand); verr != nil {
+		id, verr := evalGateHeadlessModel(home, seat.Pick.Model)
+		if verr != nil || id == "" || strings.EqualFold(id, curModel) {
 			continue
 		}
-		altModel, altFB = cand, seat.Pick.FallbackReason
+		altModel, altFB = id, seat.Pick.FallbackReason
 		break
 	}
 	if altModel == "" {
 		return res, nil
 	}
-	nextFB := appendJudgeFallbackReason(appendJudgeFallbackReason(fb, "parse_error_fallback:"+res.Model), altFB)
+	nextFB := appendJudgeFallbackReason(appendJudgeFallbackReason(fb, "parse_error_fallback:"+search.Printable(curModel)), altFB)
 	req.ResolvedModel = altModel
 	return runGateJudge(ctx, opts, agyPath, altModel, nextFB, req)
+}
+
+func canonicalGateJudgeModel(home, raw string) string {
+	if id, err := evalGateHeadlessModel(home, raw); err == nil && id != "" {
+		return id
+	}
+	return strings.TrimSpace(raw)
 }
 
 func appendJudgeFallbackReason(fb, extra string) string {
@@ -194,13 +202,16 @@ func evalGateHeadlessModel(home, raw string) (string, error) {
 }
 
 func resolveGateJudgeModel(ctx context.Context, home string, opts GateOptions) (agyPath, model, fallback, callerModel string, err error) {
-	if strings.TrimSpace(opts.JudgeModel) != "" || spawnHasControlChar(opts.JudgeModel) {
-		if _, err := evalGateHeadlessModel(home, opts.JudgeModel); err != nil {
-			return "", "", "", "", refusef("judge model unavailable: %v", err)
+	explicit := opts.JudgeModel
+	if strings.TrimSpace(explicit) != "" || spawnHasControlChar(explicit) {
+		id, verr := evalGateHeadlessModel(home, explicit)
+		if verr != nil {
+			return "", "", "", "", refusef("judge model unavailable: %v", verr)
 		}
+		explicit = id
 	}
 	agyPath, lookErr := exec.LookPath("agy")
-	if (strings.TrimSpace(opts.JudgeModel) == "" || opts.JudgeRunner == nil) && lookErr != nil {
+	if (strings.TrimSpace(explicit) == "" || opts.JudgeRunner == nil) && lookErr != nil {
 		return "", "", "", "", refusef("judge unavailable: %v", lookErr)
 	}
 	callerModel = firstNonEmptyStr(opts.WorkerModel, os.Getenv("FYR_WORKER_MODEL"))
@@ -208,14 +219,19 @@ func resolveGateJudgeModel(ctx context.Context, home string, opts GateOptions) (
 		Home:          home,
 		AgyPath:       agyPath,
 		Role:          "judge",
-		ExplicitModel: opts.JudgeModel,
+		ExplicitModel: explicit,
 		CallerModel:   callerModel,
 		PersistPools:  true,
 	})
 	if err != nil {
 		return "", "", "", "", refusef("judge model unavailable: %v", err)
 	}
-	if strings.TrimSpace(opts.JudgeModel) == "" && strings.Contains(reason, "fallback") {
+	id, verr := evalGateHeadlessModel(home, model)
+	if verr != nil {
+		return "", "", "", "", refusef("judge model unavailable: %v", verr)
+	}
+	model = id
+	if strings.TrimSpace(explicit) == "" && strings.Contains(reason, "fallback") {
 		fallback = reason
 	}
 	return agyPath, model, fallback, callerModel, nil

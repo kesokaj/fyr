@@ -17,7 +17,7 @@ Which tests a change owes, in which tier, against which fixture, and how the pro
 | Integration | `docker compose up -d db` then `go test -race -tags integration ./internal/...` against the real Postgres | the SQL, the migration and the driver settings work against the engine that ships | the HTTP surface |
 | API | `httptest` in Go; `curl` against `go run ./cmd/<app>` | the wire shape (status, body per `json-api-style`, headers) | the browser |
 | Browser e2e | Playwright against the Go binary that embeds the SPA (`typescript/references/testing.md` § E2E; `reuseExistingServer: false`) | the golden path and one edge case as a person sees them | load, the container |
-| Container smoke | `docker build`, `docker run -p 127.0.0.1:8080:8080`, `curl /healthz` on the container you started (`docker` skill § 4) | the image starts, listens on `PORT`, answers | the cloud's IAM and network |
+| Container smoke | `docker build`, `docker run -p 127.0.0.1:8080:8080`, `curl /health` on the container you started (`docker` skill § 4) | the image starts, listens on `PORT`, answers | the cloud's IAM and network |
 | Cloud smoke | inside `/fyr-release` only, by the `DEPLOY-gcp` record | the revision serves on Cloud Run | nothing here runs outside the gate |
 
 One tier never stands in for another: a green unit suite says nothing about the container, and a container that answers says nothing about the SQL.

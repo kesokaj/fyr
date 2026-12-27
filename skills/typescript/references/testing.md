@@ -154,7 +154,7 @@ export default defineConfig({
   webServer: {
     // build the SPA, then start the Go binary that embeds it — the artifact the users get
     command: 'npm run build && cd .. && go run ./cmd/server',
-    url: 'http://127.0.0.1:8080/healthz',
+    url: 'http://127.0.0.1:8080/health',
     reuseExistingServer: false,   // always the server this run built: a stray process on :8080 is not the thing under test
     timeout: 120_000,
   },

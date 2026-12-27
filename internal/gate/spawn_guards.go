@@ -311,7 +311,7 @@ func spawnIsNothingQueued(prompt string) bool {
 	if spawnStartsNothingQueued(strings.ToLower(trimmed)) {
 		return true
 	}
-	for _, line := range strings.Split(strings.ReplaceAll(stripNeverClauses(trimmed), "\r\n", "\n"), "\n") {
+	for _, line := range strings.Split(spawnNormalizeNewlines(stripNeverClauses(trimmed)), "\n") {
 		if spawnStartsNothingQueued(strings.ToLower(strings.TrimSpace(line))) {
 			return true
 		}

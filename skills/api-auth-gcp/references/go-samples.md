@@ -155,9 +155,9 @@ func New(ctx context.Context, audience string) (*Client, error) {
 	return &Client{http: c, base: audience}, nil
 }
 
-// Health calls GET /healthz on the callee and returns its status code.
+// Health calls GET /health on the callee and returns its status code.
 func (c *Client) Health(ctx context.Context) (int, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base+"/healthz", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base+"/health", nil)
 	if err != nil {
 		return 0, err
 	}

@@ -45,7 +45,7 @@ func (o Options) writeCounts(conf string, c Collected, r response, cli string, t
 	if hasWrapper {
 		ps = append(ps, brain.Proposal{Title: wrapperTitle, Body: head + strings.Join(plan.lines, "\n") + "\n"})
 	}
-	proj := proposalProject(o, c.Root)
+	proj := c.Root
 	ps, err = dedupeProposals(o.Home, proj, ps)
 	if err != nil {
 		return 0, 0, err
@@ -125,14 +125,17 @@ func (o Options) dreamSyncTargetRoot(proj string, p brain.Proposal) string {
 	meta := parseProposalMeta(p.Title, p.Body)
 	if meta.target == "harness" {
 		if o.HarnessRepo != "" {
-			return o.HarnessRepo
+			if filepath.IsAbs(o.HarnessRepo) {
+				return o.HarnessRepo
+			}
+			return ""
 		}
-		if trail.HasHarnessTree(proj) {
+		if proj != "" && proj != search.GlobalWorkspace && filepath.IsAbs(proj) && !(o.Home != "" && trail.SameDir(proj, o.Home)) && trail.HasHarnessTree(proj) {
 			return proj
 		}
 		return ""
 	}
-	if proj == "" || proj == o.Home || proj == search.GlobalWorkspace {
+	if proj == "" || proj == search.GlobalWorkspace || !filepath.IsAbs(proj) || (o.Home != "" && trail.SameDir(proj, o.Home)) {
 		return ""
 	}
 	return proj
@@ -175,13 +178,6 @@ func dreamSyncLogOutcome(logf func(string), home, root string, res TodoLogSyncRe
 	if res.Skipped != "" && res.Skipped != "no TODO.md" && res.Skipped != "not a git checkout" && res.Skipped != "no checkout" {
 		logf(root + " todo-sync skipped: " + res.Skipped)
 	}
-}
-
-func proposalProject(o Options, root string) string {
-	if root == search.GlobalWorkspace {
-		return search.GlobalWorkspace
-	}
-	return root
 }
 
 func (o Options) planDrafts(dir, name, day string, skills []draft) (draftPlan, error) {

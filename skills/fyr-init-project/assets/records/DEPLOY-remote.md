@@ -39,5 +39,5 @@ Record the remote host parameters confirmed by the operator; never guess hostnam
 | Rollback pointer | Follow `docs/deploy.md` (`## Rollback`) or `README.md` (`## Deploy`); record the change with `fyr record add change`, then inspect logs |
 | Service status & metrics | `ssh <host> 'systemctl status <unit> --no-pager'`; check host health with `ss -tlnp`, `df -h`, `free -m` |
 | Logs | `ssh <host> 'journalctl -u <unit> -p err -n 100 --no-pager'` (`--since "1 hour ago"` or `-f` while triaging) |
-| Uptime & alerting | External HTTP health check on `/healthz` (or systemd `OnFailure=` unit alert) and notification target |
+| Uptime & alerting | External HTTP health check on `/health` (or systemd `OnFailure=` unit alert) and notification target |
 | Incidents | Open `BUG-*` (`fyr record add bug`), fix with `/fyr-bug`, and mark `--status graduated` once covered by a regression test or probe/alert |

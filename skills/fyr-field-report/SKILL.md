@@ -147,6 +147,6 @@ Structure `$BUNDLE/summary.md` with these sections:
 4. **Workload Profile:** 30d & all-time sessions (main vs subagent), tool calls, tokens, model mix, orchestration runs, background runs (`auto`/`dream`), hook denials & top bash verbs, top `session_ratings` skill actions, judge pairing diversity.
 5. **Disk Usage Breakdown (`~/.config/fyr/`):** top-level non-temp `du -sh` table, grouped temp-prefix (`ret-rows-*`, etc.) counts & sizes, `sandbox/*` count & size, `fyr gc status` summary.
 6. **Scrubbed Log Excerpts (`auto.log` / `dream.log`):** deduplicated halt/error counts and redacted sample lines.
-7. **Anonymization Receipt:** count of aliases (`repo-A`..`repo-N`), ghost paths collapsed, post-scrub leak gate (`PASS`, `0 hits`, `exit 0`), JSON validity (`PASS`), staging cleanup (`$RAW_DIR` removed), read-only check (`PASS`).
+7. **Anonymization Receipt:** count of aliases (`repo-A`..`repo-N`), ghost paths collapsed, post-scrub leak gate (`PASS`, `0 hits`, `exit 0`), JSON validity (`PASS` or `metrics_db_missing`), staging cleanup (`$RAW_DIR` removed), read-only check (`PASS`).
 
 Finish by printing the bundle path (`$BUNDLE`), all generated filenames, the top P0/P1 findings, and confirmation that the fail-closed post-scrub verification gate passed with `exit 0` so the operator can share the bundle back to the `fyr` repository.

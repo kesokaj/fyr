@@ -298,6 +298,42 @@ func TestRound4R2AwkSafetyAndCoLocatedLows(t *testing.T) {
 	}
 }
 
+func TestRound4R2IONumberLineContAndBareCRRedirectParity(t *testing.T) {
+	t.Parallel()
+
+	// POSIX \<LF> line continuations inside or after an IO_NUMBER attach the digits
+	// to '<' (e.g. fd 20<), not stdin redirect; must not emit a false-positive read.
+	for _, cmd := range []string{
+		"head -n 20\\\n< file.go",
+		"head -n 2\\\n0\\\n< file.go",
+		"2\\\n< file.go",
+	} {
+		if got := ParseBashFileReads(cmd); len(got) != 0 {
+			t.Errorf("ParseBashFileReads(%q) = %+v, want empty (IO_NUMBER across line continuation)", cmd, got)
+		}
+		if _, _, _, ok := splitReadOnlyPipeStages(cmd, false); ok {
+			t.Errorf("splitReadOnlyPipeStages(%q) ok=true, want false (IO_NUMBER across line continuation)", cmd)
+		}
+	}
+
+	// Space before \<LF> separates argument 20 from '<', so stdin redirect still parses.
+	wantHead := []BashFileRead{{Tool: "head", Path: "file.go", StartLine: 1, EndLine: 20}}
+	if got := ParseBashFileReads("head -n 20 \\\n< file.go"); !slices.Equal(got, wantHead) {
+		t.Errorf("space before line-cont stdin redirect = %+v, want %+v", got, wantHead)
+	}
+
+	// Bare CR (not followed by LF) is part of the POSIX word, never a redirect terminator.
+	wantBareCR := []BashFileRead{{Tool: "cat", Path: "a.go\rbar.go", StartLine: 1}}
+	if got := ParseBashFileReads("cat < a.go\rbar.go"); !slices.Equal(got, wantBareCR) {
+		t.Errorf("bare CR inside redirect target = %+v, want %+v", got, wantBareCR)
+	}
+	// CRLF still terminates a stdin redirect cleanly.
+	wantCRLF := []BashFileRead{{Tool: "cat", Path: "a.go", StartLine: 1}}
+	if got := ParseBashFileReads("cat < a.go\r\n"); !slices.Equal(got, wantCRLF) {
+		t.Errorf("CRLF after redirect target = %+v, want %+v", got, wantCRLF)
+	}
+}
+
 func TestRound4R3POSIXLFHelpersSubshellAndLossyMerge(t *testing.T) {
 	t.Parallel()
 	catRead := func(p string) BashFileRead { return BashFileRead{Tool: "cat", Path: p, StartLine: 1} }

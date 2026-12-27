@@ -244,6 +244,30 @@ func TestSpawnReleaseGuardNegativeCaveatAllowAndPositiveFailClosed(t *testing.T)
 				body: "## Phases\n\n### Phase 2 — Build (who: AI)\n- [ ] Run checks — verify: unit, who: AI\n\n## Decisions\n```markdown\nOpen: decide hosting region\n",
 				want: "Open:",
 			},
+			{
+				name: "unclosed exec fence before first unchecked box fails closed on /fyr-release",
+				id:   "PLAN-2026-12-27-1311-plan-unclosed-exec-before-box",
+				body: "## Context\n```bash\n/fyr-release v1.2.3\n\n## Phases\n\n### Phase 1 — Build (who: AI)\n- [ ] Run checks — verify: unit, who: AI\n",
+				want: "/fyr-release",
+			},
+			{
+				name: "unclosed non-exec fence after checked phase before next unchecked box fails closed on who: user",
+				id:   "PLAN-2026-12-27-1312-plan-unclosed-nonexec-before-box",
+				body: "## Phases\n\n### Phase 1 — Setup (who: AI)\n- [x] Done\n```markdown\n### Phase 2 — Cutover (who: user)\n- [ ] Approve production cutover\n",
+				want: "who: user",
+			},
+			{
+				name: "unclosed fence info string before first unchecked box fails closed",
+				id:   "PLAN-2026-12-27-1313-plan-unclosed-info-before-box",
+				body: "## Phases\n\n### Phase 1 — Setup (who: AI)\n- [x] Done\n```/fyr-release v1.2.3\n",
+				want: "/fyr-release",
+			},
+			{
+				name: "unclosed exec fence in phase preamble before unchecked box fails closed on git tag",
+				id:   "PLAN-2026-12-27-1314-plan-unclosed-preamble-tag",
+				body: "## Phases\n\n### Phase 1 — Build (who: AI)\n```sh\ngit tag -a v1.2.3 -m rel\n- [ ] Run checks — verify: unit, who: AI\n",
+				want: "git tag",
+			},
 		}
 		for _, tc := range failPlans {
 			t.Run("plan/"+tc.name, func(t *testing.T) {
@@ -307,6 +331,24 @@ func TestSpawnReleaseGuardNegativeCaveatAllowAndPositiveFailClosed(t *testing.T)
 			{"asymmetric dash separator before who: user", "- [ ] Task stopping before Phase 4 -who: user", "who: user"},
 			{"colon-only fence info string hiding who:user", "Execute Phase 2.\n```who:user\n```\n", "who: user"},
 			{"colon-only fence info string hiding Open:", "Execute Phase 2.\n```Open:\n```\n", "Open:"},
+			{"bare CR after Never clause hiding /fyr-release", "Never: skip tests\r/fyr-release v1.2.3", "/fyr-release"},
+			{"bare CR splitting fence before /fyr-release", "Execute Phase 2\r```bash\r/fyr-release v1.2.3\r```", "/fyr-release"},
+			{"bare CR after stopping-before hiding who: user", "Execute Phase 2 stopping before Phase 3\rwho: user", "who: user"},
+			{"stopping-before slash separator before who: user", "Execute Phase 2 stopping before Phase 3 / who: user", "who: user"},
+			{"stopping-before ampersand separator before who: user", "Execute Phase 2 stopping before Phase 3 & who: user", "who: user"},
+			{"stopping-before proceed verb before who: user", "Execute Phase 2 (stopping before Phase 3 proceed who: user).", "who: user"},
+			{"stopping-before continue verb before who: user", "Execute Phase 2 (stopping before Phase 3 continue who: user).", "who: user"},
+			{"stopping-before finish verb before who: user", "Execute Phase 2 (stopping before Phase 3 finish who: user).", "who: user"},
+			{"stopping-before merge verb before who: user", "Execute Phase 2 (stopping before Phase 3 merge who: user).", "who: user"},
+			{"stopping-before sign off verb before who: user", "Execute Phase 2 (stopping before Phase 3 sign off who: user).", "who: user"},
+			{"stopping-before and release verb before who: user", "Execute Phase 2 (stopping before Phase 3 who: user and release).", "who: user"},
+			{"stopping-before unlisted connector then start before who: user", "Execute Phase 2 (stopping before Phase 3 who: user then start).", "who: user"},
+			{"stopping-before unlisted connector and handle before who: user", "Execute Phase 2 (stopping before Phase 3 who: user and handle).", "who: user"},
+			{"stopping-before arrow separator before who: user", "Execute Phase 2 stopping before Phase 3->who: user", "who: user"},
+			{"stopping-before fat-arrow separator before who: user", "Execute Phase 2 stopping before Phase 3 => who: user", "who: user"},
+			{"stopping-before plus separator before who: user", "Execute Phase 2 stopping before Phase 3 + who: user", "who: user"},
+			{"stopping-before double who colon smuggling", "Execute Phase 2 (stopping before Phase 3 who: AI then Phase 4 who: user).", "who: user"},
+			{"adverb-intervening negation do not ever stop before who: user", "Do not ever stop before Phase 3 who: user.", "who: user"},
 		}
 		for _, tc := range failKickoffs {
 			t.Run("kickoff/"+tc.name, func(t *testing.T) {
@@ -321,6 +363,40 @@ func TestSpawnReleaseGuardNegativeCaveatAllowAndPositiveFailClosed(t *testing.T)
 					t.Fatalf("Spawn(%q) want release_guard(4), got exit=%d code=%s err=%v", tc.kickoff, res.ExitCode, res.Code, err)
 				}
 			})
+		}
+
+		// Defense-in-depth bare CR normalization on plan records read directly.
+		bareCRPlan := brain.Record{
+			ID:     "PLAN-2026-12-27-1315-plan-bare-cr",
+			Kind:   "plan",
+			Status: "open",
+			Body:   "## Phases\r### Phase 2 — Build (who: AI)\r- [ ] Task stopping before Phase 3\rwho: user\r",
+		}
+		if got := spawnCheckReferencedPlans([]brain.Record{bareCRPlan}, []string{bareCRPlan.ID}); !strings.Contains(got, "who: user") {
+			t.Fatalf("spawnCheckReferencedPlans(bare CR) = %q, want who: user", got)
+		}
+
+		// Never: standalone block must not swallow open checkboxes, even across skipped checked boxes.
+		neverCheckboxPlan := brain.Record{
+			ID:     "PLAN-2026-12-27-1316-never-checkbox",
+			Kind:   "plan",
+			Status: "open",
+			Body:   "## Phases\n\n### Phase 1 (who: AI)\nNever:\n- [x] done\n- [ ] Cut /fyr-release v1.2.3 — who: user\n",
+		}
+		if got := spawnCheckReferencedPlans([]brain.Record{neverCheckboxPlan}, []string{neverCheckboxPlan.ID}); !strings.Contains(got, "/fyr-release") {
+			t.Fatalf("spawnCheckReferencedPlans(Never + checkbox) = %q, want /fyr-release block", got)
+		}
+		if got := extractKickoffSection("## Summary\r## Kickoff\r/fyr-release v1.2.3\r"); !strings.Contains(got, "/fyr-release v1.2.3") {
+			t.Fatalf("extractKickoffSection(bare CR) = %q, want /fyr-release v1.2.3", got)
+		}
+		bareCREarliestPlan := brain.Record{
+			ID:     "PLAN-2026-12-27-1317-earliest-cr",
+			Kind:   "plan",
+			Status: "open",
+			Body:   "## Phases\r### Phase 2 — Rollout\r- [ ] Cutover — earliest: 2099-01-01, who: AI\r",
+		}
+		if err := matchOpenPlanPhaseBoxes(bareCREarliestPlan, "Execute Phase 2", "2026-12-27"); err == nil {
+			t.Fatalf("matchOpenPlanPhaseBoxes(bare CR) = nil, want future earliest date refusal")
 		}
 	})
 }

@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	r "github.com/kesokaj/fyr/internal/metrics/report"
 	"github.com/kesokaj/fyr/internal/sqliteutil"
 )
 
@@ -256,6 +257,8 @@ func TestClassifyModelFamilyExcludesSyntheticLabels(t *testing.T) {
 		{"PANEL:gemini+claude", ""},
 		{"", ""},
 		{"   ", ""},
+		{"unknown", ""},
+		{"  UNKNOWN  ", ""},
 		{"gemini-4-neon-high", "gemini"},
 		{"claude-opus-4-6", "anthropic"},
 		{"gpt-5", "other"},
@@ -270,6 +273,14 @@ func TestClassifyModelFamilyExcludesSyntheticLabels(t *testing.T) {
 	}
 	if SameModelFamily("panel:2/3", "panel:2/3") {
 		t.Fatalf("SameModelFamily must return false for panel:... synthetic label")
+	}
+	if SameModelFamily("unknown", "unknown") {
+		t.Fatalf("SameModelFamily must return false for unknown sentinel labels")
+	}
+	var ws r.WorkSummary
+	AddWaveWorkerCounts(&ws, "PASS", "unknown", "PASS", "unknown", "PASS")
+	if ws.JudgeFallback != 0 {
+		t.Fatalf("AddWaveWorkerCounts(unknown, unknown) JudgeFallback = %d, want 0", ws.JudgeFallback)
 	}
 }
 

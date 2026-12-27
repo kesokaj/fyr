@@ -323,7 +323,7 @@ func syncTodoAnonymizeExternalSummary(summary string, r Record, scope, repoID, h
 
 func proposalAllocTitle(r Record, home string) string {
 	proj := strings.TrimSpace(r.Project)
-	if proj == "" || proj == search.GlobalWorkspace || trail.HasHarnessTree(proj) {
+	if proj == "" || proj == search.GlobalWorkspace || (filepath.IsAbs(proj) && trail.HasHarnessTree(proj)) {
 		return r.Title
 	}
 	target, _ := syncTodoProposalTargetKind(r)
@@ -372,7 +372,7 @@ func externalProjectTildeVariants(cleanProj, home string) []string {
 	seen := map[string]bool{}
 	for _, r := range roots {
 		rel, err := filepath.Rel(r, cleanProj)
-		if err != nil || rel == "" || rel == "." || strings.HasPrefix(rel, "..") {
+		if err != nil || rel == "" || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 			continue
 		}
 		for _, cand := range []string{"~/" + rel, "~/" + filepath.ToSlash(rel)} {

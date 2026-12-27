@@ -255,6 +255,12 @@ func TestSyncTodoAnonymizeExternalSummaryEdges(t *testing.T) {
 			project: "/home/alice/private-client/ui",
 			want:    "Fix <external-repo>/config",
 		},
+		{
+			name:    "home-tilde-dotdot-prefix-child-dir-scrubbed",
+			summary: "Fix ~/..secret-repo/deploy",
+			project: "/home/alice/..secret-repo",
+			want:    "Fix <external-repo>/deploy",
+		},
 	}
 
 	for _, tc := range cases {
@@ -328,5 +334,29 @@ func TestSyncRepoTodoAndLogLinkedWorktreeWithoutRemotePreservesOwnName(t *testin
 	dream := string(rawDream)
 	if !strings.Contains(dream, "Keep fyr-harness title intact in linked worktree") || strings.Contains(dream, externalRepoPlaceholder) {
 		t.Fatalf("linked worktree without remote falsely anonymized own repo name:\n%s", dream)
+	}
+}
+
+func TestProposalAllocTitleIgnoresRelativeHarnessTree(t *testing.T) {
+	tmp := t.TempDir()
+	relDir := filepath.Join(tmp, "secret-harness")
+	if err := os.MkdirAll(filepath.Join(relDir, "context"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(relDir, "skills"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(relDir, "context", "AGENTS.md"), []byte("# agents\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(tmp)
+
+	got := proposalAllocTitle(Record{
+		Project: "secret-harness",
+		Title:   "Dream, harness — Harden secret-harness deploy",
+		Body:    "Target: harness   Kind: rule\n\n    Body.\n",
+	}, tmp)
+	if strings.Contains(strings.ToLower(got), "secret-harness") {
+		t.Fatalf("proposalAllocTitle skipped anonymization for CWD-relative harness dir: %q", got)
 	}
 }

@@ -534,13 +534,6 @@ func TestGlobalWorkspaceProposalProjectAndSyncRouting(t *testing.T) {
 		Now:         func() time.Time { return time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC) },
 	}
 
-	if got := proposalProject(o, search.GlobalWorkspace); got != search.GlobalWorkspace {
-		t.Fatalf("proposalProject(GlobalWorkspace) = %q, want %q", got, search.GlobalWorkspace)
-	}
-	if got := proposalProject(o, "/some/repo"); got != "/some/repo" {
-		t.Fatalf("proposalProject(/some/repo) = %q, want /some/repo", got)
-	}
-
 	c := Collected{Root: search.GlobalWorkspace, Name: "global"}
 	resp := response{
 		Proposals: []proposal{

@@ -187,20 +187,24 @@ func consumeBenignReadRedirect(b *strings.Builder, stmt string, last, i int, inF
 	return nextEnd, stdinPath, true
 }
 
+func isCRLFAt(s string, pos int) bool {
+	return pos < len(s) && s[pos] == '\r' && pos+1 < len(s) && s[pos+1] == '\n'
+}
+
 func scanBenignStdinRedirect(stmt string, ltIdx int, allowCRLFCont bool) (int, string, bool) {
-	if precededByBashIONumber(stmt, ltIdx) {
+	if precededByBashIONumber(stmt, ltIdx, allowCRLFCont) {
 		return 0, "", false
 	}
 	j, contOK := skipLineContsCheckedMode(stmt, ltIdx+1, allowCRLFCont)
-	if !contOK || j >= len(stmt) || strings.IndexByte("<>(&|;\n\r", stmt[j]) >= 0 {
+	if !contOK || j >= len(stmt) || strings.IndexByte("<>(&|;\n", stmt[j]) >= 0 || isCRLFAt(stmt, j) {
 		return 0, "", false
 	}
 	start := skipHorizontalSpace(stmt, j)
-	if start >= len(stmt) || strings.IndexByte("<>(&|;#\n\r", stmt[start]) >= 0 {
+	if start >= len(stmt) || strings.IndexByte("<>(&|;#\n", stmt[start]) >= 0 || isCRLFAt(stmt, start) {
 		return 0, "", false
 	}
 	end, ok := scanBashRedirectWordEnd(stmt, start, allowCRLFCont)
-	if !ok || end <= start || (end < len(stmt) && strings.IndexByte(" \t\n\r|<>", stmt[end]) < 0) {
+	if !ok || end <= start || (end < len(stmt) && strings.IndexByte(" \t\n|<>", stmt[end]) < 0 && !isCRLFAt(stmt, end)) {
 		return 0, "", false
 	}
 	raw := stmt[start:end]
@@ -214,19 +218,34 @@ func scanBenignStdinRedirect(stmt string, ltIdx int, allowCRLFCont bool) (int, s
 	return end, toks[0], true
 }
 
-func precededByBashIONumber(stmt string, idx int) bool {
-	if idx == 0 || stmt[idx-1] < '0' || stmt[idx-1] > '9' {
+func prevLogicalBashIdx(stmt string, idx int, allowCRLFCont bool) int {
+	for idx > 0 {
+		if idx >= 2 && stmt[idx-1] == '\n' && stmt[idx-2] == '\\' && !hasOddPrecedingBackslashes(stmt, idx-2) {
+			idx -= 2
+			continue
+		}
+		if allowCRLFCont && idx >= 3 && stmt[idx-1] == '\n' && stmt[idx-2] == '\r' && stmt[idx-3] == '\\' && !hasOddPrecedingBackslashes(stmt, idx-3) {
+			idx -= 3
+			continue
+		}
+		break
+	}
+	return idx
+}
+
+func precededByBashIONumber(stmt string, idx int, allowCRLFCont bool) bool {
+	k := prevLogicalBashIdx(stmt, idx, allowCRLFCont)
+	if k == 0 || stmt[k-1] < '0' || stmt[k-1] > '9' {
 		return false
 	}
-	k := idx - 1
-	for k >= 0 && stmt[k] >= '0' && stmt[k] <= '9' {
-		k--
+	for k > 0 && stmt[k-1] >= '0' && stmt[k-1] <= '9' {
+		k = prevLogicalBashIdx(stmt, k-1, allowCRLFCont)
 	}
-	if k < 0 {
+	if k == 0 {
 		return true
 	}
-	c := stmt[k]
-	return (c == ' ' || c == '\t' || c == '\n' || c == '|') && !hasOddPrecedingBackslashes(stmt, k)
+	c := stmt[k-1]
+	return (c == ' ' || c == '\t' || c == '\n' || c == '|') && !hasOddPrecedingBackslashes(stmt, k-1)
 }
 
 func scanBashRedirectWordEnd(stmt string, start int, allowCRLFCont bool) (int, bool) {
@@ -241,7 +260,7 @@ func scanBashRedirectWordEnd(stmt string, start int, allowCRLFCont bool) (int, b
 			i, q = next, nextQ
 			continue
 		}
-		if strings.IndexByte(" \t\n\r|&;<>()", stmt[i]) >= 0 {
+		if isRedirectTargetBoundary(stmt, i) {
 			return i, true
 		}
 	}

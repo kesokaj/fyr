@@ -115,7 +115,7 @@ func hello(w http.ResponseWriter, r *http.Request) error {
 
 func newMux(log *slog.Logger) *http.ServeMux {
 	mux := http.NewServeMux()
-	mux.Handle("GET /healthz", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }))
+	mux.Handle("GET /health", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }))
 	mux.Handle("POST /hello", adapt(log, hello))
 	mux.Handle("GET /items/{id}", adapt(log, func(w http.ResponseWriter, r *http.Request) error {
 		writeJSON(w, http.StatusOK, map[string]string{"id": r.PathValue("id")})

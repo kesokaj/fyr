@@ -68,7 +68,7 @@ The metrics are `run.googleapis.com/request_count` (labels `response_code_class`
 `container/memory/utilizations`, `container/startup_latencies`,
 `container/billable_instance_time`, `pending_queue/pending_requests` — sampled every 60 s,
 visible two to four minutes late, on the service's Metrics tab and in Metrics Explorer. One
-uptime check on `/healthz` and one alerting policy on the 5xx rate are enough for a solo
+uptime check on `/health` and one alerting policy on the 5xx rate are enough for a solo
 operator; an SLO (99.5 % availability, a burn-rate alert) is the next step and lives in the
 console or Terraform, since gcloud has no verb for it. Commands and the policy JSON:
 [references/alerts.md](references/alerts.md). The notification channel is created once

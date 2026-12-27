@@ -37,25 +37,17 @@ func validateCloseKickoff(ctx context.Context, top string, opts CloseOptions) er
 }
 
 func extractKickoffSection(body string) string {
-	lines := strings.Split(strings.ReplaceAll(body, "\r\n", "\n"), "\n")
+	lines := strings.Split(spawnNormalizeNewlines(body), "\n")
 	inSection := false
-	inFence := false
+	var fence spawnFenceState
 	var out []string
 	for _, line := range lines {
 		trimmed := strings.TrimSpace(line)
+		inFence := fence.step(trimmed)
 		if !inSection {
-			if strings.HasPrefix(trimmed, "```") {
-				inFence = !inFence
-				continue
-			}
 			if !inFence && (trimmed == "## Kickoff" || strings.HasPrefix(trimmed, "## Kickoff ")) {
 				inSection = true
 			}
-			continue
-		}
-		if strings.HasPrefix(trimmed, "```") {
-			inFence = !inFence
-			out = append(out, line)
 			continue
 		}
 		if !inFence && strings.HasPrefix(trimmed, "## ") {
@@ -76,7 +68,7 @@ func unwrapKickoffFence(section string) string {
 	if trimmedSection == "" {
 		return ""
 	}
-	lines := strings.Split(strings.ReplaceAll(trimmedSection, "\r\n", "\n"), "\n")
+	lines := strings.Split(spawnNormalizeNewlines(trimmedSection), "\n")
 	firstTrim := strings.TrimSpace(lines[0])
 	fenceChar, fenceLen := kickoffFenceRun(firstTrim)
 	if fenceLen < 3 || len(lines) < 2 {
@@ -113,7 +105,7 @@ func kickoffFenceRun(trimmed string) (byte, int) {
 }
 
 func stripNeverClauses(kickoff string) string {
-	lines := strings.Split(strings.ReplaceAll(kickoff, "\r\n", "\n"), "\n")
+	lines := strings.Split(spawnNormalizeNewlines(kickoff), "\n")
 	var out []string
 	inNever := false
 	neverIndent := 0
@@ -136,7 +128,7 @@ func stripNeverClauses(kickoff string) string {
 }
 
 func isNeverContinuation(line, trimmed string, neverIndent int) bool {
-	if trimmed == "" || strings.HasPrefix(trimmed, "```") {
+	if trimmed == "" || strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~") || strings.HasPrefix(trimmed, "#") || spawnIsCheckboxLine(trimmed) {
 		return false
 	}
 	if loc := kickoffHeaderRe.FindStringIndex(trimmed); loc != nil && loc[0] == 0 {
@@ -281,38 +273,48 @@ func checkOpenPlansEarliest(home, top, nonNever, today string) error {
 }
 
 func matchOpenPlanPhaseBoxes(r brain.Record, nonNever, today string) error {
-	inFence := false
+	var fence spawnFenceState
 	phaseID := ""
-	for _, line := range strings.Split(strings.ReplaceAll(r.Body, "\r\n", "\n"), "\n") {
+	for _, line := range strings.Split(spawnNormalizeNewlines(r.Body), "\n") {
 		trimmed := strings.TrimSpace(line)
-		if strings.HasPrefix(trimmed, "```") {
-			inFence = !inFence
+		if fence.step(trimmed) {
 			continue
 		}
-		if inFence {
+		if next, changed := matchOpenPlanPhaseHeading(trimmed); changed {
+			phaseID = next
 			continue
 		}
-		if strings.HasPrefix(trimmed, "### Phase ") {
-			phaseID = parsePhaseLabel(strings.TrimPrefix(trimmed, "### "))
-			continue
-		}
-		if strings.HasPrefix(trimmed, "## ") || strings.HasPrefix(trimmed, "### ") {
-			phaseID = ""
-			continue
-		}
-		if !strings.HasPrefix(trimmed, "- [ ] ") && !strings.HasPrefix(trimmed, "* [ ] ") {
-			continue
-		}
-		boxText := strings.TrimSpace(trimmed[len("- [ ] "):])
-		if date := futurePlanEarliestDate(boxText, today); date != "" && kickoffTargetsPhaseOrBox(nonNever, phaseID, boxText) {
-			phaseName := phaseID
-			if phaseName == "" {
-				phaseName = "open task"
-			}
-			return refusef("kickoff schedules %s (%s) before earliest date %s (today is %s)", r.ID, phaseName, date, today)
+		if err := matchOpenPlanBoxEarliest(r.ID, phaseID, trimmed, nonNever, today); err != nil {
+			return err
 		}
 	}
 	return nil
+}
+
+func matchOpenPlanPhaseHeading(trimmed string) (string, bool) {
+	if strings.HasPrefix(trimmed, "### Phase ") {
+		return parsePhaseLabel(strings.TrimPrefix(trimmed, "### ")), true
+	}
+	if strings.HasPrefix(trimmed, "## ") || strings.HasPrefix(trimmed, "### ") {
+		return "", true
+	}
+	return "", false
+}
+
+func matchOpenPlanBoxEarliest(planID, phaseID, trimmed, nonNever, today string) error {
+	if !strings.HasPrefix(trimmed, "- [ ] ") && !strings.HasPrefix(trimmed, "* [ ] ") {
+		return nil
+	}
+	boxText := strings.TrimSpace(trimmed[len("- [ ] "):])
+	date := futurePlanEarliestDate(boxText, today)
+	if date == "" || !kickoffTargetsPhaseOrBox(nonNever, phaseID, boxText) {
+		return nil
+	}
+	phaseName := phaseID
+	if phaseName == "" {
+		phaseName = "open task"
+	}
+	return refusef("kickoff schedules %s (%s) before earliest date %s (today is %s)", planID, phaseName, date, today)
 }
 
 func futurePlanEarliestDate(boxText, today string) string {

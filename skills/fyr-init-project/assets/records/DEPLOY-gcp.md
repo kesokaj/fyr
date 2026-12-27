@@ -53,7 +53,7 @@ Maintain this runbook once the service is live (`operate-gcp` skill); read every
 | Last good revision | updated by the `/fyr-release` deploy row after every release |
 | Rollback | Follow `docs/deploy.md` (`## Rollback`) / `cloud-run-deploy` (§ Rollback) to shift 100% traffic to `Last good revision` above and `--remove-tags canary` if set |
 | Logs | `gcloud run services logs read SERVICE --region REGION --limit 50 --log-filter 'severity>=ERROR' --freshness 1h` |
-| Uptime check | name, path (`/healthz`), or "none: IAM-gated service, alert on metrics" |
+| Uptime check | name, path (`/health`), or "none: IAM-gated service, alert on metrics" |
 | Notification channel | `projects/P/notificationChannels/ID` (created once with `gcloud beta monitoring channels create`) |
 | Alerting policies | display names (the 5xx-rate policy at least) |
 | Dependency cadence | `govulncheck ./...`, `npm audit --omit=dev`, base-image check: before every release and monthly; last run date |

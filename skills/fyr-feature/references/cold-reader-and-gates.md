@@ -38,8 +38,8 @@ Run only for multi-wave plans or plans touching `PRD.md` or architecture (skip f
 ## Step 4–6 execution notes
 
 - **Mid-phase state & findings:** At any stopping point inside a phase, append `— in progress: <where it stopped>; blocker: none | <what>` to the active box and delete that note once ticked. File newly found blockers as a new box above the blocked task ending `— found in: <task>`, bugs via `fyr-bug`, and deferrable work as a single line under Scope's Follow-ups ending `found in: <task>`.
-- **Per-layer verification (Go + web stack):** Apply migration and inspect schema -> package tests with `-race` -> API hit with `curl` -> real browser walkthrough (golden path + edge case) -> local container build/run (`docker build`, `docker run`, `curl /healthz`).
-- **E2E vs deploy:** Service e2e builds/runs the container and hits `/healthz` + one real request; frontend e2e walks the golden path + one edge case (empty, error, unauthenticated) in a real browser. Cloud smoke runs inside `/fyr-release` via `DEPLOY-gcp`, never as a substitute for local e2e.
+- **Per-layer verification (Go + web stack):** Apply migration and inspect schema -> package tests with `-race` -> API hit with `curl` -> real browser walkthrough (golden path + edge case) -> local container build/run (`docker build`, `docker run`, `curl /health`).
+- **E2E vs deploy:** Service e2e builds/runs the container and hits `/health` + one real request; frontend e2e walks the golden path + one edge case (empty, error, unauthenticated) in a real browser. Cloud smoke runs inside `/fyr-release` via `DEPLOY-gcp`, never as a substitute for local e2e.
 - **Chat report at Done:** Check `git describe --tags --abbrev=0` or `fyr version` live before citing any version. Lead with a 1–2 line verdict, files by phase, tests added, cold-reader result, review outcome with verbatim rebuttals, e2e result, **Autonomous Decisions Log** (every `by: implementer` or `by: lead` D-row), deferred closed-set items, and a fenced `Next prompt:` block when work remains.
 
 ### Verification Serialization

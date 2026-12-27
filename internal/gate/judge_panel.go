@@ -193,9 +193,11 @@ func panelValidateResolvedSeats(home string, seats []models.PanelSeatPick) error
 		if strings.TrimSpace(s.Pick.Model) == "" {
 			return refusef("judge panel seat %d resolved empty model", i+1)
 		}
-		if _, err := evalGateHeadlessModel(home, s.Pick.Model); err != nil {
+		id, err := evalGateHeadlessModel(home, s.Pick.Model)
+		if err != nil {
 			return refusef("judge panel seat %d: %v", i+1, err)
 		}
+		seats[i].Pick.Model = id
 	}
 	return nil
 }

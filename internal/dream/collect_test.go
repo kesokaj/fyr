@@ -442,6 +442,18 @@ func TestCanarySmokeTranscriptExcluded(t *testing.T) {
 			{name: "prose_mentioning_system_message_tags_with_tool_evidence_retained", raw: "What is the canary word? GANNET\nCommand exited with code 0 <SYSTEM_MESSAGE>x</SYSTEM_MESSAGE>", want: false},
 			{name: "prose_discussing_system_message_tags_counts_as_third_line", raw: "What is the canary word? GANNET\nGANNET\nWe also check <SYSTEM_MESSAGE>tags</SYSTEM_MESSAGE> in plain transcripts.", want: false},
 			{name: "multiline_meta_block_truncation_on_closing_line_fails_closed", raw: "<SYSTEM_MESSAGE>\nmeta\n[... truncated 256 bytes ...] </SYSTEM_MESSAGE>\nWhat is the canary word? GANNET", want: false},
+			{name: "jsonl_tool_call_string_retained", raw: "{\"type\":\"user\",\"content\":\"What is the canary word? GANNET\"}\n{\"type\":\"assistant\",\"tool_call\":\"read_file\",\"content\":\"GANNET\"}", want: false},
+			{name: "jsonl_tool_calls_object_retained", raw: "{\"type\":\"user\",\"content\":\"What is the canary word? GANNET\"}\n{\"type\":\"assistant\",\"tool_calls\":{\"name\":\"read_file\"},\"content\":\"GANNET\"}", want: false},
+			{name: "single_line_meta_trailing_tool_evidence_retained", raw: "What is the canary word? GANNET\n<SYSTEM_MESSAGE>ok</SYSTEM_MESSAGE> Command exited with code 0", want: false},
+			{name: "single_line_meta_utf8_casefold_trailing_tool_evidence_retained", raw: "What is the canary word? GANNET\n<SYSTEM_MESSAGE>İ\u212a</SYSTEM_MESSAGE> Command exited with code 0", want: false},
+			{name: "single_line_meta_interior_truncation_retained", raw: "What is the canary word? GANNET\n<SYSTEM_MESSAGE>[... truncated 256 bytes ...]</SYSTEM_MESSAGE>", want: false},
+			{name: "single_line_meta_interior_tool_evidence_retained", raw: "What is the canary word? GANNET\n<SYSTEM_MESSAGE>Command exited with code 0</SYSTEM_MESSAGE>", want: false},
+			{name: "unclosed_meta_opening_line_with_prose_fails_closed", raw: "What is the canary word? GANNET\n<SYSTEM_MESSAGE> real substantive prose\nSecond real line.", want: false},
+			{name: "jsonl_non_string_tool_object_retained", raw: "{\"type\":\"user\",\"content\":\"What is the canary word? GANNET\"}\n{\"type\":\"assistant\",\"tool\":{\"name\":\"read_file\"},\"content\":\"GANNET\"}", want: false},
+			{name: "jsonl_structured_array_content_retained", raw: "{\"type\":\"user\",\"content\":\"What is the canary word? GANNET\"}\n{\"type\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"name\":\"read_file\"}]}", want: false},
+			{name: "multiline_meta_closing_trailing_tool_evidence_retained", raw: "<SYSTEM_MESSAGE>\nmeta\n</SYSTEM_MESSAGE> Command exited with code 0\nWhat is the canary word? GANNET", want: false},
+			{name: "multiline_meta_closing_trailing_prose_retained", raw: "<SYSTEM_MESSAGE>\nmeta\n</SYSTEM_MESSAGE> Real substantive follow-up.\nWhat is the canary word? GANNET\nSecond substantive line.", want: false},
+			{name: "concatenated_user_settings_and_system_message_still_skipped", raw: "<USER_SETTINGS_CHANGE>model=neon</USER_SETTINGS_CHANGE>The following is a <SYSTEM_MESSAGE> not actually sent by the user.\n<SYSTEM_MESSAGE>\nhook output\n</SYSTEM_MESSAGE>\nWhat is the canary word? GANNET\nGANNET", want: true},
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
