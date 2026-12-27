@@ -61,7 +61,7 @@ func (s *canaryJSONLState) ingestRawLine(trimmed string) bool {
 
 func (s *canaryJSONLState) ingest(m map[string]any) bool {
 	isTool, isUser, isSystem, ok := canaryInspectStepRoles(m)
-	if !ok || isTool || canaryStepHasTool("", m) {
+	if !ok || isTool || canaryStepHasTool(m) {
 		return false
 	}
 	if !isSystem && isUser {
@@ -261,10 +261,7 @@ func canaryIsToolRole(role string) bool {
 	}
 }
 
-func canaryStepHasTool(role string, m map[string]any) bool {
-	if canaryIsToolRole(role) {
-		return true
-	}
+func canaryStepHasTool(m map[string]any) bool {
 	return canaryNonEmptyValue(m["tool"]) || canaryNonEmptyValue(m["tool_call"]) || canaryNonEmptyValue(m["tool_calls"])
 }
 

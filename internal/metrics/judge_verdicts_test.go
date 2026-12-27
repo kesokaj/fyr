@@ -570,3 +570,30 @@ func TestJudgeVerdictFailureCauseSplit(t *testing.T) {
 		t.Errorf("markdown report missing cause breakdown:\n%s", mdBuf.String())
 	}
 }
+
+func TestJudgeVerdictV16ToV17ErrorDedup(t *testing.T) {
+	saved := migrations
+	t.Cleanup(func() { migrations = saved })
+	dbPath := filepath.Join(t.TempDir(), "metrics.db")
+	ts := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC).UnixMilli()
+	migrations = saved[:16]
+	s16 := openT(t, dbPath)
+	if _, err := s16.db.Exec(`INSERT INTO judge_verdicts(ts, project_root, repo_id, target, model, worker_model, fallback_reason, criterion_hash, verdict, row_kind) VALUES (?, '/repo/a', 'git:github.com/org/a', 'work/v16-err', 'claude-opus-5-5-high', 'gemini-4-neon-high', '', 'h-v16-err', 'ERROR', 'single')`, ts); err != nil {
+		t.Fatalf("seed v16 ERROR verdict: %v", err)
+	}
+	s16.Close()
+	migrations = saved
+	s17 := openT(t, dbPath)
+	exp, err := ExportSanitizedState(s17, "git:github.com/org/a", time.Time{})
+	if err != nil || len(exp.JudgeVerdicts) != 1 {
+		t.Fatalf("ExportSanitizedState = (%d verdicts, %v), want 1", len(exp.JudgeVerdicts), err)
+	}
+	for _, tc := range []SanitizedMetricsExport{exp, {Schema: 16, JudgeVerdicts: exp.JudgeVerdicts}} {
+		if c, err := ImportSanitizedState(s17, tc, false); err != nil || c.Inserted != 0 || c.Skipped != 1 {
+			t.Fatalf("import schema=%d = (%+v, %v), want Inserted=0 Skipped=1", tc.Schema, c, err)
+		}
+	}
+	if rows, err := s17.JudgeVerdicts("", time.Time{}, time.Time{}); err != nil || len(rows) != 1 {
+		t.Fatalf("JudgeVerdicts after re-import = (%d rows, %v), want 1", len(rows), err)
+	}
+}

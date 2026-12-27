@@ -5,8 +5,10 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/kesokaj/fyr/internal/readledger"
 	"github.com/kesokaj/fyr/internal/redact"
@@ -376,4 +378,37 @@ func TestSessionStartRenderGC(t *testing.T) {
 	if err != nil || strings.Contains(string(rawEmpty), `"gc"`) {
 		t.Fatalf("json.Marshal empty GC should omit gc: (%s, %v)", rawEmpty, err)
 	}
+}
+
+func TestConvModelCacheRejectsFutureClockSkew(t *testing.T) {
+	t.Parallel()
+	futureTS := strconv.FormatInt(time.Now().Add(10*time.Minute).Unix(), 10)
+	staleTS := strconv.FormatInt(time.Now().Add(-modelDisplayCacheTTL-time.Minute).Unix(), 10)
+	freshTS := strconv.FormatInt(time.Now().Add(-time.Minute).Unix(), 10)
+
+	t.Run("conv_model", func(t *testing.T) {
+		t.Parallel()
+		if id, disp, ok := parseCachedConvModelValue(futureTS + "\tgemini-4-neon-high\tGemini Neon"); ok || id != "" || disp != "" {
+			t.Fatalf("future clock skew cache accepted: (%q, %q, %v), want miss", id, disp, ok)
+		}
+		if _, _, ok := parseCachedConvModelValue(staleTS + "\tgemini-4-neon-high\tGemini Neon"); ok {
+			t.Fatal("expired cache entry accepted, want miss")
+		}
+		if id, disp, ok := parseCachedConvModelValue(freshTS + "\tgemini-4-neon-high\tGemini Neon"); !ok || id != "gemini-4-neon-high" || disp != "Gemini Neon" {
+			t.Fatalf("fresh cache entry = (%q, %q, %v), want hit", id, disp, ok)
+		}
+	})
+
+	t.Run("model_display", func(t *testing.T) {
+		t.Parallel()
+		if disp, fresh := parseCachedModelDisplayValue(futureTS + "\tGemini Neon"); fresh || disp != "Gemini Neon" {
+			t.Fatalf("future clock skew display = (%q, %v), want (Gemini Neon, false)", disp, fresh)
+		}
+		if disp, fresh := parseCachedModelDisplayValue(staleTS + "\tGemini Neon"); fresh || disp != "Gemini Neon" {
+			t.Fatalf("expired display = (%q, %v), want (Gemini Neon, false)", disp, fresh)
+		}
+		if disp, fresh := parseCachedModelDisplayValue(freshTS + "\tGemini Neon"); !fresh || disp != "Gemini Neon" {
+			t.Fatalf("fresh display = (%q, %v), want (Gemini Neon, true)", disp, fresh)
+		}
+	})
 }

@@ -140,7 +140,7 @@ func hookDeps() hooks.Deps {
 		RecordStopCoActivity: RecordStopCoActivity, RelPathInRepo: relPathInRepo,
 		FTSQuery: ftsQuery, Printable: printable, TruncateMultilineUTF8: truncateMultilineUTF8,
 		DefaultContractDigestBytes: defaultContractDigestBytes, MaxFileBytes: maxFileBytes, MaxWarmSigEntries: maxWarmSigEntries,
-		CopyDB: copyDB, OpenCopy: nil, RODSN: hookRODSN, ProtoFields: searchProtoFields,
+		OpenCopy: nil, RODSN: hookRODSN, ProtoFields: searchProtoFields,
 		UsageError: func(msg string) error { return usageError{msg} },
 	}
 	fillHookStoreDeps(&d)
@@ -462,7 +462,7 @@ func telemetryConvDeps(sc *scope) telemetry.ConvDeps {
 	if sc != nil && sc.st != nil {
 		metaDB = sc.st.db
 	}
-	return telemetry.ConvDeps{MetaDB: metaDB, CopyDB: copyDB, RODSN: hookRODSN, ProtoFields: searchProtoFields}
+	return telemetry.ConvDeps{MetaDB: metaDB, RODSN: hookRODSN, ProtoFields: searchProtoFields}
 }
 func telemetryArtifactDeps(sc *scope) telemetry.ArtifactDeps {
 	return telemetry.ArtifactDeps{

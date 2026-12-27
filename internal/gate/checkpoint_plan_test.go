@@ -87,7 +87,7 @@ func TestCheckpointNonPhaseHeadingDoesNotInflateOpenCount(t *testing.T) {
 	for _, line := range []string{
 		"### Phase 1 — Open", "- [ ] Real task", "", "## Risks", "- [ ] Risk 1", "### Notes", "- [ ] Note 1",
 	} {
-		checkpointScanLine(&st, line)
+		checkpointScanLine(&st, line, 0, 0)
 	}
 	if len(st.phases) != 1 || st.phases[0].openCount != 1 || st.phases[0].firstBox != "Real task" {
 		t.Fatalf("phases = %+v, want single phase with openCount=1 and firstBox=%q", st.phases, "Real task")
@@ -127,6 +127,13 @@ func TestCheckpointScanFenceState(t *testing.T) {
 		{
 			name:      "unclosed_fence_at_eof_flushes_pending_lines",
 			body:      "### Phase 1 — Done\n- [x] Done\n```markdown\n### Phase 2 — Real (after: Phase 1)\n- [ ] Real box\n",
+			wantPhase: "Phase 2 — Real",
+			wantBox:   "Real box",
+		},
+		{
+			name: "unclosed_outer_fence_keeps_closed_inner_example_hidden",
+			body: "### Phase 1 — Done\n- [x] Done\n````markdown\n```markdown\n### Phase 99 — Fake\n- [ ] Fake box\n```\n" +
+				"### Phase 2 — Real (after: Phase 1)\n- [ ] Real box\n",
 			wantPhase: "Phase 2 — Real",
 			wantBox:   "Real box",
 		},

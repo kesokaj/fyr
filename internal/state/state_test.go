@@ -196,14 +196,14 @@ func TestV910MetricsV14AndStateRoundTrip(t *testing.T) {
 		t.Fatalf("Export v14: %v", err)
 	}
 	m := expRes.Manifest
-	if m.MetricsSchema != 17 || m.Counts.OrchestrationRuns != 2 || m.Counts.BackgroundRuns != 1 || m.Counts.TurnVets != 1 || m.Counts.Trials != 1 {
+	if m.MetricsSchema != 17 || m.Counts.OrchestrationRuns != 2 || m.Counts.BackgroundRuns != 1 || m.Counts.TurnVets != 1 || m.Counts.Trials != 1 || m.Counts.JudgeVerdicts != 2 {
 		t.Fatalf("unexpected v17 manifest: %+v", m)
 	}
 	if !slices.Contains(m.RepoIDs, "git:github.com/org/alpha") || !slices.Contains(m.RepoIDs, "git:github.com/org/beta") {
 		t.Fatalf("manifest RepoIDs missing orchestration repos: %v", m.RepoIDs)
 	}
 	rawMetrics, _, _ := readZipEntry(t, bundle, MetricsSanitizedEntry)
-	if strings.Contains(string(rawMetrics), dirAlpha) || strings.Contains(string(rawMetrics), "project_root") {
+	if strings.Contains(string(rawMetrics), dirAlpha) || strings.Contains(strings.ReplaceAll(string(rawMetrics), `"project_root":""`, ""), "project_root") {
 		t.Fatalf("metrics_sanitized.ndjson leaked host project_root:\n%s", string(rawMetrics))
 	}
 
@@ -257,12 +257,24 @@ func seedV14MetricsSource(t *testing.T) (home, dirAlpha, dirBeta string, tNow ti
 	}
 	defer ms.Close()
 	if _, err := metrics.ImportSanitizedState(ms, metrics.SanitizedMetricsExport{
-		Schema: 14,
+		Schema: 17,
 		TurnVets: []metrics.SanitizedTurnVet{{
 			RepoID: "git:github.com/org/alpha", ConversationID: "conv-v14", TurnNum: 1,
 			Intent: "FEATURE", Gate: "PROCEED", Score: 92, SuggestedSkills: "fyr-feature,golang",
 			CreatedAt: tNow.Add(-15 * time.Minute).UnixMilli(),
 		}},
+		JudgeVerdicts: []metrics.JudgeVerdictRow{
+			{
+				TS: tNow.Add(-12 * time.Minute).UnixMilli(), RepoID: "git:github.com/org/alpha",
+				Target: "work/v17-sem", Model: "claude-opus-5-5-high", WorkerModel: "gemini-4-neon-high",
+				CriterionHash: "h-v17-sem", Verdict: "FAIL", FailureCause: metrics.FailureCauseSemantic, RowKind: "single",
+			},
+			{
+				TS: tNow.Add(-11 * time.Minute).UnixMilli(), RepoID: "git:github.com/org/alpha",
+				Target: "work/v17-err", Model: "claude-opus-5-5-high", WorkerModel: "gemini-4-neon-high",
+				CriterionHash: "h-v17-err", Verdict: "ERROR", RowKind: "single",
+			},
+		},
 	}, false); err != nil {
 		t.Fatal(err)
 	}
@@ -273,7 +285,7 @@ func assertV14ImportAndIdempotency(t *testing.T, bundle string, tNow time.Time) 
 	t.Helper()
 	dstHome := t.TempDir()
 	dryRes, err := Import(ImportOptions{Home: dstHome, BundlePath: bundle, DryRun: true})
-	if err != nil || !dryRes.DryRun || dryRes.Metrics.OrchestrationRuns != 2 || dryRes.Metrics.BackgroundRuns != 1 || dryRes.Metrics.TurnVets != 1 || dryRes.Metrics.Trials != 1 {
+	if err != nil || !dryRes.DryRun || dryRes.Metrics.OrchestrationRuns != 2 || dryRes.Metrics.BackgroundRuns != 1 || dryRes.Metrics.TurnVets != 1 || dryRes.Metrics.Trials != 1 || dryRes.Metrics.JudgeVerdicts != 2 {
 		t.Fatalf("dry-run v14 import = %+v, err=%v", dryRes, err)
 	}
 	if entries, rerr := os.ReadDir(dstHome); rerr != nil || len(entries) != 0 {
@@ -312,6 +324,16 @@ func assertV14ImportAndIdempotency(t *testing.T, bundle string, tNow time.Time) 
 	}
 	if len(exp.OrchestrationRuns) != 2 || exp.OrchestrationRuns[0].ID != "orch-alpha-1" || exp.OrchestrationRuns[0].HaltCode != "ZERO_PROGRESS" || exp.OrchestrationRuns[0].DefectRounds != 2 || exp.OrchestrationRuns[0].ProjectRoot != "" {
 		t.Fatalf("round-trip OrchestrationRuns = %+v", exp.OrchestrationRuns)
+	}
+	if len(exp.JudgeVerdicts) != 2 {
+		t.Fatalf("round-trip JudgeVerdicts = %+v, want 2", exp.JudgeVerdicts)
+	}
+	verdictCauses := map[string]string{}
+	for _, jv := range exp.JudgeVerdicts {
+		verdictCauses[jv.Target] = jv.FailureCause
+	}
+	if verdictCauses["work/v17-sem"] != metrics.FailureCauseSemantic || verdictCauses["work/v17-err"] != metrics.FailureCauseSchemaTransport {
+		t.Fatalf("round-trip JudgeVerdicts failure_cause = %+v", verdictCauses)
 	}
 	// Repo-filtered import keeps only beta's orchestration run.
 	betaHome := t.TempDir()
@@ -371,6 +393,42 @@ func assertLegacyCompatAndV18Refusal(t *testing.T) {
 	}
 	if trials := readImportedTrials(t, v15Home); len(trials) != 1 || trials[0].SkillLoaded == nil || *trials[0].SkillLoaded != -1 {
 		t.Fatalf("v15 imported trial skill_loaded = %+v, want -1", trials)
+	}
+
+	// Legacy v16 bundle omitting v17 judge_verdicts.failure_cause imports cleanly and normalizes ERROR -> schema_transport.
+	v16Metrics := []byte(strings.Join([]string{
+		`{"table":"judge_verdicts","row":{"ts":1763553602000,"repo_id":"git:github.com/org/legacy","target":"work/v16-fail","model":"claude-opus-5-5-high","worker_model":"gemini-4-neon-high","criterion_hash":"h-v16-f","verdict":"FAIL","row_kind":"single"}}`,
+		`{"table":"judge_verdicts","row":{"ts":1763553603000,"repo_id":"git:github.com/org/legacy","target":"work/v16-err","model":"claude-opus-5-5-high","worker_model":"gemini-4-neon-high","criterion_hash":"h-v16-e","verdict":"ERROR","row_kind":"single"}}`,
+	}, "\n") + "\n")
+	v16Zip := writeCustomZip(t, []rawZipSpec{
+		{name: ManifestEntry, body: validManifestBytes(t, 7, 16, nil, v16Metrics)},
+		{name: BrainRecordsEntry},
+		{name: MetricsSanitizedEntry, body: v16Metrics},
+	})
+	v16Home := t.TempDir()
+	res16, err := Import(ImportOptions{Home: v16Home, BundlePath: v16Zip})
+	if err != nil || res16.Metrics.JudgeVerdicts != 2 || res16.Metrics.Inserted != 2 {
+		t.Fatalf("legacy v16 import = %+v, err=%v", res16, err)
+	}
+	res16Again, err := Import(ImportOptions{Home: v16Home, BundlePath: v16Zip})
+	if err != nil || res16Again.Metrics.Inserted != 0 || res16Again.Metrics.Skipped != 2 {
+		t.Fatalf("legacy v16 re-import = %+v, err=%v", res16Again, err)
+	}
+	v16MS, err := metrics.Open(metrics.Path(v16Home))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer v16MS.Close()
+	v16Rows, err := v16MS.JudgeVerdicts("", time.Time{}, time.Time{})
+	if err != nil || len(v16Rows) != 2 {
+		t.Fatalf("v16 imported JudgeVerdicts = (%+v, %v)", v16Rows, err)
+	}
+	v16Causes := map[string]string{}
+	for _, r := range v16Rows {
+		v16Causes[r.Target] = r.FailureCause
+	}
+	if v16Causes["work/v16-fail"] != "" || v16Causes["work/v16-err"] != metrics.FailureCauseSchemaTransport {
+		t.Fatalf("v16 imported failure_cause = %+v", v16Causes)
 	}
 
 	// Future v18 bundle must be refused BEFORE touching target home or opening SQLite.

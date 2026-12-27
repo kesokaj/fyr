@@ -217,7 +217,6 @@ type Deps struct {
 	Printable                     func(s string) string
 	TruncateMultilineUTF8         func(s string, maxB int) string
 	DefaultContractDigestBytes    int
-	CopyDB                        func(dir, name, tmp string) (string, error)
 	OpenCopy                      func(dir, name, tmp string) (*sql.DB, error)
 	RODSN                         func(path string) string
 	ProtoFields                   func(msg []byte) []telemetry.ProtoField
@@ -318,7 +317,6 @@ func (d Deps) telemetryConvDeps(sc *Scope) telemetry.ConvDeps {
 	}
 	return telemetry.ConvDeps{
 		MetaDB:      metaDB,
-		CopyDB:      d.CopyDB,
 		RODSN:       d.RODSN,
 		ProtoFields: d.ProtoFields,
 	}

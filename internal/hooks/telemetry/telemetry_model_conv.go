@@ -40,7 +40,6 @@ type ProtoField struct {
 // ConvDeps supplies database and protobuf callbacks for conversation metadata queries.
 type ConvDeps struct {
 	MetaDB      *sql.DB
-	CopyDB      func(dir, name, tmp string) (string, error)
 	RODSN       func(path string) string
 	ProtoFields func(msg []byte) []ProtoField
 }
@@ -159,6 +158,10 @@ func readCachedModelDisplay(ctx context.Context, metaDB *sql.DB, id string) (str
 	if err := metaDB.QueryRowContext(ctx, `SELECT value FROM meta WHERE key = ?`, key).Scan(&val); err != nil {
 		return "", false
 	}
+	return parseCachedModelDisplayValue(val)
+}
+
+func parseCachedModelDisplayValue(val string) (string, bool) {
 	tsStr, disp, ok := strings.Cut(val, "\t")
 	if !ok {
 		return "", false
@@ -171,7 +174,8 @@ func readCachedModelDisplay(ctx context.Context, metaDB *sql.DB, id string) (str
 	if err != nil {
 		return disp, false
 	}
-	return disp, time.Since(time.Unix(ts, 0)) < modelDisplayCacheTTL
+	age := time.Since(time.Unix(ts, 0))
+	return disp, age >= 0 && age < modelDisplayCacheTTL
 }
 
 func writeCachedModelDisplay(ctx context.Context, metaDB *sql.DB, id, disp string) {
@@ -244,7 +248,10 @@ func parseCachedConvModelValue(val string) (string, string, bool) {
 		return "", "", false
 	}
 	ts, err := strconv.ParseInt(strings.TrimSpace(tsStr), 10, 64)
-	if err != nil || time.Since(time.Unix(ts, 0)) >= modelDisplayCacheTTL {
+	if err != nil {
+		return "", "", false
+	}
+	if age := time.Since(time.Unix(ts, 0)); age < 0 || age >= modelDisplayCacheTTL {
 		return "", "", false
 	}
 	return modelID, stripConvCacheField(rawDisp, 120), true

@@ -321,7 +321,7 @@ func importOneVerdictTx(tx *sql.Tx, r JudgeVerdictRow, c *StateImportCounts) err
 		return nil
 	}
 	var exists int
-	if tx.QueryRow(`SELECT 1 FROM judge_verdicts WHERE ts = ? AND repo_id = ? AND target = ? AND model = ? AND worker_model = ? AND worker_session_id = ? AND criterion_hash = ? AND verdict = ? AND COALESCE(failure_cause, '') = ? AND panel_id = ? AND panel_round = ? AND panel_seat = ? AND COALESCE(NULLIF(row_kind, ''), 'single') = ? LIMIT 1`,
+	if tx.QueryRow(`SELECT 1 FROM judge_verdicts WHERE ts = ? AND repo_id = ? AND target = ? AND model = ? AND worker_model = ? AND worker_session_id = ? AND criterion_hash = ? AND verdict = ? AND CASE WHEN UPPER(TRIM(verdict)) = 'ERROR' AND COALESCE(failure_cause, '') = '' THEN 'schema_transport' ELSE COALESCE(failure_cause, '') END = ? AND panel_id = ? AND panel_round = ? AND panel_seat = ? AND COALESCE(NULLIF(row_kind, ''), 'single') = ? LIMIT 1`,
 		norm.TS, norm.RepoID, norm.Target, norm.Model, norm.WorkerModel, norm.WorkerSessionID, norm.CriterionHash, norm.Verdict, norm.FailureCause, norm.PanelID, norm.PanelRound, norm.PanelSeat, norm.RowKind).Scan(&exists) == nil {
 		c.Skipped++
 		return nil
