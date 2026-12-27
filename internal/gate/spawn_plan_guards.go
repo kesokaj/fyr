@@ -216,16 +216,31 @@ func spawnNegClauseBoundaryOK(s string, start, end int) bool {
 }
 
 func spawnStopBeforeCutoff(clause string) int {
-	cut := -1
-	if idx := strings.Index(clause, "--"); idx >= 0 {
-		cut = idx
+	cut := spawnMinCut(strings.Index(clause, "--"), spawnStopBeforeDashCut(clause))
+	return spawnMinCut(cut, spawnStopBeforeColonCut(clause))
+}
+
+func spawnMinCut(a, b int) int {
+	if a < 0 {
+		return b
 	}
-	for i := 0; i < len(clause); i++ {
-		if (clause[i] == ' ' || clause[i] == '\t') && i+1 < len(clause) && clause[i+1] == '-' {
-			if cut < 0 || i < cut {
-				cut = i
-			}
+	if b >= 0 && b < a {
+		return b
+	}
+	return a
+}
+
+func spawnStopBeforeDashCut(clause string) int {
+	for i := 0; i+1 < len(clause); i++ {
+		if (clause[i] == ' ' || clause[i] == '\t') && clause[i+1] == '-' {
+			return i
 		}
+	}
+	return -1
+}
+
+func spawnStopBeforeColonCut(clause string) int {
+	for i := 0; i < len(clause); i++ {
 		if clause[i] != ':' {
 			continue
 		}
@@ -233,12 +248,9 @@ func spawnStopBeforeCutoff(clause string) int {
 		if head == "who" || (strings.HasSuffix(head, "who") && !isWordByte(head[len(head)-4])) {
 			continue
 		}
-		if cut < 0 || i < cut {
-			cut = i
-		}
-		break
+		return i
 	}
-	return cut
+	return -1
 }
 
 func spawnPrecededByNegation(prefix string) bool {

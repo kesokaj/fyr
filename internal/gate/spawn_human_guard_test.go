@@ -241,7 +241,7 @@ func TestSpawnReleaseGuardNegativeCaveatAllowAndPositiveFailClosed(t *testing.T)
 			{
 				name: "unclosed fence hiding Open: row in decisions fails closed",
 				id:   "PLAN-2026-12-26-1310-plan-unclosed-open",
-				body: "## Decisions\n```markdown\nOpen: decide hosting region\n## Phases\n\n### Phase 2 — Build (who: AI)\n- [ ] Run checks — verify: unit, who: AI\n",
+				body: "## Phases\n\n### Phase 2 — Build (who: AI)\n- [ ] Run checks — verify: unit, who: AI\n\n## Decisions\n```markdown\nOpen: decide hosting region\n",
 				want: "Open:",
 			},
 		}
