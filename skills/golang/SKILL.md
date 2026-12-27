@@ -24,6 +24,7 @@ description: "Go conventions: cmd/<app> + internal/ layout, stdlib-first package
 - Keep `gofmt`, `goimports`, `go vet`, and `staticcheck` (golangci-lint v2, `references/service.md` § Lint) clean. Fix failures in source; `//nolint:<linter> // <reason>` or `t.Skip` requires a demonstrated false positive or absent environment.
 - Exported symbols carry doc comments; comments explain why, not what.
 - Never pass user, home, env, or flag paths into `filepath.Glob` (`[`, `*`, `?` escape directories): read the parent with `os.ReadDir` and match names; `filepath.Glob` takes literal patterns only.
+- **Confined filesystem walks and sibling sweeps:** Confine directory walks to an `os.OpenRoot` handle (Go 1.24+) instead of raw `os.Lstat`/`os.ReadDir` traversals; validate every intermediate path segment for symlinks and root-prefix containment consistently across all sibling path resolvers; accumulate read/permission errors fail-closed (via `errors.Join` or explicit error collection) without silently dropping them or aborting independent sibling directory scans.
 - JSON struct tags use lowerCamelCase (`json:"pageSize"`, `json:"createTime"`) per `json-api-style`; prefer `omitzero` (Go 1.24+) over `omitempty` for structs and times.
 
 ### Symbol and contract lookups
