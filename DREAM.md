@@ -6,6 +6,11 @@
 ## Auto / Proposals
 
 <!-- fyr:auto-proposals:start -->
+- 2026-12-27 · [project/proposal] Forbid tools: [] in agent frontmatter via fyr check and split judge failure causes (PROPOSAL-2026-12-27-0114-auto-project-forbid-tools-in-agent-frontmatter-v)
+- 2026-12-27 · [project/proposal] Bound PreInvocation hook SQLite busy contention under the 250ms turn-vet budget (PROPOSAL-2026-12-27-0114-auto-project-bound-preinvocation-hook-sqlite-bus)
+- 2026-12-27 · [harness/proposal] Graduate os.OpenRoot confinement, intermediate symlink checks, and fail-closed sibling sweeps into golang and review-standards (PROPOSAL-2026-12-27-0114-auto-harness-graduate-os-openroot-confinement-in)
+- 2026-12-27 · [harness/proposal] Codify shard unexamined-file accounting, verifier pure-JSON output, and grep exit-1 guards in release-gate agents (PROPOSAL-2026-12-27-0114-auto-harness-codify-shard-unexamined-file-accoun)
+- 2026-12-27 · [harness/proposal] Add pre-cold-read symbol-index and open-decision consistency check to fyr-feature (PROPOSAL-2026-12-27-0114-auto-harness-add-pre-cold-read-symbol-index-and)
 - 2026-12-27 · [project/memory] Preserve Draw.io allowlist quarantine, D10 Chrome SVG fallback, and lockstep twin-script sanitizers (PROPOSAL-2026-12-27-0103-dream-project-preserve-draw-io-allowlist-quarant)
 - 2026-12-27 · [project/memory] Commit TODO.md Now plan mirror before swarm landing and mark closeout phases coordinator-only (PROPOSAL-2026-12-27-0103-dream-project-commit-todo-md-now-plan-mirror-bef)
 - 2026-12-27 · [project/memory] Check unsafe model-ID runes before whitespace trimming and test all LoadCatalog policy states (PROPOSAL-2026-12-27-0103-dream-project-check-unsafe-model-id-runes-before)
@@ -21,10 +26,5 @@
 - 2026-12-26 · [project/proposal] Harden fail-closed path exclusions, co-change transactions, and pre-v17 query compatibility (PROPOSAL-2026-12-26-1615-auto-project-harden-fail-closed-path-exclusions)
 - 2026-12-26 · [harness/proposal] Require AST skeleton pre-scoping and stat-first diffs in review lens briefs (PROPOSAL-2026-12-26-1615-auto-harness-require-ast-skeleton-pre-scoping-an)
 - 2026-12-26 · [harness/proposal] Freeze tracked edits during fyr verify and curb Read/diff retry loops in wave skills (PROPOSAL-2026-12-26-1615-auto-harness-freeze-tracked-edits-during-fyr-ver)
-- 2026-12-26 · [project/memory] bash-guard-nonrelay-unwrap-curl-glob-and-curlrc-invariants (PROPOSAL-2026-12-26-1508-dream-project-bash-guard-nonrelay-unwrap-curl-gl)
-- 2026-12-26 · [harness/skill] skills/fyr-review/SKILL.md (e0341954…) (PROPOSAL-2026-12-26-1508-dream-harness-skills-fyr-review-skill-md-e034195)
-- 2026-12-26 · [harness/procedure] Multi-stage parser-differential audit checklist for guard and sanitizer lenses (PROPOSAL-2026-12-26-1508-dream-harness-multi-stage-parser-differential-au)
-- 2026-12-26 · [project/proposal] Harden fyr gate --judge trailing JSON parsing and audit 90% project judge failure rate (PROPOSAL-2026-12-26-1429-auto-project-harden-fyr-gate-judge-trailing-json)
-- 2026-12-26 · [harness/proposal] Guard auto-spawned Kickoff blocks against literal /fyr-release reminders in skills/fyr-handoff/SKILL.md (PROPOSAL-2026-12-26-1429-auto-harness-guard-auto-spawned-kickoff-blocks-a)
-- … +11 older queued proposals omitted (run `fyr record list --global --kind proposal --open`)
+- … +16 older queued proposals omitted (run `fyr record list --global --kind proposal --open`)
 <!-- fyr:auto-proposals:end -->
