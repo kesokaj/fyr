@@ -6,6 +6,8 @@
 ## Auto / Proposals
 
 <!-- fyr:auto-proposals:start -->
+- 2026-12-27 · [project/memory] Stage new embedded files before fyr verify and redirect py_compile bytecode out of skills/ (PROPOSAL-2026-12-27-0308-dream-project-stage-new-embedded-files-before-fy)
+- 2026-12-27 · [project/memory] Keep SPEC-fyr-delivery pinned to the prior tag until post-SHIP release cutover (PROPOSAL-2026-12-27-0308-dream-project-keep-spec-fyr-delivery-pinned-to-t)
 - 2026-12-27 · [project/proposal] Forbid tools: [] in agent frontmatter via fyr check and split judge failure causes (PROPOSAL-2026-12-27-0114-auto-project-forbid-tools-in-agent-frontmatter-v)
 - 2026-12-27 · [project/proposal] Bound PreInvocation hook SQLite busy contention under the 250ms turn-vet budget (PROPOSAL-2026-12-27-0114-auto-project-bound-preinvocation-hook-sqlite-bus)
 - 2026-12-27 · [harness/proposal] Graduate os.OpenRoot confinement, intermediate symlink checks, and fail-closed sibling sweeps into golang and review-standards (PROPOSAL-2026-12-27-0114-auto-harness-graduate-os-openroot-confinement-in)
@@ -24,7 +26,5 @@
 - 2026-12-26 · [project/proposal] Tighten PreToolUse bash file-read guard against read_file ledger skips (PROPOSAL-2026-12-26-1615-auto-project-tighten-pretooluse-bash-file-read-g)
 - 2026-12-26 · [project/proposal] Split judge output-parse retries from FAIL verdicts in fyr gate (PROPOSAL-2026-12-26-1615-auto-project-split-judge-output-parse-retries-fr)
 - 2026-12-26 · [project/proposal] Harden fail-closed path exclusions, co-change transactions, and pre-v17 query compatibility (PROPOSAL-2026-12-26-1615-auto-project-harden-fail-closed-path-exclusions)
-- 2026-12-26 · [harness/proposal] Require AST skeleton pre-scoping and stat-first diffs in review lens briefs (PROPOSAL-2026-12-26-1615-auto-harness-require-ast-skeleton-pre-scoping-an)
-- 2026-12-26 · [harness/proposal] Freeze tracked edits during fyr verify and curb Read/diff retry loops in wave skills (PROPOSAL-2026-12-26-1615-auto-harness-freeze-tracked-edits-during-fyr-ver)
-- … +16 older queued proposals omitted (run `fyr record list --global --kind proposal --open`)
+- … +18 older queued proposals omitted (run `fyr record list --global --kind proposal --open`)
 <!-- fyr:auto-proposals:end -->
