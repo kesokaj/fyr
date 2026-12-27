@@ -6407,3 +6407,143 @@ assert agg([{"lens": "code", "verdict": "APPROVE", "high_findings": 0}], {"sourc
 		}
 	})
 }
+
+func TestWorkflowReleaseAndAuditPhrasingParity(t *testing.T) {
+	t.Parallel()
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("python3 not installed")
+	}
+	const (
+		wantReadWin = "(`StartLine`/`EndLine`: `<= 400-600` lines for source/docs, `<= 800` lines for symlink-free spilled/scratch files)"
+		wantBudget  = "- Budget: 30-call working budget against the 40-call ceiling — track tool calls and call `finish` with headroom before call 40."
+		staleBudget = "at most 30 tool calls"
+	)
+
+	t.Run("release_gate.py specs align read-window, structured-output, and call-40 headroom phrasing", func(t *testing.T) {
+		absGate, err := filepath.Abs("workflows/release_gate.py")
+		if err != nil {
+			t.Fatal(err)
+		}
+		const pySpec = `
+import ast, json, sys
+p = sys.argv[1]
+tree = ast.parse(open(p, encoding="utf-8").read(), p)
+kept = [
+    n for n in tree.body
+    if isinstance(n, (ast.Import, ast.ImportFrom, ast.FunctionDef))
+    or (isinstance(n, ast.Assign) and all(isinstance(t, ast.Name) and t.id != "_wf" and (t.id.startswith("_") or t.id.isupper()) for t in n.targets))
+]
+ns = {"__file__": p, "__name__": "release_gate"}
+exec(compile(ast.fix_missing_locations(ast.Module(body=kept, type_ignores=[])), p, "exec"), ns)
+ns["_wf"] = ns["_load_workflow_lib"]()
+specs = {
+    "reviewer": ns["_reviewer_spec"]("v1.0.0..HEAD", "v1.0.1", "2026-12-26"),
+    "security": ns["_security_spec"]("v1.0.0..HEAD", "v1.0.1", "2026-12-26"),
+    "verifier": ns["_verifier_spec"]("v1.0.0..HEAD", "v1.0.1", "2026-12-26", "smoke"),
+}
+print(json.dumps({k: {"prompt": v["prompt"], "headless_prompt": v["headless_prompt"]} for k, v in specs.items()}))
+`
+		out, err := exec.Command("python3", "-B", "-c", pySpec, absGate).CombinedOutput()
+		if err != nil {
+			t.Fatalf("release_gate spec render failed: %v\n%s", err, out)
+		}
+		var specs map[string]map[string]string
+		if err := json.Unmarshal(out, &specs); err != nil {
+			t.Fatalf("decode release_gate specs: %v\n%s", err, out)
+		}
+		for stage, fields := range specs {
+			for field, text := range fields {
+				if strings.Contains(text, staleBudget) {
+					t.Errorf("release_gate %s.%s still contains stale %q:\n%s", stage, field, staleBudget, text)
+				}
+				if !strings.Contains(text, wantBudget) {
+					t.Errorf("release_gate %s.%s missing call-40 headroom wording:\n%s", stage, field, text)
+				}
+				if !strings.Contains(text, "structured-output JSON") {
+					t.Errorf("release_gate %s.%s missing confined structured-output JSON wording:\n%s", stage, field, text)
+				}
+				if stage != "verifier" && !strings.Contains(text, wantReadWin) {
+					t.Errorf("release_gate %s.%s missing bounded read-window wording:\n%s", stage, field, text)
+				}
+			}
+		}
+	})
+
+	t.Run("audit_parallel.py specs align read-window, structured-output, and call-40 headroom phrasing", func(t *testing.T) {
+		absAudit, err := filepath.Abs("workflows/audit_parallel.py")
+		if err != nil {
+			t.Fatal(err)
+		}
+		const pySpec = `
+import ast, json, sys
+p = sys.argv[1]
+tree = compile(open(p, encoding="utf-8").read(), p, "exec", ast.PyCF_ALLOW_TOP_LEVEL_AWAIT | ast.PyCF_ONLY_AST)
+kept = [
+    n for n in tree.body
+    if isinstance(n, (ast.Import, ast.ImportFrom, ast.FunctionDef))
+    or (isinstance(n, ast.Assign) and all(isinstance(t, ast.Name) and t.id not in ("_wf", "_CONVERSATION_ID") and (t.id.startswith("_") or t.id.isupper()) for t in n.targets))
+]
+ns = {"__file__": p, "__name__": "audit_parallel"}
+exec(compile(ast.fix_missing_locations(ast.Module(body=kept, type_ignores=[])), p, "exec"), ns)
+ns["_wf"] = ns["_load_workflow_lib"]()
+grp = {"group_id": "g1", "type_name": "reviewer", "lens_files": ["a.go"], "scope_note": ""}
+ctx_art = {"date": "2026-12-26", "scope_slug": "demo", "agents_dir": sys.argv[2], "redact_patterns": ()}
+ctx_json = {"date": "2026-12-26", "scope_slug": "demo", "agents_dir": "", "redact_patterns": ()}
+specs = {
+    "hunter_art": ns["_build_hunter_dispatch"](grp, ctx_art, "", set()),
+    "hunter_json": ns["_build_hunter_dispatch"](grp, ctx_json, "", set()),
+    "disprover_art": ns["_build_disprover_dispatch"]([{"id": "c1"}], ctx_art),
+    "disprover_json": ns["_build_disprover_dispatch"]([{"id": "c1"}], ctx_json),
+}
+print(json.dumps({k: {"prompt": v["prompt"], "headless_prompt": v["headless_prompt"]} for k, v in specs.items()}))
+`
+		out, err := exec.Command("python3", "-B", "-c", pySpec, absAudit, filepath.Join(t.TempDir(), "agents")).CombinedOutput()
+		if err != nil {
+			t.Fatalf("audit_parallel spec render failed: %v\n%s", err, out)
+		}
+		var specs map[string]map[string]string
+		if err := json.Unmarshal(out, &specs); err != nil {
+			t.Fatalf("decode audit_parallel specs: %v\n%s", err, out)
+		}
+		for name, fields := range specs {
+			for field, text := range fields {
+				if strings.Contains(text, staleBudget) {
+					t.Errorf("audit_parallel %s.%s still contains stale %q:\n%s", name, field, staleBudget, text)
+				}
+				if !strings.Contains(text, wantBudget) {
+					t.Errorf("audit_parallel %s.%s missing call-40 headroom wording:\n%s", name, field, text)
+				}
+				if !strings.Contains(text, wantReadWin) {
+					t.Errorf("audit_parallel %s.%s missing bounded read-window wording:\n%s", name, field, text)
+				}
+				if !strings.Contains(text, "structured-output") {
+					t.Errorf("audit_parallel %s.%s missing structured-output wording:\n%s", name, field, text)
+				}
+				if strings.HasSuffix(name, "_json") && !strings.Contains(strings.ToLower(text), "structured json only") {
+					t.Errorf("audit_parallel %s.%s lost required 'structured JSON only' wording:\n%s", name, field, text)
+				}
+			}
+		}
+	})
+
+	t.Run("workflow LOC ceilings hold", func(t *testing.T) {
+		ceilings := []struct {
+			path string
+			max  int
+		}{
+			{"workflows/phase_loop.py", 1020},
+			{"workflows/release_gate.py", 1175},
+			{"workflows/audit_parallel.py", 1029},
+		}
+		for _, tc := range ceilings {
+			raw, err := os.ReadFile(tc.path)
+			if err != nil {
+				t.Fatalf("read %s: %v", tc.path, err)
+			}
+			got := len(strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n"))
+			if got > tc.max {
+				t.Errorf("%s has %d LOC, exceeds ceiling %d", tc.path, got, tc.max)
+			}
+		}
+	})
+}

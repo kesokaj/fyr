@@ -2638,3 +2638,238 @@ esac`)
 		}
 	})
 }
+
+func assertImmediateRound1CircuitBreak(t *testing.T, name string, res workflowRunResult, wantHalt, wantReasonSub string) {
+	t.Helper()
+	if res.Output["status"] != "ESCALATE" {
+		t.Fatalf("%s: status=%v, want ESCALATE (%+v)", name, res.Output["status"], res.Output)
+	}
+	if res.Output["halt_code"] != wantHalt {
+		t.Fatalf("%s: halt_code=%v, want %q (%+v)", name, res.Output["halt_code"], wantHalt, res.Output)
+	}
+	if len(res.Calls) != 1 || res.Calls[0].TypeName != "builder" || res.Calls[0].Turn != 1 {
+		t.Fatalf("%s: expected 1 round-1 builder call and 0 round-2/audit calls, got %+v", name, res.Calls)
+	}
+	if landed, _ := res.Output["landed"].([]any); len(landed) != 0 {
+		t.Fatalf("%s: expected 0 landed slices, got %+v", name, landed)
+	}
+	slicesOut, _ := res.Output["slices"].([]any)
+	if len(slicesOut) != 1 {
+		t.Fatalf("%s: slices len=%d, want 1", name, len(slicesOut))
+	}
+	s0, _ := slicesOut[0].(map[string]any)
+	if s0["status"] != "ESCALATE" || int(s0["rounds"].(float64)) != 1 {
+		t.Fatalf("%s: slice[0]=%+v, want status=ESCALATE rounds=1", name, s0)
+	}
+	if pkts, _ := s0["defect_packets"].([]any); len(pkts) != 0 {
+		t.Fatalf("%s: expected 0 defect_packets on round-1 circuit break, got %+v", name, pkts)
+	}
+	reason, _ := s0["escalation_reason"].(string)
+	if wantReasonSub != "" && !strings.Contains(reason, wantReasonSub) {
+		t.Fatalf("%s: escalation_reason=%q, want substring %q", name, reason, wantReasonSub)
+	}
+}
+
+func TestPhaseLoopCircuitBreaksOnJudgeInfraOrDiffCap(t *testing.T) {
+	t.Parallel()
+	builderDone := map[string]any{
+		"builder:slice-a": map[string]any{
+			"status": "DONE", "branch": "work/slice-a", "commit": "111aaaa",
+			"files_changed": []string{"internal/alpha/a.go"}, "verify_ok": true,
+		},
+	}
+
+	cliCases := []struct {
+		name          string
+		gateCase      string
+		judgePanel    bool
+		wantHaltCode  string
+		wantReasonSub string
+	}{
+		{
+			name:          "judgeVerdict ERROR with judge-infra finding halts on round 1 with JUDGE_INFRA_ERROR",
+			gateCase:      `  gate) printf '{"ok":false,"findings":[{"check":"judge-infra","detail":"judge parse error: invalid JSON"}],"judgeModel":"gemini-4-hydrogen-high","judgeVerdict":"ERROR"}\n'; exit 1 ;;`,
+			wantHaltCode:  "JUDGE_INFRA_ERROR",
+			wantReasonSub: "judge parse error: invalid JSON",
+		},
+		{
+			name:          "judgeVerdict ERROR with empty findings uses judgeReason and JUDGE_INFRA_ERROR",
+			gateCase:      `  gate) printf '{"ok":false,"findings":[],"judgeModel":"gemini-4-hydrogen-high","judgeVerdict":"ERROR","judgeReason":"agy exited 1"}\n'; exit 1 ;;`,
+			wantHaltCode:  "JUDGE_INFRA_ERROR",
+			wantReasonSub: "agy exited 1",
+		},
+		{
+			name:          "judge-infra finding mentioning outside lease still halts as JUDGE_INFRA_ERROR",
+			gateCase:      `  gate) printf '{"ok":false,"findings":[{"check":"judge-infra","detail":"untrusted stderr quoted outside lease"}],"judgeModel":"gemini-4-hydrogen-high","judgeVerdict":"ERROR"}\n'; exit 1 ;;`,
+			wantHaltCode:  "JUDGE_INFRA_ERROR",
+			wantReasonSub: "untrusted stderr quoted outside lease",
+		},
+		{
+			name:          "CLI refusal judge diff exceeds 96 KiB halts with JUDGE_DIFF_CAP",
+			gateCase:      `  gate) echo "fyr gate: refused: judge diff exceeds 96 KiB (120000 bytes); split slice or review manually" >&2; exit 2 ;;`,
+			wantHaltCode:  "JUDGE_DIFF_CAP",
+			wantReasonSub: "judge diff exceeds 96 KiB",
+		},
+		{
+			name:          "CLI refusal judge prompt exceeds halts with JUDGE_DIFF_CAP",
+			gateCase:      `  gate) echo "fyr gate: refused: judge prompt exceeds 122880 bytes (130000)" >&2; exit 2 ;;`,
+			wantHaltCode:  "JUDGE_DIFF_CAP",
+			wantReasonSub: "judge prompt exceeds",
+		},
+		{
+			name:          "judge-infra diff-cap finding prefers JUDGE_DIFF_CAP over JUDGE_INFRA_ERROR",
+			gateCase:      `  gate) printf '{"ok":false,"findings":[{"check":"judge-infra","detail":"judge diff exceeds 96 KiB (104857 bytes)"}],"judgeVerdict":"ERROR"}\n'; exit 1 ;;`,
+			wantHaltCode:  "JUDGE_DIFF_CAP",
+			wantReasonSub: "judge diff exceeds 96 KiB",
+		},
+		{
+			name:          "CLI refusal judge model unavailable halts with JUDGE_INFRA_ERROR",
+			gateCase:      `  gate) echo "fyr gate: refused: judge model unavailable: no cross-family candidate" >&2; exit 2 ;;`,
+			wantHaltCode:  "JUDGE_INFRA_ERROR",
+			wantReasonSub: "judge model unavailable",
+		},
+		{
+			name:          "CLI refusal no antigravity oauth token halts with JUDGE_INFRA_ERROR",
+			gateCase:      `  gate) echo "fyr gate: refused: judge exec: no Antigravity OAuth token found" >&2; exit 2 ;;`,
+			wantHaltCode:  "JUDGE_INFRA_ERROR",
+			wantReasonSub: "no Antigravity OAuth token",
+		},
+		{
+			name:          "judgeVerdict ESCALATE keeps JUDGE_PANEL_ESCALATE",
+			gateCase:      `  gate) printf '{"ok":false,"findings":[{"check":"judge-panel","detail":"panel split 1-1-1"}],"judgeModel":"panel:2/3","judgeVerdict":"ESCALATE"}\n'; exit 1 ;;`,
+			judgePanel:    true,
+			wantHaltCode:  "JUDGE_PANEL_ESCALATE",
+			wantReasonSub: "panel split 1-1-1",
+		},
+		{
+			name:          "lease finding alongside judgeVerdict ERROR preserves LEASE_VIOLATION precedence",
+			gateCase:      `  gate) printf '{"ok":false,"findings":[{"check":"lease","path":"PRD.md","detail":"outside lease"},{"check":"judge-infra","detail":"judge parse error"}],"judgeVerdict":"ERROR"}\n'; exit 1 ;;`,
+			wantHaltCode:  "LEASE_VIOLATION",
+			wantReasonSub: "out-of-lease edit detected by fyr gate",
+		},
+	}
+
+	for _, tc := range cliCases {
+		t.Run(tc.name, func(t *testing.T) {
+			res, row := runPhaseHaltCase(t, phaseHaltCase{
+				name: tc.name,
+				args: map[string]any{
+					"cross_family": true, "judge_panel": tc.judgePanel, "max_rounds": 2,
+					"run_reviewer": true, "caller_model": "gemini-4-neon-high",
+				},
+				rawMocks:     builderDone,
+				fyrCase:      tc.gateCase,
+				wantStatus:   "ESCALATE",
+				wantHaltCode: tc.wantHaltCode,
+			})
+			assertImmediateRound1CircuitBreak(t, tc.name, res, tc.wantHaltCode, tc.wantReasonSub)
+			if row["halt_code"] != tc.wantHaltCode {
+				t.Fatalf("%s: recorded halt_code=%v, want %q", tc.name, row["halt_code"], tc.wantHaltCode)
+			}
+		})
+	}
+
+	t.Run("mocked gate CLI refusal shape halts on round 1 with JUDGE_DIFF_CAP", func(t *testing.T) {
+		res := runWorkflowScriptWithOpts(t, "workflows/phase_loop.py", map[string]any{
+			"phase_name": "Wave 2D", "max_rounds": 2, "run_reviewer": true,
+			"slices": []map[string]any{{
+				"id": "slice-a", "goal": "Fix alpha", "files": []string{"internal/alpha/*.go"},
+				"branch": "work/slice-a", "judge_criterion": "alpha invariants",
+			}},
+		}, workflowExecOpts{
+			rawMocks: map[string]any{
+				"builder:slice-a": builderDone["builder:slice-a"],
+				"gate:slice-a": map[string]any{
+					"ok": false,
+					"findings": []any{map[string]any{
+						"check":  "gate",
+						"detail": "judge diff exceeds 96 KiB (120000 bytes); split slice or review manually",
+					}},
+				},
+			},
+		})
+		assertImmediateRound1CircuitBreak(t, "mocked diff-cap", res, "JUDGE_DIFF_CAP", "judge diff exceeds 96 KiB")
+	})
+
+	t.Run("semantic judgeVerdict FAIL with check judge still runs round 2 even if detail quotes infra phrases", func(t *testing.T) {
+		binDir, workDir, homeDir := t.TempDir(), t.TempDir(), t.TempDir()
+		countFile := filepath.Join(workDir, "gate.count")
+		writeFakeBin(t, binDir, "fyr", `case "$1" in
+  gate)
+    n=0
+    [ -f "`+countFile+`" ] && n=$(cat "`+countFile+`")
+    n=$((n + 1))
+    echo "$n" > "`+countFile+`"
+    if [ "$n" -eq 1 ]; then
+      printf '{"ok":false,"findings":[{"check":"judge","detail":"missing test covering judge diff exceeds 96 KiB and judge model unavailable"}],"judgeModel":"gemini-4-hydrogen-high","judgeVerdict":"FAIL"}\n'
+      exit 1
+    fi
+    printf '{"ok":true,"findings":[],"judgeModel":"gemini-4-hydrogen-high","judgeVerdict":"PASS"}\n'
+    ;;
+  land) printf '{"ok":true,"branch":"%s","landCommit":"deadbeef"}\n' "$2" ;;
+  verify) printf '{"ok":true}\n' ;;
+  metrics) exit 0 ;;
+  *) echo "unexpected fyr $*" >&2; exit 2 ;;
+esac`)
+		res := runWorkflowScriptWithOpts(t, "workflows/phase_loop.py", map[string]any{
+			"plan_id": "PLAN-2d-fail", "phase_name": "Wave 2D", "exec_cli": true,
+			"cross_family": true, "caller_model": "gemini-4-neon-high", "max_rounds": 2,
+			"slices": []map[string]any{{
+				"id": "slice-a", "goal": "Fix alpha", "files": []string{"internal/alpha/*.go"},
+				"branch": "work/slice-a", "judge_criterion": "alpha invariants",
+			}},
+		}, workflowExecOpts{
+			workDir: workDir, pathPrefix: binDir, homeDir: homeDir,
+			rawMocks: map[string]any{
+				"builder:slice-a": []any{
+					map[string]any{"status": "DONE", "branch": "work/slice-a", "commit": "111aaaa", "files_changed": []string{"internal/alpha/a.go"}, "verify_ok": true},
+					map[string]any{"status": "DONE", "branch": "work/slice-a", "commit": "222bbbb", "files_changed": []string{"internal/alpha/a.go"}, "verify_ok": true},
+				},
+			},
+		})
+		if res.Output["status"] != "PASS" {
+			t.Fatalf("semantic judge FAIL must run round 2 and pass, got %+v", res.Output)
+		}
+		if len(res.Calls) != 2 || res.Calls[0].Turn != 1 || res.Calls[1].Turn != 2 {
+			t.Fatalf("expected 2 builder turns on semantic FAIL -> PASS, got %+v", res.Calls)
+		}
+		s0 := res.Output["slices"].([]any)[0].(map[string]any)
+		if int(s0["rounds"].(float64)) != 2 {
+			t.Fatalf("rounds=%v, want 2", s0["rounds"])
+		}
+		if pkts, _ := s0["defect_packets"].([]any); len(pkts) != 1 {
+			t.Fatalf("defect_packets len=%d, want 1 (%+v)", len(pkts), pkts)
+		}
+	})
+
+	t.Run("unit _extract_gate_escalate_reason tuple precedence and edge cases", func(t *testing.T) {
+		pyBin, err := exec.LookPath("python3")
+		if err != nil {
+			t.Skip("python3 not installed")
+		}
+		absLoop, err := filepath.Abs("workflows/phase_loop.py")
+		if err != nil {
+			t.Fatal(err)
+		}
+		const pyUnit = `
+import ast, sys
+p = sys.argv[1]
+tree = compile(open(p, encoding="utf-8").read(), p, "exec", ast.PyCF_ALLOW_TOP_LEVEL_AWAIT | ast.PyCF_ONLY_AST)
+kept = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_extract_gate_escalate_reason"]
+ns = {}
+exec(compile(ast.fix_missing_locations(ast.Module(body=kept, type_ignores=[])), p, "exec"), ns)
+fn = ns["_extract_gate_escalate_reason"]
+assert fn(None) == ("", "")
+assert fn("bad") == ("", "")
+assert fn({"judgeVerdict": "ESCALATE", "findings": []}) == ("judge panel escalated after disagreement cap", "JUDGE_PANEL_ESCALATE")
+assert fn({"judgeVerdict": "ESCALATE", "judgePanel": {"summary": "split"}}) == ("split", "JUDGE_PANEL_ESCALATE")
+assert fn({"judgeVerdict": "ERROR", "findings": [{"check": "judge-infra", "detail": "parse err"}, {"check": "gate", "detail": "judge diff exceeds 96 KiB (100000)"}]}) == ("judge diff exceeds 96 KiB (100000)", "JUDGE_DIFF_CAP")
+assert fn({"findings": [{"check": "judge-infra", "detail": ""}]}) == ("judge infrastructure error", "JUDGE_INFRA_ERROR")
+assert fn({"judgeVerdict": "ERROR", "findings": []}) == ("judge infrastructure error", "JUDGE_INFRA_ERROR")
+assert fn({"judgeVerdict": "FAIL", "findings": [{"check": "judge", "detail": "judge diff exceeds 96 KiB and no antigravity oauth token"}]}) == ("", "")
+`
+		if out, err := exec.Command(pyBin, "-B", "-c", pyUnit, absLoop).CombinedOutput(); err != nil {
+			t.Fatalf("_extract_gate_escalate_reason unit check failed: %v\n%s", err, out)
+		}
+	})
+}

@@ -723,11 +723,10 @@ def _extract_gate_defects(gate_res):
             continue
         chk, path, detail = str(f.get("check", "")).strip().lower(), str(f.get("path", "")).strip(), str(f.get("detail", "")).strip()
         msg = f"[{chk or 'gate'}] {path}: {detail}" if path else f"[{chk or 'gate'}] {detail}"
-        is_lease = chk == "lease" or (chk not in ("judge", "judge-panel") and "outside lease" in detail.lower())
-        (lease_hits if is_lease else other_findings).append(msg)
+        (lease_hits if chk == "lease" or (chk not in ("judge", "judge-panel", "judge-infra") and "outside lease" in detail.lower()) else other_findings).append(msg)
         sources.append(chk or "gate")
     jv = str(gate_res.get("judgeVerdict", "")).strip().upper()
-    if jv and jv != "PASS" and not any(src in ("judge", "judge-panel") for src in sources):
+    if jv and jv != "PASS" and not any(src in ("judge", "judge-panel", "judge-infra") for src in sources):
         other_findings.append(f"[judge] {str(gate_res.get('judgeReason') or gate_res.get('detail') or f'judge verdict {jv}').strip()}")
         sources.append("judge")
     if not gate_res.get("ok") and not lease_hits and not other_findings:
@@ -736,16 +735,17 @@ def _extract_gate_defects(gate_res):
     return lease_hits, other_findings, sources
 
 def _extract_gate_escalate_reason(gate_res):
-    if not isinstance(gate_res, dict) or str(gate_res.get("judgeVerdict", "")).strip().upper() != "ESCALATE":
-        return ""
-    for f in gate_res.get("findings") or []:
-        if isinstance(f, dict) and str(f.get("check", "")).strip().lower() in ("judge-panel", "judge"):
-            detail = str(f.get("detail", "")).strip()
-            if detail:
-                return detail
-    panel = gate_res.get("judgePanel")
-    cands = [panel.get("summary") if isinstance(panel, dict) else "", gate_res.get("judgeReason"), gate_res.get("detail")]
-    return next((str(v).strip() for v in cands if str(v or "").strip()), "judge panel escalated after disagreement cap")
+    if not isinstance(gate_res, dict):
+        return "", ""
+    jv, findings = str(gate_res.get("judgeVerdict", "")).strip().upper(), [(str(f.get("check", "")).strip().lower(), str(f.get("detail", "")).strip()) for f in (gate_res.get("findings") or []) if isinstance(f, dict)]
+    if jv == "ESCALATE":
+        cands = [d for c, d in findings if c in ("judge-panel", "judge") and d] + [p.get("summary") if isinstance(p := gate_res.get("judgePanel"), dict) else "", gate_res.get("judgeReason"), gate_res.get("detail")]
+        return next((str(v).strip() for v in cands if str(v or "").strip()), "judge panel escalated after disagreement cap"), "JUDGE_PANEL_ESCALATE"
+    if (cap := next((d for c, d in findings if c in ("gate", "judge-infra") and any(n in d.lower() for n in ("judge diff exceeds 96 kib", "judge prompt exceeds"))), "")):
+        return cap, "JUDGE_DIFF_CAP"
+    if (infra := [d for c, d in findings if c == "judge-infra" or (c == "gate" and any(n in d.lower() for n in ("judge model unavailable", "no antigravity oauth token")))]) or jv == "ERROR":
+        return next((str(v).strip() for v in ([d for d in infra if d] + [gate_res.get("judgeReason"), gate_res.get("detail")]) if str(v or "").strip()), "judge infrastructure error"), "JUDGE_INFRA_ERROR"
+    return "", ""
 
 def _extract_audit_defects(audit_results):
     findings, sources = [], []
@@ -802,9 +802,9 @@ async def _check_round_gates(s, b_res, branch, round_num, cfg):
     gate_res = await _run_fyr_gate(s, branch, round_num, cfg)
     _wf.observe_gate_models(cfg.get("obs_judge"), cfg.get("obs_worker"), s["id"], gate_res)
     lease_hits, findings, sources = _extract_gate_defects(gate_res)
-    escalate_reason = _extract_gate_escalate_reason(gate_res)
+    escalate_reason, halt_code = _extract_gate_escalate_reason(gate_res)
     if escalate_reason and not lease_hits and isinstance(cfg.get("slice_halts"), dict):
-        cfg["slice_halts"][s["id"]] = "JUDGE_PANEL_ESCALATE"
+        cfg["slice_halts"][s["id"]] = halt_code
     if lease_hits or escalate_reason or findings:
         return lease_hits, findings, sources, escalate_reason
     if _intent_active(s, cfg):

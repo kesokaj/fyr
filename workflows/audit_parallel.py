@@ -590,15 +590,15 @@ def _parse_candidates_json(raw_candidates):
     return parsed
 
 def _artifact_constraints(artifact, schema_name):
-    head = "Constraints:\n- Report only: do NOT modify source, tests, docs, or config, and never write files inside the audited repository.\n"
+    head = "Constraints:\n- Report only: do NOT modify source, tests, docs, or config, and never write files inside the audited repository.\n- Bounded reads: use bounded `read_file` (`StartLine`/`EndLine`: `<= 400-600` lines for source/docs, `<= 800` lines for symlink-free spilled/scratch files) instead of whole-file sweeps.\n"
     if artifact:
         return (
-            head + "- Budget: at most 30 tool calls. Write your artifact ONLY at the external `artifact_path` in the fenced `context_metadata` block above early with `## Status: IN PROGRESS`, update as you go, finish with `## Status: COMPLETE`, and include `## Not examined`.\n",
-            f"- After writing your completed external artifact file, call `finish` with JSON matching `{schema_name}`.",
+            head + "- Budget: 30-call working budget against the 40-call ceiling — track tool calls and call `finish` with headroom before call 40. Write your artifact ONLY at the external `artifact_path` in the fenced `context_metadata` block above early with `## Status: IN PROGRESS`, update as you go, finish with `## Status: COMPLETE`, and include `## Not examined`.\n",
+            f"- After writing your completed external artifact file, call `finish` with structured-output JSON matching `{schema_name}`.",
         )
     return (
-        head + "- Budget: at most 30 tool calls. No external `state_dir` is set: do NOT write any artifact file; return structured JSON only with `artifact_path` set to `\"\"`.\n",
-        f"- Return structured JSON only via `finish` matching `{schema_name}`.",
+        head + "- Budget: 30-call working budget against the 40-call ceiling — track tool calls and call `finish` with headroom before call 40. No external `state_dir` is set: do NOT write any artifact file; return structured JSON only with `artifact_path` set to `\"\"`.\n",
+        f"- Return structured JSON only via `finish` matching structured-output `{schema_name}`.",
     )
 
 def _build_hunter_dispatch(group, ctx, rejected_digest, used_slugs):
@@ -623,7 +623,7 @@ def _build_hunter_dispatch(group, ctx, rejected_digest, used_slugs):
     preamble = _ROLE_PREAMBLES.get(type_name, "")
     art_hint = "<external artifact_path from context_metadata>" if artifact else ""
     headless_prompt = (f"{preamble}\n\n" if preamble else "") + body + (
-        f'- Return ONLY JSON matching `{{"group_id": "<group_id from fenced block>", "agent": {json.dumps(type_name)}, '
+        f'- Return ONLY structured-output JSON matching `{{"group_id": "<group_id from fenced block>", "agent": {json.dumps(type_name)}, '
         f'"status": "COMPLETE", "artifact_path": {json.dumps(art_hint)}, "candidate_count": <int>, "candidates": [...], "summary": "..."}}`.'
     )
     return {"group_id": _single_line(group["group_id"]), "type_name": type_name, "role": role, "artifact": artifact, "prompt": body + finish_line, "headless_prompt": headless_prompt}
@@ -644,7 +644,7 @@ def _build_disprover_dispatch(candidates, ctx):
     )
     art_hint = "<external artifact_path from context_metadata>" if artifact else ""
     headless_prompt = _ROLE_PREAMBLES["disprover"] + "\n\n" + body + (
-        f'- Return ONLY JSON matching `{{"verdicts": [...], "artifact_path": {json.dumps(art_hint)}, '
+        f'- Return ONLY structured-output JSON matching `{{"verdicts": [...], "artifact_path": {json.dumps(art_hint)}, '
         '"confirmed_count": <int>, "rejected_count": <int>, "needs_validation_count": <int>, "resolved_count": <int>, "summary": "..."}}`.'
     )
     return {"role": role, "artifact": artifact, "prompt": body + finish_line, "headless_prompt": headless_prompt}
