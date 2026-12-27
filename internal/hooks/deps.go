@@ -278,6 +278,9 @@ func (d Deps) openLedgerStoreCtx(ctx context.Context, dir string) (*Store, strin
 	if d.OpenLedgerStoreCtx != nil {
 		return d.OpenLedgerStoreCtx(ctx, dir)
 	}
+	if d.OpenLedgerStore == nil {
+		return nil, "", guard.ErrNotCheckout
+	}
 	return d.OpenLedgerStore(dir)
 }
 

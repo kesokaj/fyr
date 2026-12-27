@@ -87,16 +87,18 @@ func autoUsableProjectPath(raw string) (string, bool) {
 	return p, true
 }
 
+func autoUsableNonHomePath(raw, home string) (string, bool) {
+	proj, ok := autoUsableProjectPath(raw)
+	h := strings.TrimSpace(home)
+	if !ok || (h != "" && trail.SameDir(proj, h)) {
+		return "", false
+	}
+	return proj, true
+}
+
 func isConsolidateHarnessRoot(proj, home string) bool {
-	proj, ok := autoUsableProjectPath(proj)
-	if !ok {
-		return false
-	}
-	home = strings.TrimSpace(home)
-	if home != "" && trail.SameDir(proj, home) {
-		return false
-	}
-	return trail.HasHarnessTree(proj)
+	p, ok := autoUsableNonHomePath(proj, home)
+	return ok && trail.HasHarnessTree(p)
 }
 
 func resolveConsolidateHarnessRoot(repo, home string, targets []dream.Target) string {

@@ -50,7 +50,7 @@ Antigravity merges `~/.gemini/config/rules/*.md` into one `<user_rules>` block a
 
 - **Skill descriptions:** `LintSkillFrontmatter` (`internal/harness/frontmatter.go`) enforces the `140`-char skill cap alongside the `1,024`-char agent cap.
 - **Skill diets:** Core skills move templates into `references/` so `SKILL.md` files stay compact and keyword overlaps stay `<= 5`.
-- **Offline transfer:** `fyr state export` and `fyr state import` move trails and sanitized telemetry (`brain.db` v6, `metrics.db` v16) offline.
+- **Offline transfer:** `fyr state export` and `fyr state import` move trails and sanitized telemetry (`brain.db` v7, `metrics.db` v17) offline.
 
 | Pin Test | Ceiling | Scope |
 |---|---|---|
@@ -61,7 +61,7 @@ Antigravity merges `~/.gemini/config/rules/*.md` into one `<user_rules>` block a
 | `TestRenderedContextFitsAntigravityBlock` | `19,500` B | Context + all `rules/*.md` (inside `24,000` B) |
 | `TestSkillListingBudget` | `19,500` B | Model-invocable skill names and descriptions |
 
-Before writing files, installer lint (`internal/harness/inventory.go`) and `fyr check` reject over-budget context, oversized descriptions, and forbidden permission keys.
+Before writing files, installer lint (`internal/harness/inventory.go`) and `fyr check` reject over-budget context, oversized descriptions, empty/missing agent tools, and forbidden permission keys.
 
 <details>
 <summary>Installer frontmatter allowlists and known tools</summary>

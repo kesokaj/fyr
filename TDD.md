@@ -1,7 +1,7 @@
 # TDD — fyr
 
 Maps each component in [SDD.md](SDD.md) to its technical contract, data stores, and verification tests.
-Status: current · Last updated: 2026-12-25 · Requirements: [PRD.md](PRD.md) · Design: [SDD.md](SDD.md) · CLI: [docs/cli-reference.md](docs/cli-reference.md) · Terms: [docs/glossary.md](docs/glossary.md)
+Status: current · Last updated: 2026-12-27 · Requirements: [PRD.md](PRD.md) · Design: [SDD.md](SDD.md) · CLI: [docs/cli-reference.md](docs/cli-reference.md) · Terms: [docs/glossary.md](docs/glossary.md)
 
 ```mermaid
 flowchart LR
@@ -35,7 +35,7 @@ Ships seven Antigravity-native subagents verbatim and validates every declared t
 
 Implements: M3 · Spec: none (`agent.md` format; ADR-056, ADR-062, ADR-532)
 
-- **Contracts & errors:** `agents/<name>/agent.md` defines `builder`, `documentation`, `dreamer`, `explorer`, `reviewer`, `security`, and `verifier`. `builder` follows AST-first guidance (`TestBuilderAndRulesASTGuidance` in `internal/harness/ast_guidance_test.go`); unknown tools outside `knownTools` fail install.
+- **Contracts & errors:** `agents/<name>/agent.md` defines `builder`, `documentation`, `dreamer`, `explorer`, `reviewer`, `security`, and `verifier`. `builder` follows AST-first guidance (`TestBuilderAndRulesASTGuidance` in `internal/harness/ast_guidance_test.go`); empty or missing `tools:` (`tools: []`) and unknown tools outside `knownTools` fail install and `fyr check`.
 
 ## T4 — The embedded harness
 
@@ -79,7 +79,7 @@ Maintains derived FTS5 and pure-Go AST indexes (`search.db` `v17`) for queries, 
 Implements: M8 · Spec: `SPEC-fyr-ast-retrieval`, `SPEC-fyr-pre-hook-coordinator`, `SPEC-fyr-graph`, `SPEC-fyr-docs-harness` · Guide: [CLI Hooks, Prompt Vetting & AST Graph](features/hooks-and-ast-graph.md)
 
 - **AST, boundaries & co-change:** `fyr search` ranks records above files; `fyr ast` serves `--slice`, `--contracts`, `--skeleton`, `--symbol`, `--path`, `--affected`, `--impact`, `--impact-diff`, and `--map`. `internal/symgraph` and stdlib `internal/cochange` extract multi-language spans, route/env/SQL/doc refs, and incremental `git_cochange`.
-- **Vetter, hooks & ledger:** `internal/vet` classifies 9 intents (explicit `/fyr-release`, advisory `>= 3`-slice hints; `ADR-546`). `internal/hooks` runs five events under `< 250 ms` fail-open deadlines (`<= 30 ms` RO / `<= 40 ms` RW), detached GC/retention/index spawns, policy checks, `[IMPACT]`/`[IMPACT_GAP]`, and `Stop` drift/stamp gates.
+- **Vetter, hooks & ledger:** `internal/vet` classifies 9 intents (explicit `/fyr-release`, advisory `>= 3`-slice hints; `ADR-546`). `internal/hooks` runs five events under `< 250 ms` fail-open deadlines (`<= 15 ms` Antigravity RO / `<= 30 ms` RO / `<= 40 ms` RW), detached GC/retention/index spawns, policy checks, `[IMPACT]`/`[IMPACT_GAP]`, and `Stop` drift/stamp gates.
 - **Read ledger & compaction:** `internal/readledger` clamps unranged `>= 600` lines / `32 KiB` (binary-exempt; bounded `<= 800`-line spilled/scratch reads allowed), advises on `<= 250` lines / `12 KiB`, and enforces `[GREP_GUARD]` (`ADR-544`). `CompactDB` runs `auto_vacuum=INCREMENTAL` and WAL truncation (`ADR-005`, `ADR-030`).
 
 ## T9 — Retired (merged into T7 internal/brain)
@@ -88,7 +88,7 @@ Project and `--global` memory moved into [T7 — The brain store](#t7--the-brain
 
 ## T10 — Metrics
 
-Stores shape-only session, trial, vet, rating, verdict, digest, and orchestration telemetry in `~/.config/fyr/metrics.db` (`v16`).
+Stores shape-only session, trial, vet, rating, verdict, digest, and orchestration telemetry in `~/.config/fyr/metrics.db` (`v17`).
 
 Implements: M10 · Spec: `SPEC-fyr-metrics`, `SPEC-fyr-graph`, `SPEC-fyr-sim` · Guide: [Metrics & Reports](features/metrics-and-reports.md)
 
@@ -203,7 +203,7 @@ Exports and imports SHA-256-verified `.zip` bundles of project trails and saniti
 
 Implements: M26 · Spec: `SPEC-fyr-delivery`, `SPEC-fyr-sim` · Decisions: ADR-531, ADR-533, ADR-534
 
-- **Contract:** Uses stdlib `archive/zip` with atomic `0600` writes and opt-in `--include-memory`. Pre-DB checks reject symlinks, traversal, duplicates, `> 4 MiB` manifests, bad SHA-256, and future schemas (`brain > 7`, `metrics > 16`).
+- **Contract:** Uses stdlib `archive/zip` with atomic `0600` writes and opt-in `--include-memory`. Pre-DB checks reject symlinks, traversal, duplicates, `> 4 MiB` manifests, bad SHA-256, and future schemas (`brain > 7`, `metrics > 17`).
 
 ## T28 — Automatic conversation retention (`internal/conversations`)
 
@@ -236,7 +236,7 @@ Maps every persistent store, cache, report artifact, and transfer bundle to its 
 | `docs/` | Human docs | Timeless guides and deploy runbooks (`docs/README.md`, `docs/deploy.md`) | `PRD.md` R7, `ADR-549` |
 | `~/.config/fyr/brain.db` | Store | Trail, `activity_log`, memory, global queues, SIM (`v7`) | `SPEC-fyr-record`, `SPEC-fyr-sim` |
 | `.agents/trail.jsonl` | Export | Project trail NDJSON snapshot (`export` / `sync`) | `SPEC-fyr-record` |
-| `~/.config/fyr/metrics.db` | Store | Shape-only sessions, trials, vets, ratings, verdicts, digests (`v16`) | `SPEC-fyr-metrics` |
+| `~/.config/fyr/metrics.db` | Store | Shape-only sessions, trials, vets, ratings, verdicts, digests (`v17`) | `SPEC-fyr-metrics` |
 | `.agents/scratch/search.db`, `~/.config/fyr/search.db` | Cache | AST FTS5, symbols, boundaries, `git_cochange`, read ledger (`v17`) | `SPEC-fyr-ast-retrieval` |
 | `.agents/scratch/index.lock`, `index-hook.stamp` | Cache | `flock` lock and `30s` debounce stamp for hook index refreshes | `ADR-030` |
 | `.agents/scratch/verify.stamp` | Cache | Tree-hash stamp (`0600`) written by `fyr verify` | `SPEC-fyr-delivery` |

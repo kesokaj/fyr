@@ -136,8 +136,8 @@ func recordRepoID(scopeRepoID, project string) string {
 	if scopeRepoID != "" {
 		return scopeRepoID
 	}
-	if project != "" {
-		return ResolveRepoID(project)
+	if proj, ok := syncTodoUsableProjectPath(project); ok {
+		return ResolveRepoID(proj)
 	}
 	return ""
 }

@@ -428,14 +428,14 @@ func buildGateJudgePrompt(req JudgeRequest) (string, bool, error) {
 	if prompt := prefix + diffBlock + suffix; len(prompt) < maxGateJudgePromptBytes {
 		return prompt, false, nil
 	}
-	if contracts == "" && suffix == "" {
-		return "", false, refusef("judge prompt exceeds %d bytes (%d)", maxGateJudgePromptBytes, len(prefix)+len(diffBlock))
-	}
 	if contracts != "" {
 		if prompt := basePrefix + diffBlock + suffix; len(prompt) < maxGateJudgePromptBytes {
 			return prompt, false, nil
 		}
 		prefix = basePrefix
+	}
+	if suffix == "" {
+		return "", false, refusef("judge prompt exceeds %d bytes (%d)", maxGateJudgePromptBytes, len(prefix)+len(diffBlock))
 	}
 	shrunk, err := panelShrinkPromptDiff(f, prefix, diff, suffix)
 	if err != nil {

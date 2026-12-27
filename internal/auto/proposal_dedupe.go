@@ -134,18 +134,18 @@ func (r *run) noteAutoProposalLog(spec proposalSpec, id string) {
 func (r *run) autoSyncProposalRoot(spec proposalSpec) string {
 	cand := brain.Record{Title: spec.Title, Body: spec.Body, Project: spec.Project}
 	if proposalScopeKey(cand) == "harness" {
-		if r.o.Repo != "" {
-			return filepath.Clean(r.o.Repo)
+		if repo, ok := autoUsableNonHomePath(r.o.Repo, r.o.Home); ok {
+			return filepath.Clean(repo)
 		}
-		if spec.Project != "" && trail.HasHarnessTree(spec.Project) {
-			return filepath.Clean(spec.Project)
+		if isConsolidateHarnessRoot(spec.Project, r.o.Home) {
+			return filepath.Clean(strings.TrimSpace(spec.Project))
 		}
 		return ""
 	}
-	if spec.Project == "" || spec.Project == globalWorkspace {
-		return ""
+	if proj, ok := autoUsableNonHomePath(spec.Project, r.o.Home); ok {
+		return filepath.Clean(proj)
 	}
-	return filepath.Clean(spec.Project)
+	return ""
 }
 
 func autoSyncStripPrefix(title string) string {

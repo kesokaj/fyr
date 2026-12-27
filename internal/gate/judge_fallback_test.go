@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/kesokaj/fyr/internal/isolate"
 	"github.com/kesokaj/fyr/internal/models"
+	"github.com/kesokaj/fyr/internal/search"
 )
 
 func TestFallbackGateJudgeOnErrorValidationAndCanonicalID(t *testing.T) {
@@ -237,26 +239,72 @@ func TestBuildGateJudgePromptBudgetAndTruncated(t *testing.T) {
 		}
 	})
 
+	t.Run("oversized bare diff refuses consistently in single-judge mode even with contracts", func(t *testing.T) {
+		bareHuge := strings.Repeat("+func bare() {}\n", 8000) // ~128 KiB > 120 KiB
+		prompt, truncated, err := buildGateJudgePrompt(JudgeRequest{
+			Criterion:        "verify bare diff with contracts",
+			StampSummary:     "ok=true",
+			Diff:             bareHuge,
+			ContractsContext: "func Bare()",
+		})
+		if !errors.Is(err, ErrRefused) {
+			t.Fatalf("err = %v, want ErrRefused", err)
+		}
+		if prompt != "" || truncated {
+			t.Fatalf("got promptLen=%d truncated=%v, want empty and false", len(prompt), truncated)
+		}
+	})
+
+	t.Run("refuses when multi-byte leading UTF-8 rune shrinks to empty diff", func(t *testing.T) {
+		f := search.New("prefix", "€diff", "suffix")
+		emptyFence := f.Data("git-diff", "branch", "")
+		const truncFooter = "\n... [diff truncated for panel deliberation budget]"
+		// Leave exact budget=2 bytes so 3-byte UTF-8 rune '€' truncates to empty string.
+		prefixLen := (maxGateJudgePromptBytes - 1) - len(emptyFence) - len(truncFooter) - 1 - 2
+		if prefixLen <= 0 {
+			t.Fatalf("invalid prefixLen %d", prefixLen)
+		}
+		prefix := strings.Repeat("p", prefixLen)
+		shrunk, err := panelShrinkPromptDiff(f, prefix, "€leading-multibyte", "")
+		if !errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), "even without diff") {
+			t.Fatalf("err = %v, shrunk=%q; want ErrRefused mentioning 'even without diff'", err, shrunk)
+		}
+	})
+
 	t.Run("propagates diffTruncated through execIsolatedJudge and panelRunDeliberation", func(t *testing.T) {
 		origExec := isolate.JudgeExecFunc
 		defer func() { isolate.JudgeExecFunc = origExec }()
+		var calls atomic.Int32
 		isolate.JudgeExecFunc = func(_ context.Context, opts isolate.JudgeExecOptions) (isolate.JudgeExecOutput, error) {
 			if len(opts.Prompt) >= maxGateJudgePromptBytes {
 				return isolate.JudgeExecOutput{}, errors.New("prompt exceeded cap")
+			}
+			n := calls.Add(1)
+			// Calls 2,3,4 are panel round 1: force 1 PASS / 1 FAIL / 1 ERROR split so round 2 adds PriorRoundBlock.
+			if n == 3 {
+				return isolate.JudgeExecOutput{Stdout: `{"verdict":"FAIL","reason":"` + strings.Repeat("dissent ", 60) + `"}`}, nil
+			}
+			if n == 4 {
+				return isolate.JudgeExecOutput{}, errors.New("round1 transient seat error")
 			}
 			return isolate.JudgeExecOutput{
 				Stdout: `{"verdict":"PASS","reason":"ok"}`,
 			}, nil
 		}
 
+		prior := panelBuildPriorRoundBlock(PanelRoundOutcome{
+			Round: 1,
+			Seats: []PanelSeatOutcome{{Seat: 1, Verdict: "FAIL", Reason: "check boundary"}},
+		})
 		bigDiff := strings.Repeat("+func panelLine() {}\n", 6000) // ~126 KiB
-		req := JudgeRequest{
+		singleReq := JudgeRequest{
 			Criterion:        "verify propagation",
 			StampSummary:     "ok=true",
 			Diff:             bigDiff,
 			ContractsContext: "func PanelLine()",
+			PriorRoundBlock:  prior,
 		}
-		res, err := execIsolatedJudge(context.Background(), "agy", "claude-opus-5-5-high", "", req, "ERROR")
+		res, err := execIsolatedJudge(context.Background(), "agy", "claude-opus-5-5-high", "", singleReq, "ERROR")
 		if err != nil {
 			t.Fatalf("execIsolatedJudge: %v", err)
 		}
@@ -264,6 +312,14 @@ func TestBuildGateJudgePromptBudgetAndTruncated(t *testing.T) {
 			t.Fatalf("execIsolatedJudge DiffTruncated = false, want true")
 		}
 
+		// Round 1 fits after dropping contracts; Round 2 adds PriorRoundBlock and triggers panel diff truncation.
+		fitDiff := strings.Repeat("+func panelLine() {}\n", 5800) // 121800 B: fits Round 1 without prior, overflows Round 2 with prior
+		panelReq := JudgeRequest{
+			Criterion:        "verify propagation",
+			StampSummary:     "ok=true",
+			Diff:             fitDiff,
+			ContractsContext: "func PanelLine()",
+		}
 		pickRes := models.PanelPickResult{
 			Role: "judge",
 			Seats: []models.PanelSeatPick{
@@ -278,7 +334,7 @@ func TestBuildGateJudgePromptBudgetAndTruncated(t *testing.T) {
 			gateTarget{mainRoot: t.TempDir()},
 			"agy",
 			pickRes,
-			req,
+			panelReq,
 		)
 		if err != nil {
 			t.Fatalf("panelRunDeliberation: %v", err)

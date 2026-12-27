@@ -204,6 +204,9 @@ func panelShrinkPromptDiff(f search.Fence, prefix, rawDiff, suffix string) (stri
 		return "", refusef("judge prompt exceeds %d-byte cap even without diff", maxGateJudgePromptBytes)
 	}
 	shrunk := string(truncateUTF8Newline([]byte(rawDiff), budget))
+	if rawDiff != "" && shrunk == "" {
+		return "", refusef("judge prompt exceeds %d-byte cap even without diff", maxGateJudgePromptBytes)
+	}
 	reFenced := f.Data("git-diff", "branch", shrunk+truncFooter)
 	if len(prefix)+len(reFenced)+len(suffix) < maxGateJudgePromptBytes {
 		return prefix + reFenced + suffix, nil

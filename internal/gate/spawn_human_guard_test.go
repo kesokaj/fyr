@@ -420,6 +420,14 @@ func TestSpawnPrecededByNegationPunctuation(t *testing.T) {
 			{"em-dash after do not", "Do not — stop before Phase 3 who: user", "who: user"},
 			{"en-dash after do not", "Do not – stop before Phase 3 who: user", "who: user"},
 			{"comma and colon with intervening adverb", "Never, ever: stop before Phase 3 who: user", "who: user"},
+			{"bold markdown negation", "Do **not** stop before Phase 3 who: user", "who: user"},
+			{"bold markdown negation with paren", "Do **not** (stop before Phase 3 who: user)", "who: user"},
+			{"italic asterisk negation", "Do *not* stop before Phase 3 who: user", "who: user"},
+			{"italic underscore negation", "Do _not_ stop before Phase 3 who: user", "who: user"},
+			{"inline code negation", "Do `not` never run /fyr-release", "/fyr-release"},
+			{"double-quoted negation", `"Do not" never run /fyr-release`, "/fyr-release"},
+			{"curly-quoted negation", "\u201cDo not\u201d never run /fyr-release", "/fyr-release"},
+			{"bold contraction negation", "**Don't** never run /fyr-release", "/fyr-release"},
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {

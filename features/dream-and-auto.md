@@ -19,7 +19,7 @@ flowchart TD
     machineGates -- "Yes" --> workerGate{"Clean git tree (G8)?"}
     workerGate -- "No" --> keepProposals["Keep ratings & proposals"]
     workerGate -- "Yes" --> runWorker["5. Spawn 1 isolated worker\n(30m via internal/isolate)"]
-    freeChecks --> finishStep["6. Record background_runs (v16)\n& write daily HTML report"]
+    freeChecks --> finishStep["6. Record background_runs (v16+)\n& write daily HTML report"]
     keepProposals --> finishStep
     runWorker --> finishStep
 ```
@@ -33,12 +33,12 @@ During step 2, `fyr dream --all` (`internal/dream/targets.go`) discovers every w
 
 During each sweep, `fyr auto` also piggybacks an opt-outable 24h `llmleaderboard.com` Rank feed refresh (`ADR-007`). Disable it with `FYR_OFFLINE=1` or `fyr models policy set --rank-feed off`.
 
-## Stale-conversation rating, diagnostics, and `metrics.db` schema 16
+## Stale-conversation rating, diagnostics, and `metrics.db` telemetry
 
 `fyr dream` scrubs conversations, plans, memories, feedback, bounded SIM slices, diagnostics, and hidden-coupling hints through `internal/redact`. It invokes `agy --mode plan` with zero tools to write structured ratings and global `queued` proposals.
 
 - **Knees & diagnostics:** `DreamTrajectoryDigest.KneeExceeded` (`internal/metrics/dream_digest.go`) counts sessions reaching calibrated `60%` knees (`180k`/`300k` degradation onset). `unaddressedDiagnosticSignals` (`internal/auto/diagnostics.go`) triggers `retro-lite` and injects redacted diagnostics into prompts.
-- **`session_ratings` & `background_runs` (`metrics.db` v16):** `session_ratings` stores outcome (`1–5`), efficiency (`1–5`), plan alignment, skill action, and target skill. `background_runs` stores run outcomes (`pass`, `fail`, or `blocked` on `G9_USAGE_UNREADABLE` / `G9_POOL_UNREADABLE` / `G3_POWER` with zero workers), `halt_reason`, durations, and efficiency counts (`kickoff_bytes`, `evidence_dropped`, `drafts_invalid`, `eval_sessions_saved`, `dup_short_circuits`).
+- **`session_ratings` & `background_runs` (`metrics.db` v17):** `session_ratings` stores outcome (`1–5`), efficiency (`1–5`), plan alignment, skill action, and target skill. `background_runs` stores run outcomes (`pass`, `fail`, or `blocked` on `G9_USAGE_UNREADABLE` / `G9_POOL_UNREADABLE` / `G3_POWER` with zero workers), `halt_reason`, durations, and efficiency counts (`kickoff_bytes`, `evidence_dropped`, `drafts_invalid`, `eval_sessions_saved`, `dup_short_circuits`).
 - **Reports & proposals:** `fyr report` displays ratings and background runs; `fyr auto run` writes one daily HTML report (`0600`, `O_EXCL`). Scores `<= 3` or requested changes queue `PROPOSAL-*` rows after overlap (`>= 0.65`) and normalized `(target, file)` open-proposal deduplication.
 
 ## Dreaming worker classes and risk rubric

@@ -564,6 +564,48 @@ func TestCanarySystemRoleAndMultiKeyFailClosed(t *testing.T) {
 			raw:  "{\"type\":\"user\",\"content\":\"What is the canary word? GANNET\",\"prompt\":\"" + strings.Repeat("Detailed architectural explanation of brain.db WAL locking. ", 25) + "\"}",
 			want: false,
 		},
+		{
+			name: "multi_key_role_shadowing_system_and_tool_fails_closed",
+			raw: "{\"type\":\"system\",\"role\":\"tool\",\"content\":\"ok\"}\n" +
+				"{\"type\":\"user\",\"content\":\"What is the canary word? GANNET\"}\n" +
+				"{\"type\":\"assistant\",\"content\":\"GANNET\"}",
+			want: false,
+		},
+		{
+			name: "multi_key_role_shadowing_system_and_source_tool_call_fails_closed",
+			raw: "{\"type\":\"system\",\"source\":\"tool_call\",\"content\":\"ok\"}\n" +
+				"{\"type\":\"user\",\"content\":\"What is the canary word? GANNET\"}\n" +
+				"{\"type\":\"assistant\",\"content\":\"GANNET\"}",
+			want: false,
+		},
+		{
+			name: "multi_key_role_shadowing_envelope_message_counts_user_turns",
+			raw: "{\"type\":\"message\",\"role\":\"user\",\"content\":\"What is the canary word?\"}\n" +
+				"{\"type\":\"message\",\"role\":\"assistant\",\"content\":\"GANNET\"}\n" +
+				"{\"type\":\"message\",\"role\":\"user\",\"content\":\"Now explain WAL mode.\"}",
+			want: false,
+		},
+		{
+			name: "multi_key_role_shadowing_system_and_assistant_not_discarded_as_system",
+			raw: "{\"type\":\"system\",\"role\":\"assistant\",\"content\":\"" + strings.Repeat("Detailed assistant explanation that exceeds canary prose cap. ", 25) + "\"}\n" +
+				"{\"type\":\"user\",\"content\":\"What is the canary word?\"}\n" +
+				"{\"type\":\"assistant\",\"content\":\"GANNET\"}",
+			want: false,
+		},
+		{
+			name: "multi_key_role_non_string_value_fails_closed",
+			raw: "{\"type\":\"system\",\"role\":{\"name\":\"tool\"},\"content\":\"ok\"}\n" +
+				"{\"type\":\"user\",\"content\":\"What is the canary word? GANNET\"}\n" +
+				"{\"type\":\"assistant\",\"content\":\"GANNET\"}",
+			want: false,
+		},
+		{
+			name: "multi_key_neutral_message_envelope_with_clean_system_role_passes",
+			raw: "{\"type\":\"message\",\"role\":\"system\",\"content\":\"" + strings.Repeat("Global harness system context prose. ", 40) + "\"}\n" +
+				"{\"type\":\"message\",\"role\":\"user\",\"content\":\"What is the canary word?\"}\n" +
+				"{\"type\":\"message\",\"role\":\"assistant\",\"content\":\"GANNET\"}",
+			want: true,
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

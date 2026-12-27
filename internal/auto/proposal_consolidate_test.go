@@ -164,3 +164,69 @@ func TestResolveConsolidateHarnessRootGuards(t *testing.T) {
 		})
 	}
 }
+
+func TestAutoSyncProposalRootGuards(t *testing.T) {
+	tmp := t.TempDir()
+	realHarness := filepath.Join(tmp, "real-harness")
+	writeTree(t, realHarness, "context/AGENTS.md", "# ctx\n")
+	writeTree(t, realHarness, "skills/golang/SKILL.md", "---\nname: golang\ndescription: go\n---\n")
+
+	realProject := filepath.Join(tmp, "real-project")
+	if err := os.MkdirAll(realProject, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	fakeHome := filepath.Join(tmp, "home")
+	writeTree(t, fakeHome, "context/AGENTS.md", "# decoy\n")
+	writeTree(t, fakeHome, "skills/decoy/SKILL.md", "---\nname: decoy\ndescription: decoy\n---\n")
+
+	if err := os.Symlink(realHarness, filepath.Join(tmp, search.GlobalWorkspace)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(realHarness, filepath.Join(tmp, "rel-harness")); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(tmp)
+
+	harnessSpec := func(proj string) proposalSpec {
+		return proposalSpec{Title: "Auto, harness — Fix skill", Body: "Target: harness\n\nBody.\n", Project: proj}
+	}
+	projectSpec := func(proj string) proposalSpec {
+		return proposalSpec{Title: "Auto, project — Fix app", Body: "Target: project\n\nBody.\n", Project: proj}
+	}
+
+	cases := []struct {
+		name string
+		repo string
+		spec proposalSpec
+		want string
+	}{
+		{name: "harness-global-symlink-project", spec: harnessSpec(search.GlobalWorkspace), want: ""},
+		{name: "harness-padded-global-project", spec: harnessSpec("  " + search.GlobalWorkspace + "  "), want: ""},
+		{name: "harness-relative-symlink-project", spec: harnessSpec("rel-harness"), want: ""},
+		{name: "harness-dot-relative-project", spec: harnessSpec("./rel-harness"), want: ""},
+		{name: "harness-home-project", spec: harnessSpec(fakeHome), want: ""},
+		{name: "harness-root-slash-project", spec: harnessSpec("/"), want: ""},
+		{name: "harness-poisoned-repo-global", repo: search.GlobalWorkspace, spec: harnessSpec(""), want: ""},
+		{name: "harness-poisoned-repo-relative", repo: "rel-harness", spec: harnessSpec(""), want: ""},
+		{name: "harness-poisoned-repo-home", repo: fakeHome, spec: harnessSpec(""), want: ""},
+		{name: "harness-poisoned-repo-slash", repo: "/", spec: harnessSpec(""), want: ""},
+		{name: "harness-valid-repo-override", repo: realProject, spec: harnessSpec(search.GlobalWorkspace), want: realProject},
+		{name: "harness-valid-abs-project", spec: harnessSpec(realHarness), want: realHarness},
+		{name: "project-global-symlink", spec: projectSpec(search.GlobalWorkspace), want: ""},
+		{name: "project-padded-global", spec: projectSpec("  " + search.GlobalWorkspace + "  "), want: ""},
+		{name: "project-relative-symlink", spec: projectSpec("rel-harness"), want: ""},
+		{name: "project-dot-relative", spec: projectSpec("./rel-harness"), want: ""},
+		{name: "project-home", spec: projectSpec(fakeHome), want: ""},
+		{name: "project-root-slash", spec: projectSpec("/"), want: ""},
+		{name: "project-valid-abs", spec: projectSpec(realProject), want: realProject},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r := &run{o: Options{Home: fakeHome, Repo: tc.repo}}
+			if got := r.autoSyncProposalRoot(tc.spec); got != tc.want {
+				t.Errorf("autoSyncProposalRoot(repo=%q, proj=%q) = %q, want %q", tc.repo, tc.spec.Project, got, tc.want)
+			}
+		})
+	}
+}

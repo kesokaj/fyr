@@ -8,10 +8,6 @@
 
 ## Now
 
-**Phase 3B — Multi-lens review (`--code --docs --security`), remediation & plan close** (`PLAN-2026-12-27-1311-plan-post-v11-16-0-backlog-dream-queue-preinvoca`, coordinator-only)
-- [ ] Run `workflows/review_parallel.py` (`--code --docs --security`) across `v11.16.0..HEAD`, resolve all blocking and medium findings, and re-run `GOMAXPROCS=8 fyr verify`
-- [ ] Close plan (tick boxes, clear `TODO.md` `## Now`, verify `DREAM.md` `## Auto / Proposals` and `TODO.md` `## Backlog` empty), commit, push `main`, and run `/fyr-handoff` (stopping before `/fyr-release`, which is operator-only)
-
 ## Next
 
 ## Backlog

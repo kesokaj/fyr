@@ -1,7 +1,7 @@
 # SDD — fyr
 
 How the harness parts fit together: session content, the `fyr` binary, local stores, and isolation boundaries.
-Status: current · Last updated: 2026-12-25 · Requirements: [PRD.md](PRD.md) · Technical design: [TDD.md](TDD.md)
+Status: current · Last updated: 2026-12-27 · Requirements: [PRD.md](PRD.md) · Technical design: [TDD.md](TDD.md)
 
 <!-- Present-tense architecture readable in minutes. Detailed surface contracts live in SPEC-* (`fyr record get <ID>`), and rationale lives in ADR-* (`fyr record list --kind adr`). 24 active M# components across M1–M29 map PRD requirements to TDD sections (ADR-550). -->
 
@@ -118,7 +118,7 @@ flowchart TB
 | M6 | `internal/harness` | Lints, renders, and installs files, `hooks.json`, and workflows; handles drift, uninstall, adopt, releases. | R1, R3, R4, R5, R6, R9, R10 |
 | M7 | `internal/brain`, `internal/sim` | Stores trails, `activity_log` (`v7`), memory, SIM ledger, `.agents/trail.jsonl` sync, `DREAM.md` projection, `resume`. | R0, R4, R7 |
 | M8 | `internal/search`, `internal/cochange`, `internal/readledger`, `internal/vet`, `internal/symgraph`, `internal/hooks/...` | AST FTS5 chunks, boundaries, git co-change (`search.db` `v17`), `fyr ast`, read ledger, vet, `< 250 ms` hooks. | R0, R3, R4 |
-| M10 | `internal/metrics/...` | Ingests shape-only telemetry (`metrics.db` `v16`); builds digests, policy evidence, and reports. | R0, R4 |
+| M10 | `internal/metrics/...` | Ingests shape-only telemetry (`metrics.db` `v17`); builds digests, policy evidence, and reports. | R0, R4 |
 | M11 | `internal/dream` | Sweeps idle workspaces, redacts inputs, syncs `DREAM.md`/`TODO.md` + `activity_log`, runs plan-mode ratings. | R0, R3, R8 |
 | M12 | `internal/redact` | Scrubs credentials and private keys before outbound prompts with surgical non-secret exemptions. | R3, R8 |
 | M13 | `internal/eval` | Runs `GUIDE-eval.md` rows in M22 sandboxes with skill-load checks, token totals, and sandbox cleanup. | R6, R8 |
@@ -178,7 +178,7 @@ sequenceDiagram
 
 ### Hooks and session turns
 
-Antigravity runs `fyr` hooks one-shot under a `< 250 ms` fail-open budget with capped SQLite lock waits (`<= 30 ms` RO / `<= 40 ms` RW). `SessionStart` spawns throttled detached retention, auto-GC, and index children; turn hooks handle recall, rehydration, clamping, `[GREP_GUARD]`, `[IMPACT]`, policy routing, and drift/stamp checks (`SPEC-fyr-pre-hook-coordinator`).
+Antigravity runs `fyr` hooks one-shot under a `< 250 ms` fail-open budget with capped SQLite lock waits (`<= 15 ms` Antigravity RO / `<= 30 ms` RO / `<= 40 ms` RW). `SessionStart` spawns throttled detached retention, auto-GC, and index children; turn hooks handle recall, rehydration, clamping, `[GREP_GUARD]`, `[IMPACT]`, policy routing, and drift/stamp checks (`SPEC-fyr-pre-hook-coordinator`).
 
 ```mermaid
 sequenceDiagram

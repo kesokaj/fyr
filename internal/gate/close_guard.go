@@ -38,27 +38,13 @@ func validateCloseKickoff(ctx context.Context, top string, opts CloseOptions) er
 
 func extractKickoffSection(body string) string {
 	lines := strings.Split(spawnNormalizeNewlines(body), "\n")
-	for start := 0; start < len(lines); {
-		section, found, unclosedAt := scanKickoffFrom(lines, start)
-		if found {
-			return section
-		}
-		if unclosedAt < start {
-			return ""
-		}
-		start = unclosedAt + 1
-	}
-	return ""
-}
-
-func scanKickoffFrom(lines []string, start int) (section string, found bool, unclosedAt int) {
+	maxBT, maxTilde := computeMaxCloseAfter(lines)
 	var fence spawnFenceState
 	var out []string
-	unclosedAt = -1
-	for i := start; i < len(lines); i++ {
-		line := lines[i]
+	found := false
+	for i, line := range lines {
 		trimmed := strings.TrimSpace(line)
-		inFence := stepKickoffFence(&fence, trimmed, i, &unclosedAt)
+		inFence := stepCloseableFence(&fence, trimmed, maxBT[i], maxTilde[i])
 		if !found {
 			found = !inFence && isKickoffHeading(trimmed)
 			continue
@@ -69,23 +55,47 @@ func scanKickoffFrom(lines []string, start int) (section string, found bool, unc
 		out = append(out, line)
 	}
 	if !found {
-		if fence.n == 0 {
-			return "", false, -1
-		}
-		return "", false, unclosedAt
+		return ""
 	}
-	return strings.Join(out, "\n"), true, -1
+	return strings.Join(out, "\n")
 }
 
-func stepKickoffFence(fence *spawnFenceState, trimmed string, idx int, openIdx *int) bool {
-	wasOpen := fence.n > 0
-	inFence := fence.step(trimmed)
-	if !wasOpen && fence.n > 0 {
-		*openIdx = idx
-	} else if wasOpen && fence.n == 0 {
-		*openIdx = -1
+func computeMaxCloseAfter(lines []string) (maxBT, maxTilde []int) {
+	n := len(lines)
+	maxBT = make([]int, n)
+	maxTilde = make([]int, n)
+	bt, tilde := 0, 0
+	for i := n - 1; i >= 0; i-- {
+		maxBT[i], maxTilde[i] = bt, tilde
+		trimmed := strings.TrimSpace(lines[i])
+		ch, run := kickoffFenceRun(trimmed)
+		if run >= 3 && strings.TrimLeft(trimmed, string(ch)) == "" {
+			if ch == '`' && run > bt {
+				bt = run
+			} else if ch == '~' && run > tilde {
+				tilde = run
+			}
+		}
 	}
-	return inFence
+	return maxBT, maxTilde
+}
+
+func stepCloseableFence(fence *spawnFenceState, trimmed string, maxBT, maxTilde int) bool {
+	if fence.n > 0 {
+		if spawnIsFenceClose(trimmed, fence.ch, fence.n) {
+			fence.n = 0
+		}
+		return true
+	}
+	ch, n, ok := spawnIsFenceOpen(trimmed)
+	if !ok {
+		return false
+	}
+	if (ch == '`' && maxBT < n) || (ch == '~' && maxTilde < n) {
+		return false
+	}
+	fence.ch, fence.n = ch, n
+	return true
 }
 
 func isKickoffHeading(trimmed string) bool {
@@ -288,9 +298,12 @@ func isValidISODate(date string) bool {
 }
 
 func checkOpenPlansEarliest(home, top, nonNever, today string) error {
-	plans, err := spawnGuardablePlans(home, top)
-	if err != nil || len(plans) == 0 {
+	if !spawnPlanIDRe.MatchString(nonNever) {
 		return nil
+	}
+	plans, err := spawnGuardablePlans(home, top)
+	if err != nil {
+		return refusef("cannot inspect referenced plan in brain.db: %v", err)
 	}
 	for _, r := range plans {
 		if !containsPlanID(nonNever, r.ID) {

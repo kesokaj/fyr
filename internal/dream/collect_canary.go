@@ -60,12 +60,11 @@ func (s *canaryJSONLState) ingestRawLine(trimmed string) bool {
 }
 
 func (s *canaryJSONLState) ingest(m map[string]any) bool {
-	role := canaryStepString(m, "type", "role", "source")
-	if canaryStepHasTool(role, m) {
+	isTool, isUser, isSystem, ok := canaryInspectStepRoles(m)
+	if !ok || isTool || canaryStepHasTool("", m) {
 		return false
 	}
-	isSystem := canaryIsSystemRole(role)
-	if !isSystem && canaryIsUserRole(role) {
+	if !isSystem && isUser {
 		s.userTurns++
 		if s.userTurns > 1 {
 			return false
@@ -87,6 +86,35 @@ func (s *canaryJSONLState) ingest(m map[string]any) bool {
 		s.body.WriteByte('\n')
 	}
 	return true
+}
+
+func canaryInspectStepRoles(m map[string]any) (isTool, isUser, isSystem, ok bool) {
+	var sawSystem, sawOther bool
+	for _, k := range []string{"type", "role", "source"} {
+		v, exists := m[k]
+		if !exists || v == nil {
+			continue
+		}
+		s, isStr := v.(string)
+		if !isStr {
+			return false, false, false, false
+		}
+		s = strings.TrimSpace(s)
+		if s == "" {
+			continue
+		}
+		switch {
+		case canaryIsToolRole(s):
+			isTool = true
+		case canaryIsUserRole(s):
+			isUser = true
+		case canaryIsSystemRole(s):
+			sawSystem = true
+		case !canaryIsNeutralEnvelopeRole(s):
+			sawOther = true
+		}
+	}
+	return isTool, isUser, sawSystem && !isTool && !isUser && !sawOther, true
 }
 
 func canaryStepContent(m map[string]any) (string, bool) {
@@ -215,9 +243,26 @@ func canaryIsSystemRole(role string) bool {
 	return strings.EqualFold(role, "SYSTEM_MESSAGE") || strings.EqualFold(role, "system")
 }
 
-func canaryStepHasTool(role string, m map[string]any) bool {
+func canaryIsNeutralEnvelopeRole(role string) bool {
+	switch strings.ToLower(strings.TrimSpace(role)) {
+	case "message", "step", "event":
+		return true
+	default:
+		return false
+	}
+}
+
+func canaryIsToolRole(role string) bool {
 	switch strings.ToLower(strings.TrimSpace(role)) {
 	case "generic", "tool", "tool_result", "tool_call", "tool_output":
+		return true
+	default:
+		return false
+	}
+}
+
+func canaryStepHasTool(role string, m map[string]any) bool {
+	if canaryIsToolRole(role) {
 		return true
 	}
 	return canaryNonEmptyValue(m["tool"]) || canaryNonEmptyValue(m["tool_call"]) || canaryNonEmptyValue(m["tool_calls"])

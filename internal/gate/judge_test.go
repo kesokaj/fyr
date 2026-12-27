@@ -1229,38 +1229,68 @@ func TestGateJudgeContractsBundlingAndPromptBudget(t *testing.T) {
 			t.Errorf("standalone contracts prompt: expected 8 KiB contracts truncation footer")
 		}
 
-		for _, tc := range []struct {
-			name  string
-			prior string
-		}{
-			{"single judge with contracts overflow", ""},
-			{"panel judge with contracts and prior round overflow", prior},
-		} {
-			prompt, diffTruncated, err := buildGateJudgePrompt(JudgeRequest{
-				Criterion:        "verify contracts",
-				StampSummary:     "ok=true",
-				Diff:             bigDiff,
-				ContractsContext: hugeContracts,
-				PriorRoundBlock:  tc.prior,
-			})
-			if err != nil {
-				t.Fatalf("%s: buildGateJudgePrompt: %v", tc.name, err)
-			}
-			if !diffTruncated {
-				t.Errorf("%s: diffTruncated = false, want true", tc.name)
-			}
-			if len(prompt) >= maxGateJudgePromptBytes {
-				t.Fatalf("%s: prompt len = %d, want < %d", tc.name, len(prompt), maxGateJudgePromptBytes)
-			}
-			if strings.Contains(prompt, fakeTok) {
-				t.Errorf("%s: leaked unredacted token into prompt", tc.name)
-			}
-			if strings.Contains(prompt, "BEGIN DATA ast-contracts") || strings.Contains(prompt, "END DATA ast-contracts") {
-				t.Errorf("%s: expected optional ast-contracts dropped before shrinking diff", tc.name)
-			}
-			if !strings.Contains(prompt, "[diff truncated for panel deliberation budget]") {
-				t.Errorf("%s: expected panel diff truncation footer", tc.name)
-			}
+		// Single judge drops optional ast-contracts when removing contracts makes the full diff fit.
+		fitDiff := strings.Repeat("+func diffLine() {}\n", 5800) // ~116 KiB: fits alone, overflows with 8 KiB contracts
+		singlePrompt, singleTrunc, err := buildGateJudgePrompt(JudgeRequest{
+			Criterion:        "verify contracts",
+			StampSummary:     "ok=true",
+			Diff:             fitDiff,
+			ContractsContext: hugeContracts,
+		})
+		if err != nil {
+			t.Fatalf("single judge with contracts overflow: buildGateJudgePrompt: %v", err)
+		}
+		if singleTrunc {
+			t.Errorf("single judge with contracts overflow: diffTruncated = true, want false")
+		}
+		if len(singlePrompt) >= maxGateJudgePromptBytes {
+			t.Fatalf("single judge with contracts overflow: prompt len = %d, want < %d", len(singlePrompt), maxGateJudgePromptBytes)
+		}
+		if strings.Contains(singlePrompt, fakeTok) {
+			t.Errorf("single judge with contracts overflow: leaked unredacted token into prompt")
+		}
+		if strings.Contains(singlePrompt, "BEGIN DATA ast-contracts") || strings.Contains(singlePrompt, "END DATA ast-contracts") {
+			t.Errorf("single judge with contracts overflow: expected optional ast-contracts dropped")
+		}
+		if strings.Contains(singlePrompt, "[diff truncated for panel deliberation budget]") {
+			t.Errorf("single judge with contracts overflow: unexpected panel diff truncation footer")
+		}
+
+		// Single judge still refuses an oversized bare diff consistently even when contracts were provided.
+		if _, _, err := buildGateJudgePrompt(JudgeRequest{
+			Criterion:        "verify contracts",
+			StampSummary:     "ok=true",
+			Diff:             bigDiff,
+			ContractsContext: hugeContracts,
+		}); !errors.Is(err, ErrRefused) {
+			t.Fatalf("single judge oversized bare diff with contracts: err = %v, want ErrRefused", err)
+		}
+
+		// Panel judge drops optional ast-contracts first, then shrinks diff for panel deliberation budget.
+		prompt, diffTruncated, err := buildGateJudgePrompt(JudgeRequest{
+			Criterion:        "verify contracts",
+			StampSummary:     "ok=true",
+			Diff:             bigDiff,
+			ContractsContext: hugeContracts,
+			PriorRoundBlock:  prior,
+		})
+		if err != nil {
+			t.Fatalf("panel judge with contracts and prior round overflow: buildGateJudgePrompt: %v", err)
+		}
+		if !diffTruncated {
+			t.Errorf("panel judge with contracts and prior round overflow: diffTruncated = false, want true")
+		}
+		if len(prompt) >= maxGateJudgePromptBytes {
+			t.Fatalf("panel judge with contracts and prior round overflow: prompt len = %d, want < %d", len(prompt), maxGateJudgePromptBytes)
+		}
+		if strings.Contains(prompt, fakeTok) {
+			t.Errorf("panel judge with contracts and prior round overflow: leaked unredacted token into prompt")
+		}
+		if strings.Contains(prompt, "BEGIN DATA ast-contracts") || strings.Contains(prompt, "END DATA ast-contracts") {
+			t.Errorf("panel judge with contracts and prior round overflow: expected optional ast-contracts dropped before shrinking diff")
+		}
+		if !strings.Contains(prompt, "[diff truncated for panel deliberation budget]") {
+			t.Errorf("panel judge with contracts and prior round overflow: expected panel diff truncation footer")
 		}
 
 		// Must-pass: buildGateJudgePrompt also redacts secrets in Diff, Criterion, and StampSummary.

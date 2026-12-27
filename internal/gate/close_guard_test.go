@@ -3,6 +3,8 @@ package gate
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -389,5 +391,39 @@ func TestCloseGuardUnclosedFenceEOF(t *testing.T) {
 		kickoff := "## Kickoff\n\nProject: /repo. Run fyr resume (plan " + planID + "); do Phase 7 only.\n"
 		_, err = Close(ctx, CloseOptions{Dir: repo, Home: home, Title: "closed-plan-earliest", Body: kickoff, Now: nov20})
 		assertCloseOutcome(t, err, false)
+	})
+
+	t.Run("extractKickoffSection skips closed inner fence under unclosed outer fence in linear time", func(t *testing.T) {
+		t.Parallel()
+		var b strings.Builder
+		for n := 203; n >= 4; n-- {
+			b.WriteString(strings.Repeat("`", n))
+			b.WriteByte('\n')
+		}
+		b.WriteString("```text\n## Kickoff\nIgnored example\n```\n## Kickoff\nDone when: /fyr-release v9.2.0\n")
+		got := extractKickoffSection(b.String())
+		if !strings.Contains(got, "/fyr-release v9.2.0") || strings.Contains(got, "Ignored example") {
+			t.Fatalf("extractKickoffSection(nested+decreasing) = %q, want real kickoff only", got)
+		}
+	})
+
+	t.Run("checkOpenPlansEarliest fails closed on corrupt brain.db when kickoff references a plan", func(t *testing.T) {
+		t.Parallel()
+		home := t.TempDir()
+		dbPath := brain.Path(home)
+		if err := os.MkdirAll(filepath.Dir(dbPath), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(dbPath, []byte("not a sqlite database"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		refKickoff := "## Kickoff\n\nProject: /repo. Run fyr resume (plan PLAN-2026-11-20-1000-demo); do Phase 1 only.\n"
+		_, err := Close(ctx, CloseOptions{Dir: repo, Home: home, Title: "corrupt-brain-ref", Body: refKickoff, Now: nov20})
+		assertCloseOutcome(t, err, true, "cannot inspect referenced plan in brain.db")
+
+		noRefKickoff := "## Kickoff\n\nProject: /repo. Nothing queued.\n"
+		if err := checkOpenPlansEarliest(home, repo, noRefKickoff, "2026-11-20"); err != nil {
+			t.Fatalf("checkOpenPlansEarliest(no plan ref) = %v, want nil", err)
+		}
 	})
 }

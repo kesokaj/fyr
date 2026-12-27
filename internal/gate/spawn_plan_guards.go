@@ -221,7 +221,7 @@ func spawnStopBeforeColonCut(clause string) int {
 }
 
 func spawnPrecededByNegation(prefix string) bool {
-	trimmed := strings.TrimRight(prefix, " \t\r\n([:,—–")
+	trimmed := strings.TrimRight(prefix, " \t\r\n([:,—–*_`\"'\u201c\u201d\u2018\u2019")
 	if trimmed == "" || len(trimmed) == len(prefix) {
 		return false
 	}
@@ -231,7 +231,7 @@ func spawnPrecededByNegation(prefix string) bool {
 	words := strings.Fields(strings.ToLower(trimmed))
 	start := max(len(words)-3, 0)
 	for _, w := range words[start:] {
-		if spawnIsNegationWord(strings.Trim(w, "()[]:,—–")) {
+		if spawnIsNegationWord(strings.Trim(w, "()[]:,—–*_`\"'\u201c\u201d\u2018\u2019")) {
 			return true
 		}
 	}

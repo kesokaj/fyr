@@ -208,7 +208,7 @@ func TestV910MetricsV14AndStateRoundTrip(t *testing.T) {
 	}
 
 	assertV14ImportAndIdempotency(t, bundle, tNow)
-	assertLegacyCompatAndV17Refusal(t)
+	assertLegacyCompatAndV18Refusal(t)
 }
 
 func seedV14MetricsSource(t *testing.T) (home, dirAlpha, dirBeta string, tNow time.Time) {
@@ -322,7 +322,7 @@ func assertV14ImportAndIdempotency(t *testing.T, bundle string, tNow time.Time) 
 	_ = tNow
 }
 
-func assertLegacyCompatAndV17Refusal(t *testing.T) {
+func assertLegacyCompatAndV18Refusal(t *testing.T) {
 	t.Helper()
 	// Legacy v13 bundle omitting halt_reason, suggested_skills, trials A/B cols, and orchestration_runs.
 	v13Metrics := []byte(strings.Join([]string{

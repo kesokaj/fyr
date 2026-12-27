@@ -2,6 +2,7 @@ package brain
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -501,5 +502,70 @@ func TestProposalAllocTitleAndRootSlashGuard(t *testing.T) {
 	}
 	if got := anonymizeProjectPathAndBase("Fix /work/client-app/deploy", "/work/client-app", fakeHome, externalRepoPlaceholder); got != "Fix <external-repo>/deploy" {
 		t.Errorf("anonymizeProjectPathAndBase(normal) = %q, want %q", got, "Fix <external-repo>/deploy")
+	}
+}
+
+func TestRecordRepoIDRejectsGlobalAndRelativeSymlinks(t *testing.T) {
+	tmp := t.TempDir()
+	victim := filepath.Join(tmp, "victim")
+	if err := os.MkdirAll(victim, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{
+		{"init", "-q"},
+		{"remote", "add", "origin", "https://github.com/org/victim.git"},
+	} {
+		if out, err := exec.Command("git", append([]string{"-C", victim}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	if err := os.Symlink(victim, filepath.Join(tmp, search.GlobalWorkspace)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(victim, filepath.Join(tmp, "rel-victim")); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(tmp)
+
+	home := t.TempDir()
+	now := time.Date(2026, 12, 27, 19, 0, 0, 0, time.UTC)
+	gOpts := Options{Home: home, Global: true, Now: func() time.Time { return now }}
+	for _, tc := range []struct {
+		name       string
+		project    string
+		wantRepoID string
+		testAdd    bool
+	}{
+		{name: "global-symlink", project: search.GlobalWorkspace, wantRepoID: "", testAdd: true},
+		{name: "padded-global-symlink", project: "  " + search.GlobalWorkspace + "  ", wantRepoID: "", testAdd: true},
+		{name: "relative-symlink", project: "rel-victim", wantRepoID: "", testAdd: false},
+		{name: "dot-relative-symlink", project: "./rel-victim", wantRepoID: "", testAdd: false},
+		{name: "root-slash", project: "/", wantRepoID: "", testAdd: true},
+		{name: "valid-abs-repo", project: victim, wantRepoID: "git:github.com/org/victim", testAdd: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := recordRepoID("", tc.project); got != tc.wantRepoID {
+				t.Errorf("recordRepoID(%q) = %q, want %q", tc.project, got, tc.wantRepoID)
+			}
+			if !tc.testAdd {
+				return
+			}
+			id, err := Add(gOpts, AddInput{
+				Kind:    "proposal",
+				Title:   "Auto, project — Guard " + tc.name,
+				Project: tc.project,
+				Body:    strings.NewReader("Target: project\n\nBody.\n"),
+			})
+			if err != nil {
+				t.Fatalf("Add(%q): %v", tc.project, err)
+			}
+			recs, _, err := Get(gOpts, []string{id})
+			if err != nil || len(recs) != 1 {
+				t.Fatalf("Get(%s): recs=%d err=%v", id, len(recs), err)
+			}
+			if recs[0].RepoID != tc.wantRepoID {
+				t.Errorf("stored RepoID(%q) = %q, want %q", tc.project, recs[0].RepoID, tc.wantRepoID)
+			}
+		})
 	}
 }
