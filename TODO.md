@@ -8,17 +8,17 @@
 
 ## Now
 
-Wave 1 (Phases 1A–1E) — `PLAN-2026-12-26-2106-plan-backlog-dream-queue-zero-out-2026-12-26` — Run 5 parallel disjoint `/fyr-swarm` builder slices (`workflows/phase_loop.py`), gate, land sequentially, and verify:
+Wave 2 (Phases 2A–2F) — `PLAN-2026-12-26-2106-plan-backlog-dream-queue-zero-out-2026-12-26` — Run 6 parallel disjoint `/fyr-swarm` builder slices (`workflows/phase_loop.py`), gate, land sequentially, and verify:
 
-- [ ] Phase 1A — Scope `__global__` dream proposals & anonymize external repo names in `DREAM.md` (`B1`)
-- [ ] Phase 1B — Classify judge parse/infra errors as `ERROR` with single-hop subfamily fallback (`D5` Go)
-- [ ] Phase 1C — Fix GC sandbox error logging/test split & metrics family/1-turn probe filters (`B3` + `D2` metrics)
-- [ ] Phase 1D — Parse stdin-redirect bash reads & emit `[BASH_READ]` advisory hints (`D10`)
-- [ ] Phase 1E — Add GCP auth/Cloud Run reference docs & CLI help/golden rule (`D24` + `D27` + `D6`)
+- [ ] Phase 2A — Scope `fyr continue` `release_guard` negative caveats & pin `guard` invariants (`D1` + `D7`)
+- [ ] Phase 2B — Filter 1-turn canary/smoke transcripts from `dream` & `auto` learning cohorts (`D2` dream/auto)
+- [ ] Phase 2C — Rename `ZeroTool` judge symbols & comments to `StructuredJudge` (`B2` Go)
+- [ ] Phase 2D — Add `phase_loop.py` judge infra/diff-cap circuit-breaker & align release/audit workflow phrasing (`D5` workflow + `B2` workflows)
+- [ ] Phase 2E — Update review, release, and field-report skills (`B2` skills + `D4/D11` + `D14` + `D2` smoke doc)
+- [ ] Phase 2F — Update handoff, swarm, and feature skills (`D9/D16` + `D17`)
 
 ## Next
 
-- Wave 2 (Phases 2A–2F) — `PLAN-2026-12-26-2106-plan-backlog-dream-queue-zero-out-2026-12-26` (release-guard scoping, canary transcript filter, StructuredJudge rename, `phase_loop.py` circuit-breaker, harness skills)
 - Phase 3A — SPEC Parity, Proposal & Backlog Closure (`0 open proposals`), and Full Verify (`PLAN-2026-12-26-2106-plan-backlog-dream-queue-zero-out-2026-12-26`)
 - Phase 3B — Multi-Lens Review (`--code --docs --security`), Remediation & Plan Close (`PLAN-2026-12-26-2106-plan-backlog-dream-queue-zero-out-2026-12-26`)
 

@@ -6,6 +6,7 @@
 ## Auto / Proposals
 
 <!-- fyr:auto-proposals:start -->
+- 2026-12-27 · [project/memory] Fail closed on LoadCatalog errors, check HasUnsafePolicyRune pre-trim, and keep Go/Python model-ID normalization in parity (PROPOSAL-2026-12-27-0004-dream-project-fail-closed-on-loadcatalog-errors)
 - 2026-12-26 · [project/proposal] Scope release_guard to active phase intent and peel annotated tags in code (PROPOSAL-2026-12-26-1916-auto-project-scope-release-guard-to-active-phase)
 - 2026-12-26 · [project/proposal] Exclude 1-turn canary smoke transcripts from learning cohorts and DoD denominators (PROPOSAL-2026-12-26-1916-auto-project-exclude-1-turn-canary-smoke-transcr)
 - 2026-12-26 · [project/proposal] Add a non-growth ratchet in fyr check for production files exceeding 350 lines (PROPOSAL-2026-12-26-1916-auto-project-add-a-non-growth-ratchet-in-fyr-che)
@@ -25,6 +26,5 @@
 - 2026-12-26 · [harness/proposal] Add PLAN-* pre-cold-read contract and ADR ID collision checklist to skills/fyr-feature/SKILL.md (PROPOSAL-2026-12-26-1429-auto-harness-add-plan-pre-cold-read-contract-and)
 - 2026-12-26 · [project/memory] Preserve CLI parser, URL-glob, env-unwrap, and ratchet invariants in internal/hooks/guard (PROPOSAL-2026-12-26-1400-dream-project-preserve-cli-parser-url-glob-env-u)
 - 2026-12-26 · [project/memory] Host dave NUC12WSHi7 firmware and hybrid-28w power profile (PROPOSAL-2026-12-26-1400-dream-project-host-dave-nuc12wshi7-firmware-and)
-- 2026-12-26 · [harness/skill] skills/cloud-run-deploy/SKILL.md (431b2ca6…) (PROPOSAL-2026-12-26-1400-dream-harness-skills-cloud-run-deploy-skill-md-4)
-- … +7 older queued proposals omitted (run `fyr record list --global --kind proposal --open`)
+- … +8 older queued proposals omitted (run `fyr record list --global --kind proposal --open`)
 <!-- fyr:auto-proposals:end -->
