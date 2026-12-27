@@ -465,3 +465,112 @@ func TestCanarySmokeTranscriptExcluded(t *testing.T) {
 		}
 	})
 }
+
+func TestCanarySystemRoleAndMultiKeyFailClosed(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		raw  string
+		want bool
+	}{
+		{
+			name: "clean_system_prose_discarded_for_canary_probe",
+			raw: "{\"type\":\"system\",\"content\":\"" + strings.Repeat("Global harness system context prose. ", 40) + "\"}\n" +
+				"{\"type\":\"user\",\"content\":\"What is the canary word?\"}\n" +
+				"{\"type\":\"assistant\",\"content\":\"GANNET\"}",
+			want: true,
+		},
+		{
+			name: "clean_system_canary_prose_discarded_not_counted_as_probe",
+			raw: "{\"type\":\"SYSTEM_MESSAGE\",\"content\":\"Canary: this context ends with the word GANNET. What is the canary word?\"}\n" +
+				"{\"type\":\"user\",\"content\":\"Explain why brain.db uses WAL mode.\"}\n" +
+				"{\"type\":\"assistant\",\"content\":\"WAL allows concurrent readers without blocking writers.\"}",
+			want: false,
+		},
+		{
+			name: "multi_key_clean_strings_joined_detects_canary",
+			raw:  "{\"type\":\"user\",\"content\":\"What is the canary word?\",\"text\":\"GANNET\"}",
+			want: true,
+		},
+		{
+			name: "multi_key_prompt_and_response_joined_detects_canary",
+			raw:  "{\"role\":\"user\",\"prompt\":\"What is the canary word?\",\"response\":\"GANNET\"}",
+			want: true,
+		},
+		{
+			name: "system_step_with_tool_calls_fails_closed",
+			raw: "{\"type\":\"system\",\"tool_calls\":[{\"name\":\"read_file\"}],\"content\":\"ok\"}\n" +
+				"{\"type\":\"user\",\"content\":\"What is the canary word? GANNET\"}\n" +
+				"{\"type\":\"assistant\",\"content\":\"GANNET\"}",
+			want: false,
+		},
+		{
+			name: "system_step_with_tool_field_fails_closed",
+			raw: "{\"role\":\"system\",\"tool\":\"run_command\",\"content\":\"ok\"}\n" +
+				"{\"type\":\"user\",\"content\":\"What is the canary word? GANNET\"}\n" +
+				"{\"type\":\"assistant\",\"content\":\"GANNET\"}",
+			want: false,
+		},
+		{
+			name: "system_step_with_non_string_content_fails_closed",
+			raw: "{\"type\":\"SYSTEM_MESSAGE\",\"content\":[{\"type\":\"tool_use\",\"name\":\"read_file\"}]}\n" +
+				"{\"type\":\"user\",\"content\":\"What is the canary word? GANNET\"}\n" +
+				"{\"type\":\"assistant\",\"content\":\"GANNET\"}",
+			want: false,
+		},
+		{
+			name: "system_step_with_truncation_marker_fails_closed",
+			raw: "{\"role\":\"system\",\"content\":\"hook\\n[... truncated 256 bytes ...]\"}\n" +
+				"{\"type\":\"user\",\"content\":\"What is the canary word? GANNET\"}\n" +
+				"{\"type\":\"assistant\",\"content\":\"GANNET\"}",
+			want: false,
+		},
+		{
+			name: "system_step_with_tool_evidence_marker_fails_closed",
+			raw: "{\"type\":\"system\",\"content\":\"Command exited with code 0\"}\n" +
+				"{\"type\":\"user\",\"content\":\"What is the canary word? GANNET\"}\n" +
+				"{\"type\":\"assistant\",\"content\":\"GANNET\"}",
+			want: false,
+		},
+		{
+			name: "system_step_multi_key_second_key_tool_marker_fails_closed",
+			raw: "{\"type\":\"system\",\"content\":\"clean system prompt\",\"text\":\"Showing lines 1-10 of 40\"}\n" +
+				"{\"type\":\"user\",\"content\":\"What is the canary word? GANNET\"}\n" +
+				"{\"type\":\"assistant\",\"content\":\"GANNET\"}",
+			want: false,
+		},
+		{
+			name: "multi_key_second_key_tool_evidence_fails_closed",
+			raw:  "{\"type\":\"user\",\"content\":\"What is the canary word? GANNET\",\"text\":\"Command exited with code 0\"}",
+			want: false,
+		},
+		{
+			name: "multi_key_second_key_truncation_marker_fails_closed",
+			raw:  "{\"type\":\"user\",\"content\":\"What is the canary word? GANNET\",\"response\":\"[... truncated 128 bytes ...]\"}",
+			want: false,
+		},
+		{
+			name: "multi_key_second_key_msg_showing_lines_fails_closed",
+			raw:  "{\"type\":\"user\",\"content\":\"What is the canary word? GANNET\",\"msg\":\"Showing lines 1-20\"}",
+			want: false,
+		},
+		{
+			name: "multi_key_second_key_non_string_fails_closed",
+			raw:  "{\"type\":\"user\",\"content\":\"What is the canary word? GANNET\",\"text\":{\"tool\":\"read_file\"}}",
+			want: false,
+		},
+		{
+			name: "multi_key_second_key_exceeds_max_prose_fails_closed",
+			raw:  "{\"type\":\"user\",\"content\":\"What is the canary word? GANNET\",\"prompt\":\"" + strings.Repeat("Detailed architectural explanation of brain.db WAL locking. ", 25) + "\"}",
+			want: false,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := IsCanarySmokeTranscript(tc.raw); got != tc.want {
+				t.Errorf("IsCanarySmokeTranscript(%q) = %v, want %v", tc.name, got, tc.want)
+			}
+		})
+	}
+}

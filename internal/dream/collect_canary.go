@@ -61,13 +61,11 @@ func (s *canaryJSONLState) ingestRawLine(trimmed string) bool {
 
 func (s *canaryJSONLState) ingest(m map[string]any) bool {
 	role := canaryStepString(m, "type", "role", "source")
-	if canaryIsSystemRole(role) {
-		return true
-	}
 	if canaryStepHasTool(role, m) {
 		return false
 	}
-	if canaryIsUserRole(role) {
+	isSystem := canaryIsSystemRole(role)
+	if !isSystem && canaryIsUserRole(role) {
 		s.userTurns++
 		if s.userTurns > 1 {
 			return false
@@ -81,6 +79,9 @@ func (s *canaryJSONLState) ingest(m map[string]any) bool {
 	if !ok {
 		return false
 	}
+	if isSystem {
+		return true
+	}
 	if len(kept) > 0 {
 		s.body.WriteString(strings.Join(kept, "\n"))
 		s.body.WriteByte('\n')
@@ -89,7 +90,7 @@ func (s *canaryJSONLState) ingest(m map[string]any) bool {
 }
 
 func canaryStepContent(m map[string]any) (string, bool) {
-	var first string
+	var parts []string
 	for _, k := range []string{"content", "text", "msg", "prompt", "response"} {
 		v, exists := m[k]
 		if !exists || v == nil {
@@ -99,11 +100,11 @@ func canaryStepContent(m map[string]any) (string, bool) {
 		if !ok {
 			return "", false
 		}
-		if first == "" && strings.TrimSpace(s) != "" {
-			first = s
+		if strings.TrimSpace(s) != "" {
+			parts = append(parts, s)
 		}
 	}
-	return first, true
+	return strings.Join(parts, "\n"), true
 }
 
 func canaryCollectJSONL(lines []string) (string, bool, bool) {
