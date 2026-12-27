@@ -22,7 +22,7 @@ func preparePreInvocationFast(ctx context.Context, d Deps, o Options, dir string
 	if err := ctx.Err(); err != nil {
 		return nil, readledger.SessionState{}, preInvocationSubagentInfo{}, false, "", err
 	}
-	st, root, err := d.OpenLedgerStore(dir)
+	st, root, err := d.openLedgerStoreCtx(ctx, dir)
 	if err != nil {
 		return handlePreInvocationOpenErr(ctx, d, dir, in, err)
 	}

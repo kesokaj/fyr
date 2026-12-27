@@ -140,7 +140,7 @@ func hookDeps() hooks.Deps {
 		RecordStopCoActivity: RecordStopCoActivity, RelPathInRepo: relPathInRepo,
 		FTSQuery: ftsQuery, Printable: printable, TruncateMultilineUTF8: truncateMultilineUTF8,
 		DefaultContractDigestBytes: defaultContractDigestBytes, MaxFileBytes: maxFileBytes, MaxWarmSigEntries: maxWarmSigEntries,
-		CopyDB: copyDB, OpenCopy: openCopy, RODSN: roDSN, ProtoFields: searchProtoFields,
+		CopyDB: copyDB, OpenCopy: nil, RODSN: hookRODSN, ProtoFields: searchProtoFields,
 		UsageError: func(msg string) error { return usageError{msg} },
 	}
 	fillHookStoreDeps(&d)
@@ -153,8 +153,9 @@ func fillHookStoreDeps(d *hooks.Deps) {
 		st, err := openStore(path, io.Discard)
 		return wrapHookStore(st), err
 	}
-	d.OpenLedgerStore = func(dir string) (*hooks.Store, string, error) {
-		st, root, err := openLedgerStoreBounded(dir)
+	d.OpenLedgerStore = func(dir string) (*hooks.Store, string, error) { return d.OpenLedgerStoreCtx(context.Background(), dir) }
+	d.OpenLedgerStoreCtx = func(ctx context.Context, dir string) (*hooks.Store, string, error) {
+		st, root, err := openLedgerStoreBoundedCtx(ctx, dir)
 		return wrapHookStore(st), root, err
 	}
 	d.OpenSessionLedgerStore = func(sessionDir, home string) (*hooks.Store, string, error) {
@@ -164,9 +165,7 @@ func fillHookStoreDeps(d *hooks.Deps) {
 	d.OpenShortTimeoutStoreCtx = func(ctx context.Context, path string) *hooks.Store {
 		return wrapHookStore(openShortTimeoutStoreCtx(ctx, path))
 	}
-	d.OpenSliceReadOnlyStore = func(path string) *hooks.Store {
-		return wrapHookStore(openSliceReadOnlyStore(path))
-	}
+	d.OpenSliceReadOnlyStore = func(path string) *hooks.Store { return wrapHookStore(openSliceReadOnlyStore(path)) }
 	d.CheckAndRecordResolvedRead = func(st *hooks.Store, root, convID, resolved string, startLine, endLine, turnNum int) (readledger.ReadDecision, error) {
 		return unwrapHookStore(st).checkAndRecordResolvedRead(root, convID, resolved, startLine, endLine, turnNum)
 	}
@@ -463,7 +462,7 @@ func telemetryConvDeps(sc *scope) telemetry.ConvDeps {
 	if sc != nil && sc.st != nil {
 		metaDB = sc.st.db
 	}
-	return telemetry.ConvDeps{MetaDB: metaDB, CopyDB: copyDB, RODSN: roDSN, ProtoFields: searchProtoFields}
+	return telemetry.ConvDeps{MetaDB: metaDB, CopyDB: copyDB, RODSN: hookRODSN, ProtoFields: searchProtoFields}
 }
 func telemetryArtifactDeps(sc *scope) telemetry.ArtifactDeps {
 	return telemetry.ArtifactDeps{
@@ -545,7 +544,7 @@ func detectKickoffOrWorkerSessionCtx(ctx context.Context, dir string, wd watchdo
 }
 func hasAskQuestionEscapeClause(text string) bool { return guard.HasAskQuestionEscapeClause(text) }
 func lookupWatchdogSummaryRoleCtx(ctx context.Context, home, convID string) (string, string, bool) {
-	return guard.LookupWatchdogSummaryRoleCtx(ctx, home, convID, guard.WatchdogRoleDeps{RODSN: roDSN, OpenCopy: openCopy})
+	return guard.LookupWatchdogSummaryRoleCtx(ctx, home, convID, guard.WatchdogRoleDeps{RODSN: hookRODSN})
 }
 func skipPythonWSAndComments(src string, i int) int { return guard.SkipPythonWSAndComments(src, i) }
 func loadModelsCatalog(home string) (modelsCatalogFile, bool) {

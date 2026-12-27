@@ -7,10 +7,13 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/kesokaj/fyr/internal/harness"
 	"github.com/kesokaj/fyr/internal/vet"
 )
+
+const minWatchdogCopyDeadline = 500 * time.Millisecond
 
 // WatchdogRoleDeps supplies read-only SQLite access callbacks for conversation_summaries.db lookups.
 type WatchdogRoleDeps struct {
@@ -75,18 +78,43 @@ func MatchWatchdogPromptPreamble(lastInput string) string {
 
 // LookupWatchdogSummaryRoleCtx queries conversation_summaries.db (RO or copied) for convID's role.
 func LookupWatchdogSummaryRoleCtx(ctx context.Context, home, convID string, deps WatchdogRoleDeps) (string, string, bool) {
+	role, name, found, confirmedMain := LookupWatchdogSummaryRoleStatusCtx(ctx, home, convID, deps)
+	return role, name, found || confirmedMain
+}
+
+// LookupWatchdogSummaryRoleStatusCtx queries conversation_summaries.db for convID's
+// role and distinguishes a confirmed main row (empty agent_name and
+// parent_conversation_id) from sql.ErrNoRows, SQLITE_BUSY, ctx cancellation,
+// missing DB, or I/O errors (D4).
+func LookupWatchdogSummaryRoleStatusCtx(ctx context.Context, home, convID string, deps WatchdogRoleDeps) (role, name string, found, confirmedMain bool) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	h := strings.TrimSpace(home)
 	agyDir, summaryPath, ok := checkWatchdogSummaryFiles(h)
 	if !ok || ctx.Err() != nil {
-		return "main", "", false
+		return "main", "", false, false
 	}
-	if role, name, found, handled := queryWatchdogSummaryRO(ctx, summaryPath, convID, deps.RODSN); handled {
-		return role, name, found
+	if r, n, f, cm, handled := queryWatchdogSummaryRO(ctx, summaryPath, convID, deps.RODSN); handled {
+		return r, n, f, cm
 	}
-	if ctx.Err() != nil {
-		return "main", "", false
+	if shouldSkipWatchdogCopy(ctx, deps.OpenCopy) {
+		return "main", "", false, false
 	}
 	return lookupWatchdogSummaryRoleCopy(ctx, h, agyDir, convID, deps.OpenCopy)
+}
+
+func shouldSkipWatchdogCopy(ctx context.Context, openCopy func(dir, name, tmp string) (*sql.DB, error)) bool {
+	if openCopy == nil {
+		return true
+	}
+	if ctx.Err() != nil {
+		return true
+	}
+	if dl, ok := ctx.Deadline(); ok && time.Until(dl) <= minWatchdogCopyDeadline {
+		return true
+	}
+	return false
 }
 
 func checkWatchdogSummaryFiles(home string) (string, string, bool) {
@@ -115,42 +143,42 @@ func checkWatchdogSummaryFiles(home string) (string, string, bool) {
 	return agyDir, summaryPath, true
 }
 
-func queryWatchdogSummaryRO(ctx context.Context, summaryPath, convID string, roDSN func(string) string) (string, string, bool, bool) {
+func queryWatchdogSummaryRO(ctx context.Context, summaryPath, convID string, roDSN func(string) string) (string, string, bool, bool, bool) {
 	if roDSN == nil {
-		return "", "", false, false
+		return "", "", false, false, false
 	}
 	db, err := sql.Open("sqlite", roDSN(summaryPath))
 	if err != nil {
-		return "", "", false, false
+		return "", "", false, false, false
 	}
 	defer db.Close()
 	db.SetMaxOpenConns(1)
-	role, name, found, qErr := queryWatchdogSummaryRow(ctx, db, convID)
+	role, name, found, confirmedMain, qErr := queryWatchdogSummaryRow(ctx, db, convID)
 	if qErr == nil {
-		return role, name, found, true
+		return role, name, found, confirmedMain, true
 	}
 	if errors.Is(qErr, sql.ErrNoRows) {
-		return "main", "", false, true
+		return "main", "", false, false, true
 	}
-	return "", "", false, false
+	return "", "", false, false, false
 }
 
-func lookupWatchdogSummaryRoleCopy(ctx context.Context, home, agyDir, convID string, openCopy func(dir, name, tmp string) (*sql.DB, error)) (string, string, bool) {
+func lookupWatchdogSummaryRoleCopy(ctx context.Context, home, agyDir, convID string, openCopy func(dir, name, tmp string) (*sql.DB, error)) (string, string, bool, bool) {
 	if openCopy == nil {
-		return "main", "", false
+		return "main", "", false, false
 	}
 	conf := filepath.Join(home, harness.StateDir)
 	_, stErr := os.Stat(conf)
 	created := errors.Is(stErr, os.ErrNotExist)
 	if os.MkdirAll(conf, 0o700) != nil {
-		return "main", "", false
+		return "main", "", false, false
 	}
 	tmp, err := os.MkdirTemp(conf, "watchdog-agy-")
 	if err != nil {
 		if created {
 			_ = os.Remove(conf)
 		}
-		return "main", "", false
+		return "main", "", false, false
 	}
 	defer func() {
 		_ = os.RemoveAll(tmp)
@@ -161,27 +189,30 @@ func lookupWatchdogSummaryRoleCopy(ctx context.Context, home, agyDir, convID str
 	return queryWatchdogSummaryRoleCtx(ctx, agyDir, tmp, convID, openCopy)
 }
 
-func queryWatchdogSummaryRoleCtx(ctx context.Context, agyDir, tmp, convID string, openCopy func(dir, name, tmp string) (*sql.DB, error)) (string, string, bool) {
+func queryWatchdogSummaryRoleCtx(ctx context.Context, agyDir, tmp, convID string, openCopy func(dir, name, tmp string) (*sql.DB, error)) (string, string, bool, bool) {
 	db, err := openCopy(agyDir, "conversation_summaries.db", tmp)
 	if err != nil {
-		return "main", "", false
+		return "main", "", false, false
 	}
 	defer db.Close()
-	role, name, found, _ := queryWatchdogSummaryRow(ctx, db, convID)
-	return role, name, found
+	role, name, found, confirmedMain, qErr := queryWatchdogSummaryRow(ctx, db, convID)
+	if qErr != nil {
+		return "main", "", false, false
+	}
+	return role, name, found, confirmedMain
 }
 
-func queryWatchdogSummaryRow(ctx context.Context, db *sql.DB, convID string) (string, string, bool, error) {
+func queryWatchdogSummaryRow(ctx context.Context, db *sql.DB, convID string) (string, string, bool, bool, error) {
 	var agentName, parentID string
 	err := db.QueryRowContext(ctx, `SELECT COALESCE(agent_name, ''), COALESCE(parent_conversation_id, '') FROM conversation_summaries WHERE conversation_id = ? LIMIT 1`, convID).Scan(&agentName, &parentID)
 	if err != nil {
-		return "main", "", false, err
+		return "main", "", false, false, err
 	}
 	if a := strings.TrimSpace(agentName); a != "" {
-		return a, a, true, nil
+		return a, a, true, false, nil
 	}
 	if strings.TrimSpace(parentID) != "" {
-		return "self", "self", true, nil
+		return "self", "self", true, false, nil
 	}
-	return "main", "", true, nil
+	return "main", "", false, true, nil
 }

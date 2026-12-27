@@ -62,9 +62,12 @@ func inferPreInvocationSubagentRole(ctx context.Context, d Deps, home, convID, r
 	if home != "" && convID != "" && convID != "default" && ctx.Err() == nil {
 		sctx, cancel := context.WithTimeout(ctx, 10*time.Millisecond)
 		defer cancel()
-		r, n, found := guard.LookupWatchdogSummaryRoleCtx(sctx, home, convID, d.guardWatchdogRoleDeps())
+		r, n, found, confirmedMain := guard.LookupWatchdogSummaryRoleStatusCtx(sctx, home, convID, d.guardWatchdogRoleDeps())
 		if found && r != "" && !strings.EqualFold(r, "main") {
 			return r, n, true
+		}
+		if confirmedMain {
+			return "main", "", false
 		}
 	}
 	return "", "", false

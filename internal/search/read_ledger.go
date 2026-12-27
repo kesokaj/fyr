@@ -95,8 +95,18 @@ func openLedgerStore(dir string) (*store, string, error) {
 }
 
 func openLedgerStoreBounded(dir string) (*store, string, error) {
+	return openLedgerStoreBoundedCtx(context.Background(), dir)
+}
+
+func openLedgerStoreBoundedCtx(ctx context.Context, dir string) (*store, string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, "", err
+	}
 	return openLedgerStoreWithOpener(dir, func(p string) (*store, error) {
-		return openStoreBoundedCtx(context.Background(), p)
+		return openStoreBoundedCtx(ctx, p)
 	})
 }
 

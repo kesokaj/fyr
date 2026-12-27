@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/kesokaj/fyr/internal/sqliteutil"
 	"github.com/kesokaj/fyr/internal/trail"
 )
 
@@ -50,6 +51,9 @@ func copyFileImpl(from, to string) error {
 	return out.Close()
 }
 
+// hookROBusyTimeoutMS bounds hook-path read-only SQLite waits (P2 / ADR-030).
+const hookROBusyTimeoutMS = 15
+
 // roDSN opens path read-only; the path is escaped as dsn does.
 func roDSN(path string) string {
 	if abs, err := filepath.Abs(path); err == nil {
@@ -58,6 +62,12 @@ func roDSN(path string) string {
 	u := url.URL{Scheme: "file", Path: filepath.ToSlash(path),
 		RawQuery: fmt.Sprintf("mode=ro&_pragma=busy_timeout(%d)", busyTimeoutMS)}
 	return u.String()
+}
+
+// hookRODSN opens path strictly read-only with a short 15ms busy_timeout and
+// query_only(ON) for <250ms hook callers.
+func hookRODSN(path string) string {
+	return sqliteutil.DSNReadOnlyWithBusyTimeout(path, hookROBusyTimeoutMS)
 }
 
 // copyDB copies name and its -wal and -shm files from dir into tmp and

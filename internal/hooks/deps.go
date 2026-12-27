@@ -185,6 +185,7 @@ type Deps struct {
 	GuardProject                  func(root string) error
 	OpenStore                     func(path string) (*Store, error)
 	OpenLedgerStore               func(dir string) (*Store, string, error)
+	OpenLedgerStoreCtx            func(ctx context.Context, dir string) (*Store, string, error)
 	OpenSessionLedgerStore        func(sessionDir, home string) (*Store, string, error)
 	OpenShortTimeoutStoreCtx      func(ctx context.Context, path string) *Store
 	OpenSliceReadOnlyStore        func(path string) *Store
@@ -271,6 +272,13 @@ func (d Deps) usageErr(msg string) error {
 		return d.UsageError(msg)
 	}
 	return errors.New(msg)
+}
+
+func (d Deps) openLedgerStoreCtx(ctx context.Context, dir string) (*Store, string, error) {
+	if d.OpenLedgerStoreCtx != nil {
+		return d.OpenLedgerStoreCtx(ctx, dir)
+	}
+	return d.OpenLedgerStore(dir)
 }
 
 func (d Deps) openGuardLedgerDB(root string) (*sql.DB, func(), error) {

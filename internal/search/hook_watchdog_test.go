@@ -10,7 +10,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/kesokaj/fyr/internal/hooks/guard"
 	_ "modernc.org/sqlite"
 )
 
@@ -585,5 +587,109 @@ func TestIsAuditSubagentRoleClassification(t *testing.T) {
 		if _, capAt := SubagentBudgetCap(tc.role); capAt != tc.wantCap {
 			t.Errorf("SubagentBudgetCap(%q) cap = %d, want %d", tc.role, capAt, tc.wantCap)
 		}
+	}
+}
+
+func TestWatchdogSummaryRoleBoundedROFailOpen(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	seedWatchdogSummaryDB(t, home)
+
+	// Verify hookRODSN emits mode=ro, busy_timeout(15), and query_only(ON).
+	dsn := hookRODSN(filepath.Join(home, "sample.db"))
+	for _, want := range []string{"mode=ro", "busy_timeout(15)", "query_only(ON)"} {
+		if !strings.Contains(dsn, want) {
+			t.Fatalf("hookRODSN = %q, want substring %q", dsn, want)
+		}
+	}
+
+	// Add a named subagent row for status matrix coverage.
+	summaryPath := filepath.Join(home, ".gemini", "antigravity-cli", "conversation_summaries.db")
+	wdb, err := sql.Open("sqlite", DSN(summaryPath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := wdb.Exec(`INSERT INTO conversation_summaries VALUES ('conv-rev', '2026-11-18T10:00:00Z', '[]', 'reviewer', 'conv-main')`); err != nil {
+		wdb.Close()
+		t.Fatal(err)
+	}
+	wdb.Close()
+
+	deps := guard.WatchdogRoleDeps{RODSN: hookRODSN, OpenCopy: nil}
+
+	// 1. Confirmed main row -> ("main", "", found=false, confirmedMain=true).
+	role, name, found, confirmedMain := guard.LookupWatchdogSummaryRoleStatusCtx(context.Background(), home, "conv-main", deps)
+	if role != "main" || name != "" || found || !confirmedMain {
+		t.Fatalf("conv-main status = (%q, %q, %v, %v), want (main, \"\", false, true)", role, name, found, confirmedMain)
+	}
+	// Thin wrapper preserves found=true for confirmed main row (SD91 preamble guard).
+	if wr, _, wfound := guard.LookupWatchdogSummaryRoleCtx(context.Background(), home, "conv-main", deps); wr != "main" || !wfound {
+		t.Fatalf("thin wrapper conv-main = (%q, %v), want (main, true)", wr, wfound)
+	}
+
+	// 2. Subagent rows -> found=true, confirmedMain=false.
+	role, name, found, confirmedMain = guard.LookupWatchdogSummaryRoleStatusCtx(context.Background(), home, "conv-self", deps)
+	if role != "self" || name != "self" || !found || confirmedMain {
+		t.Fatalf("conv-self status = (%q, %q, %v, %v), want (self, self, true, false)", role, name, found, confirmedMain)
+	}
+	role, name, found, confirmedMain = guard.LookupWatchdogSummaryRoleStatusCtx(context.Background(), home, "conv-rev", deps)
+	if role != "reviewer" || name != "reviewer" || !found || confirmedMain {
+		t.Fatalf("conv-rev status = (%q, %q, %v, %v), want (reviewer, reviewer, true, false)", role, name, found, confirmedMain)
+	}
+
+	// 3. Missing row -> ("main", "", false, false).
+	role, name, found, confirmedMain = guard.LookupWatchdogSummaryRoleStatusCtx(context.Background(), home, "conv-missing", deps)
+	if role != "main" || name != "" || found || confirmedMain {
+		t.Fatalf("conv-missing status = (%q, %q, %v, %v), want (main, \"\", false, false)", role, name, found, confirmedMain)
+	}
+
+	// 4. Exclusive SQLite lock (D8): bounded RO fails open in < 100ms, never confirms main, never invokes OpenCopy.
+	lockDB, err := sql.Open("sqlite", DSN(summaryPath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lockDB.Close()
+	lockConn, err := lockDB.Conn(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lockConn.Close()
+	if _, err := lockConn.ExecContext(context.Background(), `PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE`); err != nil {
+		t.Fatalf("acquire exclusive lock: %v", err)
+	}
+	defer func() { _, _ = lockConn.ExecContext(context.Background(), `ROLLBACK; PRAGMA locking_mode=NORMAL`) }()
+
+	start := time.Now()
+	role, name, found, confirmedMain = guard.LookupWatchdogSummaryRoleStatusCtx(context.Background(), home, "conv-main", deps)
+	elapsed := time.Since(start)
+	if role != "main" || name != "" || found || confirmedMain {
+		t.Fatalf("locked conv-main status = (%q, %q, %v, %v), want (main, \"\", false, false)", role, name, found, confirmedMain)
+	}
+	if elapsed >= 100*time.Millisecond {
+		t.Fatalf("locked LookupWatchdogSummaryRoleStatusCtx took %v, want < 100ms", elapsed)
+	}
+
+	// Short ctx (<= 500ms) skips OpenCopy even when OpenCopy is supplied.
+	copyCalls := 0
+	shortCtx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	defer cancel()
+	spyDeps := guard.WatchdogRoleDeps{
+		RODSN: hookRODSN,
+		OpenCopy: func(dir, file, tmp string) (*sql.DB, error) {
+			copyCalls++
+			return openCopy(dir, file, tmp)
+		},
+	}
+	start = time.Now()
+	role, name, found, confirmedMain = guard.LookupWatchdogSummaryRoleStatusCtx(shortCtx, home, "conv-main", spyDeps)
+	elapsed = time.Since(start)
+	if copyCalls != 0 {
+		t.Fatalf("short ctx invoked OpenCopy %d times, want 0", copyCalls)
+	}
+	if role != "main" || name != "" || found || confirmedMain {
+		t.Fatalf("locked short-ctx status = (%q, %q, %v, %v), want (main, \"\", false, false)", role, name, found, confirmedMain)
+	}
+	if elapsed >= 100*time.Millisecond {
+		t.Fatalf("locked short-ctx lookup took %v, want < 100ms", elapsed)
 	}
 }

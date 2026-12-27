@@ -3,19 +3,21 @@ package telemetry
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
-	"github.com/kesokaj/fyr/internal/sqliteutil"
 	"github.com/kesokaj/fyr/internal/vet"
 )
 
 const (
 	maxHookConvDBBytes     = 8 << 20
 	modelDisplayMetaPrefix = "model_display:"
+	convModelMetaPrefix    = "conv_model:"
 	modelDisplayCacheTTL   = 6 * time.Hour
 )
 
@@ -66,11 +68,22 @@ func resolveHookConvModelInfo(ctx context.Context, home string, in ConvInput, wa
 	} else if ctx.Err() != nil {
 		return "", ""
 	}
-	dbPath, brainSubdir := ResolveHookConvDBPathForHome(home, in)
-	if dbPath == "" || brainSubdir == "" {
+	cleanWant := CleanRawModelID(wantID)
+	convID := resolveConvCacheID(home, in)
+	if cleanWant == "" {
+		if cachedID, cachedDisp, fresh := readCachedConvModel(ctx, deps.MetaDB, convID); fresh {
+			return cachedID, cachedDisp
+		}
+	}
+	dbPath, _ := ResolveHookConvDBPathForHome(home, in)
+	if dbPath == "" {
 		return "", ""
 	}
-	return queryConvGenMetadataModelInfo(ctx, dbPath, brainSubdir, wantID, deps)
+	id, disp := queryConvGenMetadataModelInfo(ctx, dbPath, cleanWant, deps)
+	if cleanWant == "" && CleanRawModelID(id) != "" {
+		writeCachedConvModel(ctx, deps.MetaDB, convID, id, disp)
+	}
+	return id, disp
 }
 
 // ResolvePreInvocationModelInfo resolves model ID, display name, and thinking effort for a pre-invocation turn.
@@ -83,6 +96,7 @@ func ResolvePreInvocationModelInfo(ctx context.Context, home string, cat ModelsC
 		if strings.EqualFold(disp, id) {
 			disp = ""
 		}
+		refreshCachedConvModel(ctx, deps.MetaDB, resolveConvCacheID(home, in), id, disp)
 		return ResolvedModelInfo{ID: id, Display: disp, Thinking: think}
 	}
 	convID, convDisp := resolveHookConvModelInfo(ctx, home, in, "", deps)
@@ -178,6 +192,132 @@ func writeCachedModelDisplay(ctx context.Context, metaDB *sql.DB, id, disp strin
 	_, _ = metaDB.ExecContext(ctx, `INSERT INTO meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`, key, val)
 }
 
+func stripConvCacheField(s string, maxLen int) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) || r == '\t' {
+			continue
+		}
+		if unicode.Is(unicode.Zl, r) || unicode.Is(unicode.Zp, r) || unicode.Is(unicode.Cf, r) {
+			continue
+		}
+		if unicode.Is(unicode.Variation_Selector, r) || unicode.Is(unicode.Other_Default_Ignorable_Code_Point, r) {
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return vet.CollapseOneLine(b.String(), maxLen)
+}
+
+func convModelMetaKey(convID string) string {
+	clean := stripConvCacheField(convID, 120)
+	if clean == "" || strings.EqualFold(clean, "default") || strings.ContainsAny(clean, `/\`) {
+		return ""
+	}
+	return convModelMetaPrefix + clean
+}
+
+func resolveConvCacheID(home string, in ConvInput) string {
+	if id := strings.TrimSpace(in.ConversationID); id != "" {
+		return id
+	}
+	if strings.TrimSpace(home) != "" {
+		if target := ResolveProcessArtifactPathForHome(home, in); target != "" {
+			return filepath.Base(filepath.Dir(target))
+		}
+	}
+	return ""
+}
+
+func parseCachedConvModelValue(val string) (string, string, bool) {
+	tsStr, rest, ok := strings.Cut(val, "\t")
+	if !ok {
+		return "", "", false
+	}
+	rawID, rawDisp, ok := strings.Cut(rest, "\t")
+	if !ok {
+		return "", "", false
+	}
+	modelID := CleanRawModelID(stripConvCacheField(rawID, 120))
+	if modelID == "" {
+		return "", "", false
+	}
+	ts, err := strconv.ParseInt(strings.TrimSpace(tsStr), 10, 64)
+	if err != nil || time.Since(time.Unix(ts, 0)) >= modelDisplayCacheTTL {
+		return "", "", false
+	}
+	return modelID, stripConvCacheField(rawDisp, 120), true
+}
+
+func readCachedConvModel(ctx context.Context, metaDB *sql.DB, convID string) (string, string, bool) {
+	if metaDB == nil {
+		return "", "", false
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	} else if ctx.Err() != nil {
+		return "", "", false
+	}
+	key := convModelMetaKey(convID)
+	if key == "" {
+		return "", "", false
+	}
+	var val string
+	if err := metaDB.QueryRowContext(ctx, `SELECT value FROM meta WHERE key = ?`, key).Scan(&val); err != nil {
+		return "", "", false
+	}
+	return parseCachedConvModelValue(val)
+}
+
+func refreshCachedConvModel(ctx context.Context, metaDB *sql.DB, convID, modelID, disp string) {
+	if metaDB == nil {
+		return
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	} else if ctx.Err() != nil {
+		return
+	}
+	key := convModelMetaKey(convID)
+	cleanID := CleanRawModelID(stripConvCacheField(modelID, 120))
+	if key == "" || cleanID == "" {
+		return
+	}
+	var existing string
+	if err := metaDB.QueryRowContext(ctx, `SELECT value FROM meta WHERE key = ?`, key).Scan(&existing); err != nil {
+		return
+	}
+	cleanDisp := stripConvCacheField(disp, 120)
+	if id, d, ok := parseCachedConvModelValue(existing); ok && id == cleanID && d == cleanDisp {
+		return
+	}
+	val := strconv.FormatInt(time.Now().Unix(), 10) + "\t" + cleanID + "\t" + cleanDisp
+	_, _ = metaDB.ExecContext(ctx, `UPDATE meta SET value = ? WHERE key = ?`, val, key)
+}
+
+func writeCachedConvModel(ctx context.Context, metaDB *sql.DB, convID, modelID, disp string) {
+	if metaDB == nil {
+		return
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	} else if ctx.Err() != nil {
+		return
+	}
+	key := convModelMetaKey(convID)
+	cleanID := CleanRawModelID(stripConvCacheField(modelID, 120))
+	if key == "" || cleanID == "" {
+		return
+	}
+	cleanDisp := stripConvCacheField(disp, 120)
+	if cachedID, cachedDisp, fresh := readCachedConvModel(ctx, metaDB, convID); fresh && cachedID == cleanID && cachedDisp == cleanDisp {
+		return
+	}
+	val := strconv.FormatInt(time.Now().Unix(), 10) + "\t" + cleanID + "\t" + cleanDisp
+	_, _ = metaDB.ExecContext(ctx, `INSERT INTO meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`, key, val)
+}
+
 // ResolveHookConvDBPathForHome locates the bounded conversation SQLite DB and its anchored brain subdir.
 func ResolveHookConvDBPathForHome(home string, in ConvInput) (string, string) {
 	if strings.TrimSpace(home) == "" {
@@ -212,70 +352,42 @@ func regularBoundedSQLiteFile(dbPath string, maxBytes int64) bool {
 	if err != nil || !st.Mode().IsRegular() || st.Size() <= 0 || st.Size() > maxBytes {
 		return false
 	}
-	for _, suffix := range []string{"-wal", "-shm"} {
-		if cst, err := os.Lstat(dbPath + suffix); err == nil && (!cst.Mode().IsRegular() || cst.Size() > maxBytes) {
+	for _, suffix := range []string{"-wal", "-shm", "-journal"} {
+		cst, cerr := os.Lstat(dbPath + suffix)
+		if errors.Is(cerr, os.ErrNotExist) {
+			continue
+		}
+		if cerr != nil || !cst.Mode().IsRegular() || cst.Size() > maxBytes {
 			return false
 		}
 	}
 	return true
 }
 
-func queryConvGenMetadataModelInfo(ctx context.Context, dbPath, brainSubdir, wantID string, deps ConvDeps) (string, string) {
-	cleanWant := CleanRawModelID(wantID)
-	for attempt := 0; attempt < 2; attempt++ {
-		if ctx.Err() != nil {
-			return "", ""
-		}
-		id, disp, err := readConvGenMetadataModelInfoOnce(ctx, dbPath, brainSubdir, cleanWant, deps)
-		if err == nil || !sqliteutil.IsUnreadable(err) {
-			return id, disp
-		}
+func queryConvGenMetadataModelInfo(ctx context.Context, dbPath, wantID string, deps ConvDeps) (string, string) {
+	if ctx.Err() != nil {
+		return "", ""
 	}
-	return "", ""
+	id, disp, err := readConvGenMetadataModelInfoOnce(ctx, dbPath, CleanRawModelID(wantID), deps)
+	if err != nil {
+		return "", ""
+	}
+	return id, disp
 }
 
-func convCopyTempRoot(brainSubdir string) string {
-	if st, err := os.Lstat(brainSubdir); err == nil {
-		if st.Mode()&os.ModeSymlink == 0 && st.IsDir() {
-			return brainSubdir
-		}
-		return ""
-	}
-	parent := filepath.Dir(brainSubdir)
-	if st, err := os.Lstat(parent); err == nil && st.Mode()&os.ModeSymlink == 0 && st.IsDir() {
-		return parent
-	}
-	return ""
-}
-
-func readConvGenMetadataModelInfoOnce(ctx context.Context, dbPath, brainSubdir, wantID string, deps ConvDeps) (string, string, error) {
+func readConvGenMetadataModelInfoOnce(ctx context.Context, dbPath, wantID string, deps ConvDeps) (string, string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", "", err
 	}
-	if deps.CopyDB == nil || deps.RODSN == nil {
+	if deps.RODSN == nil || !regularBoundedSQLiteFile(dbPath, maxHookConvDBBytes) {
 		return "", "", os.ErrNotExist
 	}
-	tempRoot := convCopyTempRoot(brainSubdir)
-	if tempRoot == "" {
-		return "", "", os.ErrNotExist
-	}
-	tmp, err := os.MkdirTemp(tempRoot, ".fyr-conv-*")
-	if err != nil {
-		return "", "", err
-	}
-	defer os.RemoveAll(tmp)
-	cp, err := deps.CopyDB(filepath.Dir(dbPath), filepath.Base(dbPath), tmp)
-	if err != nil {
-		return "", "", err
-	}
-	if err := ctx.Err(); err != nil {
-		return "", "", err
-	}
-	db, err := sql.Open("sqlite", deps.RODSN(cp))
+	db, err := sql.Open("sqlite", deps.RODSN(dbPath))
 	if err != nil {
 		return "", "", err
 	}
 	defer db.Close()
+	db.SetMaxOpenConns(1)
 	limit := 4
 	if wantID != "" {
 		limit = 16
