@@ -5,10 +5,27 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
+	"regexp"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/kesokaj/fyr/internal/brain"
+)
+
+const spawnStopBeforeMaxBytes = 120
+
+var (
+	spawnNegReleaseClauseRe = regexp.MustCompile(
+		`(?i)\b(?:never|do[ \t]+not|don't)[ \t]+(?:auto-?spawn|spawn|run|execute|invoke|trigger|call)[ \t]+` +
+			"`?" + `/fyr-release(?:[ \t]+v(?:\d+(?:\.\d+)*|[xX]\.[yY]\.[zZ]))?` + "`?",
+	)
+	spawnStopBeforeClauseRe = regexp.MustCompile(
+		`(?i)\bstop(?:ping)?[ \t]+before\b(?:[^.;!?\n(),\[\]—–]|\.[0-9]+)+`,
+	)
+	spawnStopBeforeForbidRe = regexp.MustCompile(
+		`(?i)\b(?:verify|expect|docs)\s*:|\b(?:run|execute|invoke|trigger|call|cut|ship|approve|complete|perform|do|apply|deploy|push|tag)\b`,
+	)
 )
 
 func spawnHumanOrReleaseReason(text string) string {
@@ -47,11 +64,15 @@ func spawnPlanUnresolvedOpenRow(body string) bool {
 }
 
 func spawnCheckHumanOrReleaseGuard(home, topRoot, kickoff string) string {
-	nonNever := stripNeverClauses(kickoff)
-	if reason := spawnHumanOrReleaseReason(nonNever); reason != "" {
+	prose, fenced := spawnSplitFences(kickoff)
+	if spawnReleaseDirectiveRe.MatchString(fenced) {
+		return "kickoff targets /fyr-release or git tag"
+	}
+	nonNever := stripNeverClauses(prose)
+	if reason := spawnHumanOrReleaseReason(stripNegativeGuardCaveats(nonNever)); reason != "" {
 		return "kickoff targets " + reason
 	}
-	ids := spawnPlanIDRe.FindAllString(nonNever, -1)
+	ids := spawnPlanIDRe.FindAllString(nonNever+"\n"+fenced, -1)
 	if len(ids) == 0 {
 		return ""
 	}
@@ -71,7 +92,7 @@ func spawnCheckReferencedPlans(plans []brain.Record, ids []string) string {
 			return fmt.Sprintf("referenced open plan %s has Open: human-decision row", p.ID)
 		}
 		prose, fenced := spawnNextOpenPlanPhase(p.Body)
-		if reason := spawnHumanOrReleaseReason(stripNeverClauses(prose)); reason != "" {
+		if reason := spawnHumanOrReleaseReason(stripNegativeGuardCaveats(stripNeverClauses(prose))); reason != "" {
 			return fmt.Sprintf("referenced open plan %s next open phase targets %s", p.ID, reason)
 		}
 		if spawnReleaseDirectiveRe.MatchString(fenced) {
@@ -79,6 +100,141 @@ func spawnCheckReferencedPlans(plans []brain.Record, ids []string) string {
 		}
 	}
 	return ""
+}
+
+func spawnIsFenceOpen(trimmed string) (byte, int, bool) {
+	ch, n := kickoffFenceRun(trimmed)
+	if n < 3 {
+		return 0, 0, false
+	}
+	if ch == '`' && strings.ContainsRune(trimmed[n:], '`') {
+		return 0, 0, false
+	}
+	return ch, n, true
+}
+
+func spawnSplitFences(text string) (prose, fenced string) {
+	var proseLines, fencedLines []string
+	var fenceChar byte
+	fenceLen := 0
+	for _, line := range strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n") {
+		trimmed := strings.TrimSpace(line)
+		if fenceLen > 0 {
+			if spawnIsFenceClose(trimmed, fenceChar, fenceLen) {
+				fenceLen = 0
+				proseLines = append(proseLines, "")
+				continue
+			}
+			fencedLines = append(fencedLines, line)
+			continue
+		}
+		if ch, n, ok := spawnIsFenceOpen(trimmed); ok {
+			fenceChar, fenceLen = ch, n
+			proseLines = append(proseLines, "")
+			if info := strings.TrimSpace(trimmed[n:]); strings.ContainsAny(info, " \t/") {
+				fencedLines = append(fencedLines, info)
+			}
+			continue
+		}
+		proseLines = append(proseLines, line)
+	}
+	return strings.Join(proseLines, "\n"), strings.Join(fencedLines, "\n")
+}
+
+func stripNegativeGuardCaveats(prose string) string {
+	return stripStopBeforeClauses(stripNegReleaseClauses(prose))
+}
+
+func stripNegReleaseClauses(s string) string {
+	locs := spawnNegReleaseClauseRe.FindAllStringIndex(s, -1)
+	if len(locs) == 0 {
+		return s
+	}
+	var b strings.Builder
+	prev := 0
+	for _, loc := range locs {
+		if !spawnNegClauseBoundaryOK(s, loc[0], loc[1]) {
+			continue
+		}
+		b.WriteString(s[prev:loc[0]])
+		b.WriteByte(' ')
+		prev = loc[1]
+	}
+	if prev == 0 {
+		return s
+	}
+	b.WriteString(s[prev:])
+	return b.String()
+}
+
+func stripStopBeforeClauses(s string) string {
+	locs := spawnStopBeforeClauseRe.FindAllStringIndex(s, -1)
+	if len(locs) == 0 {
+		return s
+	}
+	var b strings.Builder
+	prev := 0
+	for _, loc := range locs {
+		end := loc[1]
+		if cut := strings.Index(s[loc[0]:end], "--"); cut >= 0 {
+			end = loc[0] + cut
+		}
+		if !spawnCanStripStopBefore(s[:loc[0]], s[loc[0]:end]) {
+			continue
+		}
+		b.WriteString(s[prev:loc[0]])
+		b.WriteByte(' ')
+		prev = end
+	}
+	if prev == 0 {
+		return s
+	}
+	b.WriteString(s[prev:])
+	return b.String()
+}
+
+func spawnNegativePrefixOK(prefix string) bool {
+	if prefix == "" {
+		return true
+	}
+	prev, _ := utf8.DecodeLastRuneInString(prefix)
+	return strings.ContainsRune(" \t\n([;,:.—–", prev) && !spawnPrecededByNegation(prefix)
+}
+
+func spawnNegClauseBoundaryOK(s string, start, end int) bool {
+	if !spawnNegativePrefixOK(s[:start]) {
+		return false
+	}
+	if end < len(s) && s[end-1] != '`' {
+		next, _ := utf8.DecodeRuneInString(s[end:])
+		if spawnIsReleaseTokenTail(next) {
+			return false
+		}
+	}
+	return true
+}
+
+func spawnPrecededByNegation(prefix string) bool {
+	trimmed := strings.TrimRight(prefix, " \t")
+	if trimmed == "" || len(trimmed) == len(prefix) {
+		return false
+	}
+	low := strings.ToLower(trimmed)
+	return low == "not" || (strings.HasSuffix(low, "not") && !isWordByte(low[len(low)-4]))
+}
+
+func spawnIsReleaseTokenTail(r rune) bool {
+	return (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_' || r == '/' || r == '-'
+}
+
+func spawnCanStripStopBefore(prefix, clause string) bool {
+	if len(clause) > spawnStopBeforeMaxBytes || !spawnWhoUserRe.MatchString(clause) || !spawnNegativePrefixOK(prefix) {
+		return false
+	}
+	if spawnReleaseDirectiveRe.MatchString(clause) || spawnOpenRowRe.MatchString(clause) {
+		return false
+	}
+	return !spawnStopBeforeForbidRe.MatchString(clause)
 }
 
 func spawnOpenPlans(home, topRoot string) ([]brain.Record, error) {
@@ -124,7 +280,7 @@ func spawnNonFenceLines(body string) []string {
 			}
 			continue
 		}
-		if ch, n := kickoffFenceRun(trimmed); n >= 3 {
+		if ch, n, ok := spawnIsFenceOpen(trimmed); ok {
 			fenceChar, fenceLen = ch, n
 			continue
 		}
@@ -232,6 +388,7 @@ func (s *spawnPhaseScan) step(trimmed string) bool {
 	if s.fenceLen > 0 {
 		if spawnIsFenceClose(trimmed, s.fenceChar, s.fenceLen) {
 			s.fenceLen, s.fenceExec = 0, false
+			s.appendLine("", false)
 			return false
 		}
 		if s.fenceExec {
@@ -239,8 +396,12 @@ func (s *spawnPhaseScan) step(trimmed string) bool {
 		}
 		return false
 	}
-	if ch, n := kickoffFenceRun(trimmed); n >= 3 {
+	if ch, n, ok := spawnIsFenceOpen(trimmed); ok {
 		s.fenceChar, s.fenceLen, s.fenceExec = ch, n, spawnFenceIsExec(trimmed, n)
+		s.appendLine("", false)
+		if info := strings.TrimSpace(trimmed[n:]); strings.ContainsAny(info, " \t/") {
+			s.appendLine(info, true)
+		}
 		return false
 	}
 	if lvl := spawnHeadingLevel(trimmed); lvl > 0 {

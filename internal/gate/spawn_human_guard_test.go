@@ -1,11 +1,13 @@
 package gate
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/kesokaj/fyr/internal/brain"
 	"github.com/kesokaj/fyr/internal/harness"
 )
 
@@ -94,6 +96,196 @@ func TestSpawnHumanPlanAndDBErrorGuards(t *testing.T) {
 		got := spawnCheckHumanOrReleaseGuard(home, repo, "Execute PLAN-2026-12-19-1200-broken Phase 1.")
 		if !strings.Contains(got, "cannot inspect referenced plan") {
 			t.Fatalf("guard on corrupt brain.db = %q, want fail-closed error", got)
+		}
+	})
+}
+
+func TestSpawnReleaseGuardNegativeCaveatAllowAndPositiveFailClosed(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	repo := initTestGoRepo(t)
+
+	t.Run("must-pass: active who: AI box and kickoff with non-fenced negative caveats", func(t *testing.T) {
+		home := t.TempDir()
+		spawnTestEnableProject(t, home, repo, nil)
+		spawnTestSeedCatalog(t, home)
+
+		allowPlans := []struct {
+			name string
+			id   string
+			body string
+		}{
+			{
+				name: "parenthesized stopping-before who:user and never auto-spawn /fyr-release",
+				id:   "PLAN-2026-12-26-1200-caveat-paren",
+				body: "## Phases\n\n### Phase 2 — Wave 2 (who: AI)\n" +
+					"- [ ] Land Wave 2 slices (stopping before Phase 3 who: user release step; never auto-spawn /fyr-release) — verify: go test ./..., who: AI\n\n" +
+					"### Phase 3 — Release (who: user)\n- [ ] Cut /fyr-release v12.0.0 — who: user\n",
+			},
+			{
+				name: "sentence and clause bounded negative /fyr-release caveats",
+				id:   "PLAN-2026-12-26-1201-caveat-clauses",
+				body: "## Phases\n\n### Phase 2 — Build (who: AI)\n" +
+					"- [ ] Implement guard; never auto-spawn /fyr-release — verify: unit, who: AI\n" +
+					"- [ ] Update docs. Do not run /fyr-release v1.2.3. — verify: fyr check, who: AI\n" +
+					"- [ ] Finalize Wave 2 (do not auto-spawn `/fyr-release`) — verify: unit, who: AI\n" +
+					"- [ ] Complete Phase 2.1 (stopping before Phase 3.1 `who: user` release step; never auto-spawn `/fyr-release`) — verify: unit, who: AI\n",
+			},
+		}
+		for _, tc := range allowPlans {
+			t.Run("plan/"+tc.name, func(t *testing.T) {
+				spawnTestAddPlan(t, home, repo, tc.id, tc.name, tc.body)
+				rec := brain.Record{ID: tc.id, Kind: "plan", Status: "open", Body: tc.body}
+				if got := spawnCheckReferencedPlans([]brain.Record{rec}, []string{tc.id}); got != "" {
+					t.Fatalf("spawnCheckReferencedPlans = %q, want empty (allow)", got)
+				}
+				kickoff := "Execute " + tc.id + " Phase 2 (stopping before Phase 3 who: user release step; never auto-spawn /fyr-release)."
+				if got := spawnCheckHumanOrReleaseGuard(home, repo, kickoff); got != "" {
+					t.Fatalf("spawnCheckHumanOrReleaseGuard = %q, want empty (allow)", got)
+				}
+				res, err := Spawn(ctx, SpawnOptions{
+					Dir: repo, Home: home, StdinPrompt: kickoff,
+					Getenv: spawnTestEnv(nil), DryRun: true,
+				})
+				if err != nil || !res.OK {
+					t.Fatalf("Spawn dry-run want allow, got err=%v res=%+v", err, res)
+				}
+			})
+		}
+
+		allowKickoffs := []string{
+			"Continue Phase 2B (stopping before Phase 3 who: user release step; never auto-spawn /fyr-release).",
+			"Continue Phase 2B. Never auto-spawn /fyr-release.",
+			"Continue Phase 2B; do not run /fyr-release.",
+			"Continue Phase 2B — do not auto-spawn /fyr-release v1.2.3.",
+			"Continue Phase 2B (do not run `/fyr-release`).",
+		}
+		for _, k := range allowKickoffs {
+			if got := spawnCheckHumanOrReleaseGuard(home, repo, k); got != "" {
+				t.Fatalf("kickoff %q guard = %q, want empty (allow)", k, got)
+			}
+		}
+	})
+
+	t.Run("must-fail: positive directives, active who: user owner clauses, fenced /fyr-release, and smuggling", func(t *testing.T) {
+		home := t.TempDir()
+		spawnTestEnableProject(t, home, repo, nil)
+		spawnTestSeedCatalog(t, home)
+
+		failPlans := []struct {
+			name string
+			id   string
+			body string
+			want string
+		}{
+			{
+				name: "active who: user task-box owner clause",
+				id:   "PLAN-2026-12-26-1300-user-owner",
+				body: "## Phases\n\n### Phase 2 — Cutover\n- [ ] Approve production cutover — verify: manual signoff, who: user\n",
+				want: "who: user",
+			},
+			{
+				name: "active who: user task-box owner clause after negative caveat",
+				id:   "PLAN-2026-12-26-1301-user-after-caveat",
+				body: "## Phases\n\n### Phase 2 — Cutover\n- [ ] Approve cutover (stopping before Phase 4 who: user release step; never auto-spawn /fyr-release) — verify: manual, who: user\n",
+				want: "who: user",
+			},
+			{
+				name: "active who: user owner clause after unparenthesized stopping-before with em-dash or double-dash",
+				id:   "PLAN-2026-12-26-1302-user-dash-sep",
+				body: "## Phases\n\n### Phase 2 — Cutover\n- [ ] Approve cutover, stopping before Phase 4 -- verify: manual, who: user\n",
+				want: "who: user",
+			},
+			{
+				name: "active who: user owner clause after verify without comma",
+				id:   "PLAN-2026-12-26-1303-user-verify-nocomma",
+				body: "## Phases\n\n### Phase 2 — Cutover\n- [ ] Approve cutover stopping before Phase 4 verify: manual who: user\n",
+				want: "who: user",
+			},
+			{
+				name: "bare /fyr-release v1.2.3 in active plan phase",
+				id:   "PLAN-2026-12-26-1304-plan-bare-rel",
+				body: "## Phases\n\n### Phase 2 — Ship\n- [ ] Run /fyr-release v1.2.3 — verify: tag pushed, who: AI\n",
+				want: "/fyr-release",
+			},
+			{
+				name: "git tag -a v1.2.3 in active plan phase",
+				id:   "PLAN-2026-12-26-1305-plan-git-tag",
+				body: "## Phases\n\n### Phase 2 — Ship\n- [ ] Tag release with git tag -a v1.2.3 -m release — verify: git tag, who: AI\n",
+				want: "git tag",
+			},
+			{
+				name: "fenced /fyr-release with negative caveat inside open plan exec fence",
+				id:   "PLAN-2026-12-26-1306-plan-fenced-rel",
+				body: "## Phases\n\n### Phase 2 — Build (who: AI)\n- [ ] Run checks — verify: unit, who: AI\n```bash\n# never auto-spawn /fyr-release\n/fyr-release v1.2.3\n```\n",
+				want: "/fyr-release",
+			},
+			{
+				name: "fenced negative-caveat-only /fyr-release inside open plan exec fence still fails closed",
+				id:   "PLAN-2026-12-26-1307-plan-fenced-neg-rel",
+				body: "## Phases\n\n### Phase 2 — Build (who: AI)\n- [ ] Run checks — verify: unit, who: AI\n```sh\nnever auto-spawn /fyr-release\n```\n",
+				want: "/fyr-release",
+			},
+		}
+		for _, tc := range failPlans {
+			t.Run("plan/"+tc.name, func(t *testing.T) {
+				spawnTestAddPlan(t, home, repo, tc.id, tc.name, tc.body)
+				rec := brain.Record{ID: tc.id, Kind: "plan", Status: "open", Body: tc.body}
+				if got := spawnCheckReferencedPlans([]brain.Record{rec}, []string{tc.id}); !strings.Contains(got, tc.want) {
+					t.Fatalf("spawnCheckReferencedPlans = %q, want substring %q", got, tc.want)
+				}
+				kickoff := "Execute " + tc.id + " Phase 2."
+				if got := spawnCheckHumanOrReleaseGuard(home, repo, kickoff); !strings.Contains(got, tc.want) {
+					t.Fatalf("spawnCheckHumanOrReleaseGuard = %q, want substring %q", got, tc.want)
+				}
+				res, err := Spawn(ctx, SpawnOptions{
+					Dir: repo, Home: home, StdinPrompt: kickoff,
+					Getenv: spawnTestEnv(nil), DryRun: true,
+				})
+				if err == nil || res.ExitCode != SpawnExitGuard || res.Code != SpawnCodeReleaseGuard {
+					t.Fatalf("Spawn dry-run want release_guard(4), got exit=%d code=%s err=%v", res.ExitCode, res.Code, err)
+				}
+			})
+		}
+
+		failKickoffs := []struct {
+			name    string
+			kickoff string
+			want    string
+		}{
+			{"bare /fyr-release v1.2.3", "Execute Phase 2. Run /fyr-release v1.2.3.", "/fyr-release"},
+			{"git tag -a v1.2.3", "Execute Phase 2. Run git tag -a v1.2.3 -m release.", "git tag"},
+			{"active who: user owner clause", "Execute Phase 2 — verify: manual, who: user", "who: user"},
+			{"fenced /fyr-release in bash block", "Execute Phase 2.\n```bash\n/fyr-release v1.2.3\n```\n", "/fyr-release"},
+			{"fenced negative caveat /fyr-release in text block", "Execute Phase 2.\n```text\nnever auto-spawn /fyr-release\n```\n", "/fyr-release"},
+			{"tilde-fenced /fyr-release", "Execute Phase 2.\n~~~sh\n/fyr-release v1.2.3\n~~~\n", "/fyr-release"},
+			{"fenced git tag -a v1.2.3", "Execute Phase 2.\n```bash\ngit tag -a v1.2.3 -m rel\n```\n", "git tag"},
+			{"smuggled positive command after stopping-before semicolon", "Execute Phase 2 (stopping before Phase 3; run /fyr-release v1.2.3).", "/fyr-release"},
+			{"smuggled positive command after negative caveat semicolon", "Execute Phase 2; never auto-spawn /fyr-release; run /fyr-release v1.2.3.", "/fyr-release"},
+			{"non-adjacent do not before /fyr-release", "Execute Phase 2; do not skip tests and run /fyr-release v1.2.3.", "/fyr-release"},
+			{"negative /fyr-release followed by git tag", "Execute Phase 2; do not run /fyr-release and git tag -a v1.2.3.", "git tag"},
+			{"positive approve verb inside stopping-before", "Execute Phase 2 (stopping before Phase 3 who: user and approve release).", "who: user"},
+			{"double negation before never auto-spawn", "Execute Phase 2. not never auto-spawn /fyr-release.", "/fyr-release"},
+			{"Open: row inside stopping-before", "Execute Phase 2 (stopping before Phase 3 Open: pick region).", "Open:"},
+			{"Never continuation broken by code fence", "Never:\n```bash\necho ok\n```\n  /fyr-release v1.2.3\n", "/fyr-release"},
+			{"inline triple backticks before /fyr-release", "Execute Phase 2.\n```inline``` /fyr-release v1.2.3\n", "/fyr-release"},
+			{"directive smuggled in fence info string", "Execute Phase 2.\n``` /fyr-release v1.2.3\n```\n", "/fyr-release"},
+			{"newline-split do not run before /fyr-release", "Execute Phase 2. do not run\n/fyr-release v1.2.3\n", "/fyr-release"},
+			{"hyphenated prefix non-stopping before who: user", "Execute Phase 2 non-stopping before Phase 3 who: user release step.", "who: user"},
+		}
+		for _, tc := range failKickoffs {
+			t.Run("kickoff/"+tc.name, func(t *testing.T) {
+				if got := spawnCheckHumanOrReleaseGuard(home, repo, tc.kickoff); !strings.Contains(got, tc.want) {
+					t.Fatalf("spawnCheckHumanOrReleaseGuard(%q) = %q, want substring %q", tc.kickoff, got, tc.want)
+				}
+				res, err := Spawn(ctx, SpawnOptions{
+					Dir: repo, Home: home, StdinPrompt: tc.kickoff,
+					Getenv: spawnTestEnv(nil), DryRun: true,
+				})
+				if err == nil || res.ExitCode != SpawnExitGuard || res.Code != SpawnCodeReleaseGuard {
+					t.Fatalf("Spawn(%q) want release_guard(4), got exit=%d code=%s err=%v", tc.kickoff, res.ExitCode, res.Code, err)
+				}
+			})
 		}
 	})
 }

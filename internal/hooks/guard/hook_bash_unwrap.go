@@ -1,3 +1,13 @@
+// BUG-002 fail-closed parser-differential invariants for internal/hooks/guard:
+//   - POSIX line continuations (\<CR><LF>, \<LF>) elide before quote/backslash
+//     stripping so env -S / sh -c payloads cannot split protected command targets.
+//   - Dynamic/unparsed env & env -S (NAME=VAL after --, lone `-`, wrapper assignToks,
+//     inline expansion/subshell taint) fail closed on protected targets.
+//   - Curl URL decoding composes glob + %XX + substring in one automaton; CURL_HOME/
+//     HOME (.curlrc) taint propagates unless -q/--disable is args[0].
+//   - Ratchets: 35/35 prod files (no new files), <= 600 LOC, <= 15 cognitive
+//     complexity; run `go test -count=1 .` with `go test ./internal/hooks/...`.
+
 package guard
 
 import (
