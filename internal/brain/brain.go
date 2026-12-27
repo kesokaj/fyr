@@ -82,7 +82,7 @@ func Add(o Options, in AddInput) (string, error) {
 	var id string
 	err = s.write(func(c *sql.Conn) error {
 		var werr error
-		id, werr = insertRecord(c, s, in, status, title, body, project, prov, now)
+		id, werr = insertRecord(c, s, o.Home, in, status, title, body, project, prov, now)
 		return werr
 	})
 	if err != nil {
@@ -91,13 +91,13 @@ func Add(o Options, in AddInput) (string, error) {
 	return id, nil
 }
 
-func insertRecord(c *sql.Conn, s *session, in AddInput, status, title, body, project, prov string, now time.Time) (string, error) {
+func insertRecord(c *sql.Conn, s *session, home string, in AddInput, status, title, body, project, prov string, now time.Time) (string, error) {
 	ctx := context.Background()
 	id := in.ID
 	if id == "" {
 		allocTitle := title
 		if in.Kind == "proposal" {
-			allocTitle = proposalAllocTitle(Record{Title: title, Body: body, Project: project})
+			allocTitle = proposalAllocTitle(Record{Title: title, Body: body, Project: project}, home)
 		}
 		var err error
 		if id, err = s.allocate(c, in.Kind, allocTitle, now); err != nil {

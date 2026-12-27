@@ -5,19 +5,21 @@ the `DEPLOY-gcp` record § Operate. Flags were checked against gcloud 587
 (`uptime create` and `policies create` are GA; `channels create` exists in the beta component
 only, `gcloud components install beta`, or as an apt package on Linux).
 
-## Uptime check on /healthz
+## Uptime check on /health
 
 ```bash
 URL="$(gcloud run services describe "${SERVICE}" --region "${REGION}" --format 'value(status.url)')"
 HOST="${URL#https://}"
-gcloud monitoring uptime create "${SERVICE}-healthz" \
+gcloud monitoring uptime create "${SERVICE}-health" \
   --resource-type=uptime-url --resource-labels="host=${HOST},project_id=${PROJECT}" \
-  --protocol=https --path=/healthz --period=5 --timeout=10 --status-classes=2xx
+  --protocol=https --path=/health --period=5 --timeout=10 --status-classes=2xx
 ```
 
-A public service answers the probe directly. An IAM-gated service returns 403 to the probe,
-which is correct and useless: probe a public `/healthz` route only when the project has one,
-otherwise alert on the metrics below (the 5xx rate and `instance_count` cover a dead service).
+A public service answers the probe directly (avoid `/healthz` on Cloud Run: GFE intercepts
+`/healthz` and `/*z` paths on external `*.run.app` HTTPS ingress and returns `404`). An
+IAM-gated service returns 403 to the probe, which is correct and useless: probe a public
+`/health` route only when the project has one, otherwise alert on the metrics below (the
+5xx rate and `instance_count` cover a dead service).
 
 ## Notification channel (once per project)
 

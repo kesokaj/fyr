@@ -307,7 +307,7 @@ func ProposeAll(home, project string, ps []Proposal, now time.Time) ([]string, e
 		ids = nil
 		for _, p := range ps {
 			r := normalize(Record{Title: p.Title, Body: p.Body, Project: project})
-			id, err := s.allocate(c, "proposal", proposalAllocTitle(r), now)
+			id, err := s.allocate(c, "proposal", proposalAllocTitle(r, home), now)
 			if err != nil {
 				return err
 			}

@@ -3,14 +3,17 @@
 The runtime image is distroless: no shell, no `curl`, no `wget`. A health check must
 therefore be either the binary itself or an HTTP probe from outside the container.
 
-## 1. The `/healthz` handler
+## 1. The `/health` handler
 
-Every service exposes it; `cloud-run-deploy` verifies a release by hitting it.
+Every service exposes `GET /health` (or `/ready`); `cloud-run-deploy` verifies a release by
+hitting it. Avoid `/healthz` on Cloud Run: Google Frontend (GFE) reserves `/healthz` and
+`/*z` paths on external `*.run.app` HTTPS ingress and returns a GFE `404` before reaching
+the container.
 
 ```go
-mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
+mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
     // Liveness only: no downstream calls. A readiness check that pings the DB
-    // belongs on a separate path (/readyz) so a slow dependency cannot restart the pod.
+    // belongs on a separate path (/ready) so a slow dependency cannot restart the pod.
     w.WriteHeader(http.StatusOK)
     _, _ = w.Write([]byte("ok"))
 })
@@ -24,8 +27,8 @@ The binary probes itself, so the check works on `distroless/static`:
 // in cmd/<app>/main.go, before the server starts
 if len(os.Args) > 1 && os.Args[1] == "-healthcheck" {
     port := cmp.Or(os.Getenv("PORT"), "8080")
-    resp, err := http.Get("http://127.0.0.1:" + port + "/healthz")
-    if err != nil || resp.StatusCode/100 != 2 { // any 2xx: the golang skill's /healthz answers 204
+    resp, err := http.Get("http://127.0.0.1:" + port + "/health")
+    if err != nil || resp.StatusCode/100 != 2 { // any 2xx: the golang skill's health endpoint may answer 204
         os.Exit(1)
     }
     os.Exit(0)
@@ -38,9 +41,9 @@ HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
 ```
 
 Cloud Run ignores `HEALTHCHECK`; it has its own HTTP startup and liveness probes,
-set at deploy time with the `--startup-probe httpGet.path=/healthz` flag the
+set at deploy time with the `--startup-probe httpGet.path=/health` flag the
 `cloud-run-deploy` skill puts on every deploy (and `--liveness-probe` the same way; a
-failed liveness probe SIGKILLs the container, which is why `/healthz` makes no
+failed liveness probe SIGKILLs the container, which is why `/health` makes no
 downstream calls). The Dockerfile line is for local Docker and compose.
 
 ## 3. Compose `healthcheck` for the app service

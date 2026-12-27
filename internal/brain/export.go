@@ -313,15 +313,15 @@ func encodeTrail(rows []Record) ([]byte, error) {
 
 const externalRepoPlaceholder = "<external-repo>"
 
-func syncTodoAnonymizeExternalSummary(summary string, r Record, scope, repoID string) string {
+func syncTodoAnonymizeExternalSummary(summary string, r Record, scope, repoID, home string) string {
 	proj := strings.TrimSpace(r.Project)
 	if summary == "" || proj == "" || proj == search.GlobalWorkspace || syncTodoProjectMatch(r, scope, repoID) {
 		return summary
 	}
-	return anonymizeProjectPathAndBase(summary, proj, externalRepoPlaceholder)
+	return anonymizeProjectPathAndBase(summary, proj, home, externalRepoPlaceholder)
 }
 
-func proposalAllocTitle(r Record) string {
+func proposalAllocTitle(r Record, home string) string {
 	proj := strings.TrimSpace(r.Project)
 	if proj == "" || proj == search.GlobalWorkspace || trail.HasHarnessTree(proj) {
 		return r.Title
@@ -330,15 +330,18 @@ func proposalAllocTitle(r Record) string {
 	if target != "harness" {
 		return r.Title
 	}
-	return anonymizeProjectPathAndBase(r.Title, proj, "external-repo")
+	return anonymizeProjectPathAndBase(r.Title, proj, home, "external-repo")
 }
 
-func anonymizeProjectPathAndBase(s, proj, repl string) string {
+func anonymizeProjectPathAndBase(s, proj, home, repl string) string {
 	clean := filepath.Clean(proj)
 	if strings.ContainsRune(clean, filepath.Separator) || strings.ContainsRune(clean, '/') {
 		s = replaceWholeTokenFold(s, clean, repl)
 		if slash := filepath.ToSlash(clean); slash != clean {
 			s = replaceWholeTokenFold(s, slash, repl)
+		}
+		for _, tilde := range externalProjectTildeVariants(clean, home) {
+			s = replaceWholeTokenFold(s, tilde, repl)
 		}
 	}
 	base := filepath.Base(clean)
@@ -346,6 +349,40 @@ func anonymizeProjectPathAndBase(s, proj, repl string) string {
 		return s
 	}
 	return replaceWholeTokenFold(s, base, repl)
+}
+
+func externalProjectTildeVariants(cleanProj, home string) []string {
+	var roots []string
+	addRoot := func(dir string) {
+		dir = strings.TrimSpace(dir)
+		if dir == "" {
+			return
+		}
+		c := filepath.Clean(dir)
+		roots = append(roots, c)
+		if resolved, err := filepath.EvalSymlinks(c); err == nil && resolved != c {
+			roots = append(roots, filepath.Clean(resolved))
+		}
+	}
+	addRoot(home)
+	if uh, err := os.UserHomeDir(); err == nil {
+		addRoot(uh)
+	}
+	var out []string
+	seen := map[string]bool{}
+	for _, r := range roots {
+		rel, err := filepath.Rel(r, cleanProj)
+		if err != nil || rel == "" || rel == "." || strings.HasPrefix(rel, "..") {
+			continue
+		}
+		for _, cand := range []string{"~/" + rel, "~/" + filepath.ToSlash(rel)} {
+			if !seen[cand] {
+				seen[cand] = true
+				out = append(out, cand)
+			}
+		}
+	}
+	return out
 }
 
 func wholeTokenFoldAt(s string, i int, token string) (int, bool) {

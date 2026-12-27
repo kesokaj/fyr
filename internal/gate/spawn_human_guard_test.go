@@ -226,6 +226,24 @@ func TestSpawnReleaseGuardNegativeCaveatAllowAndPositiveFailClosed(t *testing.T)
 				body: "## Phases\n\n### Phase 2 — Build (who: AI)\n- [ ] Run checks — verify: unit, who: AI\n```sh\nnever auto-spawn /fyr-release\n```\n",
 				want: "/fyr-release",
 			},
+			{
+				name: "fenced who: user inside open plan exec fence fails closed",
+				id:   "PLAN-2026-12-26-1308-plan-fenced-user",
+				body: "## Phases\n\n### Phase 2 — Build (who: AI)\n- [ ] Run checks — verify: unit, who: AI\n```sh\n# who: user\n```\n",
+				want: "who: user",
+			},
+			{
+				name: "unclosed non-exec fence hiding who: user in open plan fails closed",
+				id:   "PLAN-2026-12-26-1309-plan-unclosed-nonexec",
+				body: "## Phases\n\n### Phase 2 — Build (who: AI)\n- [ ] Run checks — verify: unit, who: AI\n```markdown\n- [ ] Approve — who: user\n",
+				want: "who: user",
+			},
+			{
+				name: "unclosed fence hiding Open: row in decisions fails closed",
+				id:   "PLAN-2026-12-26-1310-plan-unclosed-open",
+				body: "## Decisions\n```markdown\nOpen: decide hosting region\n## Phases\n\n### Phase 2 — Build (who: AI)\n- [ ] Run checks — verify: unit, who: AI\n",
+				want: "Open:",
+			},
 		}
 		for _, tc := range failPlans {
 			t.Run("plan/"+tc.name, func(t *testing.T) {
@@ -282,6 +300,13 @@ func TestSpawnReleaseGuardNegativeCaveatAllowAndPositiveFailClosed(t *testing.T)
 			{"double negation don't stop before who: user", "Don't stop before Phase 3 who: user.", "who: user"},
 			{"double negation never stop before who: user", "Never stop before Phase 3 who: user.", "who: user"},
 			{"double negation without stopping before who: user", "Proceed without stopping before Phase 3 who: user.", "who: user"},
+			{"newline-split double negation don't before stop before who: user", "Don't\nstop before Phase 3 who: user.", "who: user"},
+			{"newline-split double negation never before stop before who: user", "Never\nstop before Phase 3 who: user.", "who: user"},
+			{"newline-split double negation without before stopping before who: user", "Proceed without\nstopping before Phase 3 who: user.", "who: user"},
+			{"tab-dash separator before who: user", "- [ ] Task stopping before Phase 4\t- who: user", "who: user"},
+			{"asymmetric dash separator before who: user", "- [ ] Task stopping before Phase 4 -who: user", "who: user"},
+			{"colon-only fence info string hiding who:user", "Execute Phase 2.\n```who:user\n```\n", "who: user"},
+			{"colon-only fence info string hiding Open:", "Execute Phase 2.\n```Open:\n```\n", "Open:"},
 		}
 		for _, tc := range failKickoffs {
 			t.Run("kickoff/"+tc.name, func(t *testing.T) {

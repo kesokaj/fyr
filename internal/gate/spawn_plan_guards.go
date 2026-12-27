@@ -95,8 +95,8 @@ func spawnCheckReferencedPlans(plans []brain.Record, ids []string) string {
 		if reason := spawnHumanOrReleaseReason(stripNegativeGuardCaveats(stripNeverClauses(prose))); reason != "" {
 			return fmt.Sprintf("referenced open plan %s next open phase targets %s", p.ID, reason)
 		}
-		if spawnReleaseDirectiveRe.MatchString(fenced) {
-			return fmt.Sprintf("referenced open plan %s next open phase targets /fyr-release or git tag", p.ID)
+		if reason := spawnHumanOrReleaseReason(fenced); reason != "" {
+			return fmt.Sprintf("referenced open plan %s next open phase targets %s", p.ID, reason)
 		}
 	}
 	return ""
@@ -131,7 +131,7 @@ func spawnSplitFences(text string) (prose, fenced string) {
 		if ch, n, ok := spawnIsFenceOpen(trimmed); ok {
 			fenceChar, fenceLen = ch, n
 			proseLines = append(proseLines, "")
-			if info := strings.TrimSpace(trimmed[n:]); strings.ContainsAny(info, " \t/") {
+			if info := strings.TrimSpace(trimmed[n:]); info != "" {
 				fencedLines = append(fencedLines, info)
 			}
 			continue
@@ -217,12 +217,15 @@ func spawnNegClauseBoundaryOK(s string, start, end int) bool {
 
 func spawnStopBeforeCutoff(clause string) int {
 	cut := -1
-	for _, sep := range []string{"--", " - "} {
-		if idx := strings.Index(clause, sep); idx >= 0 && (cut < 0 || idx < cut) {
-			cut = idx
-		}
+	if idx := strings.Index(clause, "--"); idx >= 0 {
+		cut = idx
 	}
 	for i := 0; i < len(clause); i++ {
+		if (clause[i] == ' ' || clause[i] == '\t') && i+1 < len(clause) && clause[i+1] == '-' {
+			if cut < 0 || i < cut {
+				cut = i
+			}
+		}
 		if clause[i] != ':' {
 			continue
 		}
@@ -239,7 +242,7 @@ func spawnStopBeforeCutoff(clause string) int {
 }
 
 func spawnPrecededByNegation(prefix string) bool {
-	trimmed := strings.TrimRight(prefix, " \t")
+	trimmed := strings.TrimRight(prefix, " \t\r\n")
 	if trimmed == "" || len(trimmed) == len(prefix) {
 		return false
 	}
@@ -301,14 +304,16 @@ func spawnPlanCheckboxDigest(home, topRoot string) string {
 }
 
 func spawnNonFenceLines(body string) []string {
-	var out []string
+	var out, pending []string
 	var fenceChar byte
 	fenceLen := 0
 	for _, line := range strings.Split(strings.ReplaceAll(body, "\r\n", "\n"), "\n") {
 		trimmed := strings.TrimSpace(line)
 		if fenceLen > 0 {
 			if spawnIsFenceClose(trimmed, fenceChar, fenceLen) {
-				fenceLen = 0
+				fenceLen, pending = 0, nil
+			} else {
+				pending = append(pending, trimmed)
 			}
 			continue
 		}
@@ -317,6 +322,9 @@ func spawnNonFenceLines(body string) []string {
 			continue
 		}
 		out = append(out, trimmed)
+	}
+	if fenceLen > 0 && len(pending) > 0 {
+		out = append(out, pending...)
 	}
 	return out
 }
@@ -356,6 +364,7 @@ func spawnFenceIsExec(trimmed string, fenceLen int) bool {
 type spawnPhaseScan struct {
 	h2Prose, h3Prose   []string
 	h2Fenced, h3Fenced []string
+	pendingNonExec     []string
 	inH3, hasOpen      bool
 	openLevel          int
 	fenceChar          byte
@@ -419,19 +428,21 @@ func (s *spawnPhaseScan) onLine(trimmed string) {
 func (s *spawnPhaseScan) step(trimmed string) bool {
 	if s.fenceLen > 0 {
 		if spawnIsFenceClose(trimmed, s.fenceChar, s.fenceLen) {
-			s.fenceLen, s.fenceExec = 0, false
+			s.fenceLen, s.fenceExec, s.pendingNonExec = 0, false, nil
 			s.appendLine("", false)
 			return false
 		}
 		if s.fenceExec {
 			s.appendLine(trimmed, true)
+		} else {
+			s.pendingNonExec = append(s.pendingNonExec, trimmed)
 		}
 		return false
 	}
 	if ch, n, ok := spawnIsFenceOpen(trimmed); ok {
 		s.fenceChar, s.fenceLen, s.fenceExec = ch, n, spawnFenceIsExec(trimmed, n)
 		s.appendLine("", false)
-		if info := strings.TrimSpace(trimmed[n:]); strings.ContainsAny(info, " \t/") {
+		if info := strings.TrimSpace(trimmed[n:]); info != "" {
 			s.appendLine(info, true)
 		}
 		return false
@@ -446,6 +457,12 @@ func (s *spawnPhaseScan) step(trimmed string) bool {
 func (s *spawnPhaseScan) result() (string, string) {
 	if !s.hasOpen {
 		return "", ""
+	}
+	if s.fenceLen > 0 && len(s.pendingNonExec) > 0 {
+		for _, ln := range s.pendingNonExec {
+			s.appendLine(ln, true)
+		}
+		s.pendingNonExec = nil
 	}
 	prose := append(append([]string{}, s.h2Prose...), s.h3Prose...)
 	fenced := append(append([]string{}, s.h2Fenced...), s.h3Fenced...)

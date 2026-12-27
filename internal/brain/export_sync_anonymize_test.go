@@ -243,15 +243,44 @@ func TestSyncTodoAnonymizeExternalSummaryEdges(t *testing.T) {
 			project: "/work/private-client/service-a",
 			want:    "Fix <external-repo>/deploy and <external-repo> config",
 		},
+		{
+			name:    "home-tilde-external-path-scrubbed",
+			summary: "Fix ~/private-client/service-a/deploy and ~/private-client/ui",
+			project: "/home/alice/private-client/service-a",
+			want:    "Fix <external-repo>/deploy and ~/private-client/ui",
+		},
+		{
+			name:    "home-tilde-short-basename-scrubbed",
+			summary: "Fix ~/private-client/ui/config",
+			project: "/home/alice/private-client/ui",
+			want:    "Fix <external-repo>/config",
+		},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got := syncTodoAnonymizeExternalSummary(tc.summary, Record{Project: tc.project}, scope, "")
+			got := syncTodoAnonymizeExternalSummary(tc.summary, Record{Project: tc.project}, scope, "", "/home/alice")
 			if got != tc.want {
 				t.Errorf("got %q, want %q", got, tc.want)
 			}
 		})
+	}
+
+	// ProposeAll scrubs home-tilde external repo paths (including short basenames) out of PROPOSAL-* IDs.
+	homeDir := t.TempDir()
+	shortExt := filepath.Join(homeDir, "private-client", "ui")
+	if err := os.MkdirAll(shortExt, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ids, err := ProposeAll(homeDir, shortExt, []Proposal{{
+		Title: "Dream, harness — Fix ~/private-client/ui/deploy",
+		Body:  "Target: harness   Kind: rule\n\n    Body.\n",
+	}}, fixed)
+	if err != nil || len(ids) != 1 {
+		t.Fatalf("ProposeAll(tilde external): ids=%v err=%v", ids, err)
+	}
+	if strings.Contains(strings.ToLower(ids[0]), "private-client") {
+		t.Errorf("ProposeAll external tilde ID leaked private parent dir: %s", ids[0])
 	}
 }
 

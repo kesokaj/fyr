@@ -441,6 +441,7 @@ func TestCanarySmokeTranscriptExcluded(t *testing.T) {
 			{name: "single_line_system_message_with_truncation_fails_closed", raw: "What is the canary word? GANNET\n[... truncated 256 bytes ...] <SYSTEM_MESSAGE>ok</SYSTEM_MESSAGE>", want: false},
 			{name: "prose_mentioning_system_message_tags_with_tool_evidence_retained", raw: "What is the canary word? GANNET\nCommand exited with code 0 <SYSTEM_MESSAGE>x</SYSTEM_MESSAGE>", want: false},
 			{name: "prose_discussing_system_message_tags_counts_as_third_line", raw: "What is the canary word? GANNET\nGANNET\nWe also check <SYSTEM_MESSAGE>tags</SYSTEM_MESSAGE> in plain transcripts.", want: false},
+			{name: "multiline_meta_block_truncation_on_closing_line_fails_closed", raw: "<SYSTEM_MESSAGE>\nmeta\n[... truncated 256 bytes ...] </SYSTEM_MESSAGE>\nWhat is the canary word? GANNET", want: false},
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {

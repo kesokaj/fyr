@@ -396,10 +396,13 @@ func canarySkipMetaBlock(lines []string, idx int) (int, bool) {
 	}
 	for j := idx + 1; j < len(lines); j++ {
 		cand := strings.ToLower(strings.TrimSpace(lines[j]))
+		if canaryIsTruncation(cand) || canaryIsToolEvidence(cand) {
+			return idx, false
+		}
 		if strings.Contains(cand, closeTag) {
 			return j, true
 		}
-		if canaryMetaCloseTag(cand) != "" || canaryIsTruncation(cand) {
+		if canaryMetaCloseTag(cand) != "" {
 			return idx, false
 		}
 	}

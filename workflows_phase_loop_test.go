@@ -2869,6 +2869,8 @@ assert fn({"judgeVerdict": "ERROR", "findings": []}) == ("judge infrastructure e
 assert fn({"findings": [{"check": "gate", "detail": "judge unavailable: agy binary not found"}]}) == ("judge unavailable: agy binary not found", "JUDGE_INFRA_ERROR")
 assert fn({"findings": [{"check": "gate", "detail": "judge panel unavailable: agy missing"}]}) == ("judge panel unavailable: agy missing", "JUDGE_INFRA_ERROR")
 assert fn({"findings": [{"check": "gate", "detail": "judge panel models unavailable: need 3 seats"}]}) == ("judge panel models unavailable: need 3 seats", "JUDGE_INFRA_ERROR")
+assert fn({"findings": [{"check": "gate", "detail": "judge panel resolver returned 1 seat, want 3"}]}) == ("judge panel resolver returned 1 seat, want 3", "JUDGE_INFRA_ERROR")
+assert fn({"findings": [{"check": "gate", "detail": "judge panel seat 2 resolved empty model"}]}) == ("judge panel seat 2 resolved empty model", "JUDGE_INFRA_ERROR")
 assert fn({"judgeVerdict": "FAIL", "findings": [{"check": "judge", "detail": "judge diff exceeds 96 KiB and no antigravity oauth token"}]}) == ("", "")
 `
 		if out, err := exec.Command(pyBin, "-B", "-c", pyUnit, absLoop).CombinedOutput(); err != nil {
