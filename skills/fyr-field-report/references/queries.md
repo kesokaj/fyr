@@ -479,4 +479,4 @@ esac
 git status --short
 ```
 
-If the gate exits `1`, fix every reported hit across all 4 files in `$BUNDLE` and re-run Section 5 until it exits `0`.
+If the gate exits `1`, fix every reported hit across all generated files in `$BUNDLE` and re-run Section 5 until it exits `0`.

@@ -122,7 +122,7 @@ Run the read-only disk and log commands from [references/queries.md](references/
 
 ## Step 5: Scrub Into `$BUNDLE` & Verify Zero Leaks (Fail-Closed Hard Gate)
 
-Transform the staged files in `$RAW_DIR` into scrubbed outputs under `$BUNDLE` (`report-30d.md`, `report-30d.json`, `report-alltime.md`), write `$BUNDLE/summary.md` following Step 6, and pass every check below before declaring `$BUNDLE` ready:
+Transform the staged files in `$RAW_DIR` into scrubbed outputs under `$BUNDLE` (`report-30d.md`, `report-30d.json`, `report-alltime.md` when `~/.config/fyr/metrics.db` is present), write `$BUNDLE/summary.md` following Step 6, and pass every check below across all generated files in `$BUNDLE` before declaring `$BUNDLE` ready:
 
 1. **Unified deterministic repository aliases:** Use the single canonical table in `"$RAW_DIR/repo-map.tsv"` (never placed inside `$BUNDLE`), where active repos are ordered deterministically by `sessions DESC, project_root ASC` (followed by any 0-session active repos ordered by `root ASC`), so `repo-A` is always the primary workload repo across `summary.md`, `report-30d.md`, `report-30d.json`, and `report-alltime.md`. Replace longest paths first, then basenames, git remote URLs, and `repo_id` consistently; collapse non-existent or ephemeral roots to `<ghost-path>`.
 2. **Usernames & absolute home paths:** Replace `$HOME`, `/home/<user>`, `/Users/<user>`, and `$USER` (case-insensitively) with `<HOME>` / `<USER>`.
@@ -149,4 +149,4 @@ Structure `$BUNDLE/summary.md` with these sections:
 6. **Scrubbed Log Excerpts (`auto.log` / `dream.log`):** deduplicated halt/error counts and redacted sample lines.
 7. **Anonymization Receipt:** count of aliases (`repo-A`..`repo-N`), ghost paths collapsed, post-scrub leak gate (`PASS`, `0 hits`, `exit 0`), JSON validity (`PASS`), staging cleanup (`$RAW_DIR` removed), read-only check (`PASS`).
 
-Finish by printing the bundle path (`$BUNDLE`), the 4 generated filenames, the top P0/P1 findings, and confirmation that the fail-closed post-scrub verification gate passed with `exit 0` so the operator can share the bundle back to the `fyr` repository.
+Finish by printing the bundle path (`$BUNDLE`), all generated filenames, the top P0/P1 findings, and confirmation that the fail-closed post-scrub verification gate passed with `exit 0` so the operator can share the bundle back to the `fyr` repository.
