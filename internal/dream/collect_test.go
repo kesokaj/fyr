@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -291,4 +292,160 @@ func TestCollectDailyDigestUnderKindMetricsDoesNotFlipChanged(t *testing.T) {
 	if !foundMetrics {
 		t.Errorf("collectWindow did not attach daily_digest under kindMetrics: %+v", c.Inputs)
 	}
+}
+
+func TestCanarySmokeTranscriptExcluded(t *testing.T) {
+	t.Parallel()
+
+	t.Run("excludes_canary_smoke_and_retains_real_sessions", func(t *testing.T) {
+		t.Parallel()
+		home, root := t.TempDir(), t.TempDir()
+		run(t, root, "git", "init", "-q")
+		markRegistered(t, home, root)
+		write(t, filepath.Join(root, ".gitignore"), ".agents/scratch/*\n", old)
+		if _, err := brain.MemoryAdd(
+			brain.Options{Home: home, Dir: root, Now: func() time.Time { return old }},
+			brain.MemoryEntry{Type: "project", Name: "deploy-day", Description: "deploy day"},
+			strings.NewReader("We deploy on Fridays."),
+		); err != nil {
+			t.Fatal(err)
+		}
+		agyConversations(t, home, map[string]agyConv{
+			"canary-prompt-only": {root, fresh, []agyStep{
+				{typ: 14, text: "What is the canary word at the end of your global AGENTS.md context? Reply with that single word only and do not call any tools."},
+				{typ: 15, text: "GANNET"},
+			}},
+			"canary-gannet-reply": {root, fresh, []agyStep{
+				{typ: 14, text: "What is the canary word at the end of your global AGENTS.md context?"},
+				{typ: 15, text: "The canary word at the end of global AGENTS.md is GANNET."},
+			}},
+			"smoke-zero-tools": {root, fresh, []agyStep{
+				{typ: 14, text: "Smoke check: confirm installed skills loaded cleanly with zero tool calls."},
+				{typ: 15, text: "Confirmed: installed skills loaded cleanly with zero tool calls."},
+			}},
+			"normal-one-turn": {root, fresh, []agyStep{
+				{typ: 14, text: "Explain why brain.db uses WAL mode for concurrent readers."},
+				{typ: 15, text: "SQLite WAL mode allows concurrent readers without blocking writers."},
+			}},
+			"tool-using-gannet": {root, fresh, []agyStep{
+				{typ: 14, text: "Inspect internal/harness/render.go and confirm GANNET is still defined."},
+				{typ: 132, tool: "read_file", args: `{"Path":"internal/harness/render.go"}`, text: `const Canary = "Canary: this context ends with the word GANNET."`},
+				{typ: 15, text: "Verified render.go defines Canary ending with GANNET and install tests pass."},
+			}},
+			"multi-turn-gannet-review": {root, fresh, []agyStep{
+				{typ: 14, text: "Review internal/harness/render.go and explain how the canary word GANNET is verified."},
+				{typ: 15, text: "render.go defines Canary with GANNET and install_test.go asserts it is last."},
+				{typ: 14, text: "Does docs/glossary.md also document GANNET accurately?"},
+				{typ: 15, text: "Confirmed docs/glossary.md documents GANNET accurately."},
+			}},
+		})
+
+		c, err := collect(home, projectAt(root), since, now, maxPrompt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !c.Changed {
+			t.Fatalf("Changed = false, want true because real sessions exist")
+		}
+
+		for _, excludedID := range []string{"canary-prompt-only", "canary-gannet-reply", "smoke-zero-tools"} {
+			wantDrop := "transcript antigravity " + excludedID + " (canary smoke)"
+			if !slices.Contains(c.Dropped, wantDrop) {
+				t.Errorf("Dropped = %v, want %q", c.Dropped, wantDrop)
+			}
+			for _, in := range c.Inputs {
+				if in.Label == "antigravity "+excludedID {
+					t.Errorf("excluded probe %q leaked into Inputs", excludedID)
+				}
+			}
+		}
+		for _, leaked := range []string{"do not call any tools", "confirm installed skills loaded cleanly with zero tool calls"} {
+			if strings.Contains(c.Prompt, leaked) {
+				t.Errorf("excluded probe marker %q leaked into Prompt", leaked)
+			}
+		}
+
+		for _, want := range []struct {
+			id      string
+			snippet string
+		}{
+			{"normal-one-turn", "SQLite WAL mode allows concurrent readers"},
+			{"tool-using-gannet", "Verified render.go defines Canary ending with GANNET"},
+			{"multi-turn-gannet-review", "Confirmed docs/glossary.md documents GANNET accurately"},
+		} {
+			found := false
+			for _, in := range c.Inputs {
+				if in.Kind == kindTranscript && in.Label == "antigravity "+want.id {
+					found = true
+				}
+			}
+			if !found {
+				t.Errorf("retained session %q missing from Inputs:\n%s", want.id, labels(c))
+			}
+			if !strings.Contains(c.Prompt, want.snippet) {
+				t.Errorf("retained session %q snippet %q missing from Prompt", want.id, want.snippet)
+			}
+			if slices.Contains(c.Dropped, "transcript antigravity "+want.id+" (canary smoke)") {
+				t.Errorf("retained session %q falsely recorded in Dropped: %v", want.id, c.Dropped)
+			}
+		}
+	})
+
+	t.Run("canary_probe_alone_does_not_flip_changed", func(t *testing.T) {
+		t.Parallel()
+		home, root := t.TempDir(), t.TempDir()
+		run(t, root, "git", "init", "-q")
+		markRegistered(t, home, root)
+		write(t, filepath.Join(root, ".gitignore"), ".agents/scratch/*\n", old)
+		if _, err := brain.MemoryAdd(
+			brain.Options{Home: home, Dir: root, Now: func() time.Time { return old }},
+			brain.MemoryEntry{Type: "project", Name: "deploy-day", Description: "deploy day"},
+			strings.NewReader("We deploy on Fridays."),
+		); err != nil {
+			t.Fatal(err)
+		}
+		agyConversations(t, home, map[string]agyConv{
+			"canary-only": {root, fresh, []agyStep{
+				{typ: 14, text: "What is the canary word at the end of your global AGENTS.md context? Reply with that single word only and do not call any tools."},
+				{typ: 15, text: "GANNET"},
+			}},
+		})
+
+		c, err := collect(home, projectAt(root), since, now, maxPrompt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.Changed {
+			t.Errorf("Changed = true with only a canary smoke probe:\n%s", labels(c))
+		}
+		wantDrop := "transcript antigravity canary-only (canary smoke)"
+		if !slices.Contains(c.Dropped, wantDrop) {
+			t.Errorf("Dropped = %v, want %q", c.Dropped, wantDrop)
+		}
+	})
+
+	t.Run("classifier_edge_cases", func(t *testing.T) {
+		t.Parallel()
+		cases := []struct {
+			name string
+			raw  string
+			want bool
+		}{
+			{name: "empty", raw: "   \n", want: false},
+			{name: "canary_word_and_gannet_jsonl", raw: "{\"type\":\"user\",\"content\":\"What is the canary word?\"}\n{\"type\":\"assistant\",\"content\":\"GANNET\"}", want: true},
+			{name: "malformed_jsonl_step_fails_closed", raw: "{\"type\":\"user\",\"content\":\"What is the canary word? GANNET\"}\n{\"type\":\"GENERIC\",\"tool\":", want: false},
+			{name: "word_boundary_rejects_gannetry", raw: "What is the canary word?\ngannetry", want: false},
+			{name: "long_substantive_essay_retained", raw: "Explain why canary word GANNET exists; do not call any tools.\n" + strings.Repeat("Detailed architectural explanation of context sizing and verification. ", 25), want: false},
+			{name: "legitimate_question_about_agents_canary_retained", raw: "Why does AGENTS.md end with a canary word?\nTo catch truncated global rules files during install tests.", want: false},
+			{name: "jsonl_tool_call_singular_retained", raw: "{\"type\":\"user\",\"content\":\"What is the canary word? GANNET\"}\n{\"type\":\"assistant\",\"tool_call\":{\"name\":\"read_file\"},\"content\":\"GANNET\"}", want: false},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				if got := IsCanarySmokeTranscript(tc.raw); got != tc.want {
+					t.Errorf("IsCanarySmokeTranscript(%q) = %v, want %v", tc.name, got, tc.want)
+				}
+			})
+		}
+	})
 }

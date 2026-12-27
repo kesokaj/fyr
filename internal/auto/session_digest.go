@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/kesokaj/fyr/internal/dream"
 	"github.com/kesokaj/fyr/internal/redact"
 	"github.com/kesokaj/fyr/internal/trail"
 )
@@ -44,7 +45,11 @@ func (r *run) sessionDigestFor(c convSource) SessionDigest {
 			return d
 		}
 	}
-	d := buildSessionDigest(id, c.label, c.text)
+	redacted := redactDigestInput(c.text)
+	if dream.IsCanarySmokeTranscript(redacted) {
+		return SessionDigest{}
+	}
+	d := buildRedactedSessionDigest(id, c.label, redacted)
 	if r.sweepCache != nil {
 		if r.sweepCache.digests == nil {
 			r.sweepCache.digests = map[string]SessionDigest{}
@@ -58,8 +63,16 @@ func (r *run) sessionDigestFor(c convSource) SessionDigest {
 // buildSessionDigest extracts a bounded summary from JSONL or plain-text
 // conversation content.
 func buildSessionDigest(id, label, raw string) SessionDigest {
+	redacted := redactDigestInput(raw)
+	if dream.IsCanarySmokeTranscript(redacted) {
+		return SessionDigest{}
+	}
+	return buildRedactedSessionDigest(id, label, redacted)
+}
+
+func buildRedactedSessionDigest(id, label, redacted string) SessionDigest {
 	w := digestWalker{d: SessionDigest{ID: id, Label: label}}
-	walkDigestLines(redactDigestInput(raw), w.ingestLine)
+	walkDigestLines(redacted, w.ingestLine)
 	if w.d.Request == "" && w.d.Outcome != "" {
 		w.d.Request = w.d.Outcome
 	}
@@ -559,6 +572,9 @@ func appendUniqueBounded(list []string, val string, maxItems, maxBytes int) []st
 
 // Format renders a compact Markdown digest section for learning inputs.
 func (d SessionDigest) Format() string {
+	if d.ID == "" && d.Label == "" && d.Request == "" && len(d.Actions) == 0 && len(d.Decisions) == 0 && len(d.Errors) == 0 && d.Outcome == "" {
+		return ""
+	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "## Conversation %s\n### SessionDigest (%s)\n", oneLine(d.Label), oneLine(d.ID))
 	if d.Request != "" {

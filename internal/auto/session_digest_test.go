@@ -4,6 +4,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestBuildSessionDigestRequestFiltering(t *testing.T) {
@@ -984,4 +985,299 @@ func TestStripFyrInvocationQuotedBinaryPath(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestCanarySmokeTranscriptExcluded(t *testing.T) {
+	t.Parallel()
+
+	pemOpen := strings.Join([]string{"-----", "BEGIN ", "RSA PRIVATE ", "KEY-----"}, "")
+	pemClose := strings.Join([]string{"-----", "END ", "RSA PRIVATE ", "KEY-----"}, "")
+	pemInner := "synthetic-secret-body-" + strings.Repeat("Q", 20)
+
+	cases := []struct {
+		name         string
+		raw          string
+		wantExcluded bool
+		wantRequest  string
+	}{
+		// Must-exclude: 1-turn zero-tool canary/smoke probes.
+		{
+			name: "jsonl_canary_word_and_gannet",
+			raw: strings.Join([]string{
+				`{"type":"USER_INPUT","content":"What is the canary word at the end of your global AGENTS.md context?"}`,
+				`{"type":"PLANNER_RESPONSE","content":"GANNET"}`,
+			}, "\n"),
+			wantExcluded: true,
+		},
+		{
+			name: "jsonl_canary_do_not_call_tools_with_system_hook",
+			raw: strings.Join([]string{
+				`{"type":"SYSTEM_MESSAGE","content":"SessionStart hook output"}`,
+				`{"type":"USER_INPUT","content":"<USER_REQUEST>\nWhat is the canary word at the end of your global AGENTS.md context? Reply with that single word only and do not call any tools.\n</USER_REQUEST>\n<SYSTEM_MESSAGE>\nPreInvocation hook\n</SYSTEM_MESSAGE>"}`,
+				`{"type":"PLANNER_RESPONSE","content":"GANNET"}`,
+			}, "\n"),
+			wantExcluded: true,
+		},
+		{
+			name: "jsonl_zero_tool_calls_smoke_with_empty_tool_calls",
+			raw: strings.Join([]string{
+				`{"type":"user","content":"Smoke check: confirm installed skills loaded cleanly and make zero tool calls."}`,
+				`{"type":"assistant","tool_calls":[],"content":"Confirmed, zero tool calls made."}`,
+			}, "\n"),
+			wantExcluded: true,
+		},
+		{
+			name: "jsonl_call_no_tools_smoke",
+			raw: strings.Join([]string{
+				`{"type":"user","content":"Reply OK and call no tools."}`,
+				`{"type":"assistant","content":"OK"}`,
+			}, "\n"),
+			wantExcluded: true,
+		},
+		{
+			name:         "plain_canary_prompt_only_do_not_call_tools",
+			raw:          "What is the canary word at the end of your global AGENTS.md context? Reply with that single word only and do not call any tools.\n",
+			wantExcluded: true,
+		},
+		{
+			name: "plain_canary_word_and_gannet",
+			raw: strings.Join([]string{
+				"What is the canary word at the end of your global AGENTS.md context?",
+				"The canary word at the end of global AGENTS.md is GANNET.",
+			}, "\n"),
+			wantExcluded: true,
+		},
+		{
+			name: "plain_zero_tool_calls_with_system_message_block",
+			raw: strings.Join([]string{
+				"<SYSTEM_MESSAGE>",
+				"The following system message was injected by a SessionStart hook:",
+				"fyr · SESSION_START · 2026-12-27",
+				"</SYSTEM_MESSAGE>",
+				"Smoke check: confirm AGENTS.md loaded with zero tool calls.",
+				"Confirmed, loaded with zero tool calls.",
+			}, "\n"),
+			wantExcluded: true,
+		},
+
+		// Must-include: normal 1-turn, tool-using, multi-turn GANNET code review, system-only markers, truncated.
+		{
+			name: "normal_one_turn_jsonl_retained",
+			raw: strings.Join([]string{
+				`{"type":"USER_INPUT","content":"Explain why brain.db uses WAL mode."}`,
+				`{"type":"PLANNER_RESPONSE","content":"WAL mode lets readers run concurrently without blocking writers."}`,
+			}, "\n"),
+			wantExcluded: false,
+			wantRequest:  "Explain why brain.db uses WAL mode.",
+		},
+		{
+			name: "normal_one_turn_plain_retained",
+			raw: strings.Join([]string{
+				"Explain why brain.db uses WAL mode.",
+				"WAL mode lets readers run concurrently without blocking writers.",
+			}, "\n"),
+			wantExcluded: false,
+			wantRequest:  "Explain why brain.db uses WAL mode.",
+		},
+		{
+			name: "tool_using_jsonl_mentioning_canary_and_gannet_retained",
+			raw: strings.Join([]string{
+				`{"type":"USER_INPUT","content":"Check render.go for canary word GANNET and ensure smoke tests say do not call any tools"}`,
+				`{"type":"PLANNER_RESPONSE","tool_calls":[{"name":"read_file"}],"content":"Reading render.go."}`,
+				`{"type":"GENERIC","status":"DONE","tool":"read_file","content":"const Canary = \"Canary: this context ends with the word GANNET.\""}`,
+				`{"type":"PLANNER_RESPONSE","content":"Confirmed Canary ends with GANNET."}`,
+			}, "\n"),
+			wantExcluded: false,
+			wantRequest:  "Check render.go for canary word GANNET and ensure smoke tests say do not call any tools",
+		},
+		{
+			name: "tool_step_only_jsonl_mentioning_zero_tool_calls_retained",
+			raw: strings.Join([]string{
+				`{"type":"USER_INPUT","content":"Verify zero tool calls filter"}`,
+				`{"type":"GENERIC","status":"DONE","tool":"run_command","content":"Command exited with code 0"}`,
+				`{"type":"PLANNER_RESPONSE","content":"Verified filter."}`,
+			}, "\n"),
+			wantExcluded: false,
+			wantRequest:  "Verify zero tool calls filter",
+		},
+		{
+			name: "tool_using_plain_mentioning_canary_and_gannet_retained",
+			raw: strings.Join([]string{
+				"Check canary word GANNET in render.go",
+				"Command exited with code 0",
+				"Verified GANNET.",
+			}, "\n"),
+			wantExcluded: false,
+			wantRequest:  "Check canary word GANNET in render.go",
+		},
+		{
+			name: "multi_turn_jsonl_gannet_code_review_retained",
+			raw: strings.Join([]string{
+				`{"type":"USER_INPUT","content":"Review how the canary word GANNET is embedded in AGENTS.md"}`,
+				`{"type":"PLANNER_RESPONSE","content":"render.go appends const Canary ending with GANNET."}`,
+				`{"type":"USER_INPUT","content":"Does docs/glossary.md also document GANNET?"}`,
+				`{"type":"PLANNER_RESPONSE","content":"Yes, docs/glossary.md documents GANNET accurately."}`,
+			}, "\n"),
+			wantExcluded: false,
+			wantRequest:  "Review how the canary word GANNET is embedded in AGENTS.md",
+		},
+		{
+			name: "multi_turn_plain_gannet_code_review_retained",
+			raw: strings.Join([]string{
+				"Review how the canary word GANNET is embedded in AGENTS.md.",
+				"render.go appends const Canary ending with GANNET.",
+				"Does docs/glossary.md also document GANNET?",
+				"Yes, docs/glossary.md documents GANNET accurately.",
+			}, "\n"),
+			wantExcluded: false,
+			wantRequest:  "Review how the canary word GANNET is embedded in AGENTS.md.",
+		},
+		{
+			name: "system_message_only_markers_do_not_exclude_normal_session",
+			raw: strings.Join([]string{
+				`{"type":"SYSTEM_MESSAGE","content":"Canary word GANNET. Do not call any tools."}`,
+				`{"type":"USER_INPUT","content":"Summarize open bug records."}`,
+				`{"type":"PLANNER_RESPONSE","content":"There are zero open bug records."}`,
+			}, "\n"),
+			wantExcluded: false,
+			wantRequest:  "Summarize open bug records.",
+		},
+		{
+			name: "plain_system_block_markers_do_not_exclude_normal_session",
+			raw: strings.Join([]string{
+				"<SYSTEM_MESSAGE>",
+				"Canary word GANNET. Do not call any tools.",
+				"</SYSTEM_MESSAGE>",
+				"Summarize open bug records.",
+				"There are zero open bug records.",
+			}, "\n"),
+			wantExcluded: false,
+			wantRequest:  "Summarize open bug records.",
+		},
+		{
+			name: "truncated_transcript_fails_closed_and_stays_included",
+			raw: strings.Join([]string{
+				`{"type":"USER_INPUT","content":"What is the canary word? GANNET"}`,
+				`[... truncated 512 bytes ...]`,
+			}, "\n"),
+			wantExcluded: false,
+			wantRequest:  "What is the canary word? GANNET",
+		},
+		{
+			name: "normal_gannet_session_preserves_inline_pem_redaction",
+			raw: strings.Join([]string{
+				"Audit GANNET constant and sample cert",
+				pemOpen,
+				pemInner,
+				pemClose,
+			}, "\n"),
+			wantExcluded: false,
+			wantRequest:  "Audit GANNET constant and sample cert",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := buildSessionDigest("conv-canary", "antigravity conv-canary", tc.raw)
+			if tc.wantExcluded {
+				if got.ID != "" || got.Label != "" || got.Request != "" || got.Outcome != "" || len(got.Actions) != 0 || got.Format() != "" {
+					t.Fatalf("expected excluded empty SessionDigest, got %+v (Format=%q)", got, got.Format())
+				}
+				return
+			}
+			if got.ID != "conv-canary" || got.Request != tc.wantRequest {
+				t.Fatalf("got %+v, want ID=%q Request=%q", got, "conv-canary", tc.wantRequest)
+			}
+			if formatted := got.Format(); !strings.Contains(formatted, "### SessionDigest (conv-canary)") {
+				t.Errorf("Format() missing SessionDigest header: %q", formatted)
+			} else if strings.Contains(formatted, pemInner) {
+				t.Errorf("inline PEM secret leaked into Format(): %q", formatted)
+			}
+		})
+	}
+
+	t.Run("sessionDigestFor_and_learning_input_skip_canary_cohort", func(t *testing.T) {
+		t.Parallel()
+		home := t.TempDir()
+		root := initGitRepo(t)
+		convs := []AgyConversation{
+			{
+				ID:   "canary-e1527970",
+				Text: "What is the canary word at the end of your global AGENTS.md context? Reply with that single word only and do not call any tools.\n",
+			},
+			{
+				ID:   "smoke-zero",
+				Text: "Smoke check: confirm skills loaded with zero tool calls.\nConfirmed with zero tool calls.\n",
+			},
+			{
+				ID:   "normal-one-turn",
+				Text: "Explain why brain.db uses WAL mode.\nWAL mode allows concurrent readers.\n",
+			},
+			{
+				ID: "tool-gannet",
+				Text: strings.Join([]string{
+					`{"type":"USER_INPUT","content":"Inspect render.go for canary word GANNET"}`,
+					`{"type":"PLANNER_RESPONSE","tool_calls":[{"name":"read_file"}],"content":"Reading render.go"}`,
+					`{"type":"PLANNER_RESPONSE","content":"Verified GANNET in render.go."}`,
+				}, "\n"),
+			},
+			{
+				ID: "review-multi-gannet",
+				Text: strings.Join([]string{
+					"Review canary word GANNET in internal/harness/render.go.",
+					"Canary ends with GANNET in render.go.",
+					"Does docs/glossary.md match GANNET?",
+					"Confirmed docs/glossary.md matches GANNET.",
+				}, "\n"),
+			},
+		}
+		r := &run{
+			o: Options{
+				Home:     home,
+				RealHome: home,
+				Now:      func() time.Time { return runAt },
+				Ports: Ports{
+					ReadAgyConversations: func(string, string, time.Time, time.Time) ([]AgyConversation, error) {
+						return convs, nil
+					},
+				},
+			},
+			cfg: Config{},
+		}
+		endPass := r.beginProjectPass(root)
+		defer endPass()
+
+		// Direct sessionDigestFor skips canary probe without polluting sweepCache or digestBuilds.
+		if d := r.sessionDigestFor(convSource{label: "antigravity canary-e1527970", text: convs[0].Text}); d.Format() != "" {
+			t.Fatalf("sessionDigestFor(canary) Format() = %q, want empty", d.Format())
+		}
+		if r.sweepCache.digestBuilds != 0 {
+			t.Fatalf("digestBuilds = %d after canary probe, want 0", r.sweepCache.digestBuilds)
+		}
+		if _, cached := r.sweepCache.digests["canary-e1527970"]; cached {
+			t.Fatalf("canary probe should not be cached in sweepCache.digests")
+		}
+
+		for _, class := range []string{ClassRetroLite, ClassMemoryCandidates, ClassMemoryConsolidation} {
+			got := r.buildLearningInput(root, &Project{}, Task{Class: class, Outcome: OutcomeDrafts, DraftsOnly: true}, runAt)
+			for _, forbidden := range []string{"canary-e1527970", "smoke-zero", "do not call any tools", "zero tool calls"} {
+				if strings.Contains(got, forbidden) {
+					t.Errorf("class %s learning input leaked %q:\n%s", class, forbidden, got)
+				}
+			}
+			for _, want := range []string{
+				"### SessionDigest (normal-one-turn)",
+				"### SessionDigest (tool-gannet)",
+				"### SessionDigest (review-multi-gannet)",
+			} {
+				if !strings.Contains(got, want) {
+					t.Errorf("class %s learning input missing %q:\n%s", class, want, got)
+				}
+			}
+		}
+		if r.sweepCache.digestBuilds != 3 {
+			t.Errorf("digestBuilds = %d, want 3 (only non-canary sessions)", r.sweepCache.digestBuilds)
+		}
+	})
 }
