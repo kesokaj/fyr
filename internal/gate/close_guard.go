@@ -38,16 +38,29 @@ func validateCloseKickoff(ctx context.Context, top string, opts CloseOptions) er
 
 func extractKickoffSection(body string) string {
 	lines := strings.Split(spawnNormalizeNewlines(body), "\n")
-	inSection := false
+	for start := 0; start < len(lines); {
+		section, found, unclosedAt := scanKickoffFrom(lines, start)
+		if found {
+			return section
+		}
+		if unclosedAt < start {
+			return ""
+		}
+		start = unclosedAt + 1
+	}
+	return ""
+}
+
+func scanKickoffFrom(lines []string, start int) (section string, found bool, unclosedAt int) {
 	var fence spawnFenceState
 	var out []string
-	for _, line := range lines {
+	unclosedAt = -1
+	for i := start; i < len(lines); i++ {
+		line := lines[i]
 		trimmed := strings.TrimSpace(line)
-		inFence := fence.step(trimmed)
-		if !inSection {
-			if !inFence && (trimmed == "## Kickoff" || strings.HasPrefix(trimmed, "## Kickoff ")) {
-				inSection = true
-			}
+		inFence := stepKickoffFence(&fence, trimmed, i, &unclosedAt)
+		if !found {
+			found = !inFence && isKickoffHeading(trimmed)
 			continue
 		}
 		if !inFence && strings.HasPrefix(trimmed, "## ") {
@@ -55,10 +68,28 @@ func extractKickoffSection(body string) string {
 		}
 		out = append(out, line)
 	}
-	if !inSection {
-		return ""
+	if !found {
+		if fence.n == 0 {
+			return "", false, -1
+		}
+		return "", false, unclosedAt
 	}
-	return strings.Join(out, "\n")
+	return strings.Join(out, "\n"), true, -1
+}
+
+func stepKickoffFence(fence *spawnFenceState, trimmed string, idx int, openIdx *int) bool {
+	wasOpen := fence.n > 0
+	inFence := fence.step(trimmed)
+	if !wasOpen && fence.n > 0 {
+		*openIdx = idx
+	} else if wasOpen && fence.n == 0 {
+		*openIdx = -1
+	}
+	return inFence
+}
+
+func isKickoffHeading(trimmed string) bool {
+	return trimmed == "## Kickoff" || strings.HasPrefix(trimmed, "## Kickoff ")
 }
 
 // unwrapKickoffFence extracts the raw text inside an outer fenced block that
@@ -257,12 +288,12 @@ func isValidISODate(date string) bool {
 }
 
 func checkOpenPlansEarliest(home, top, nonNever, today string) error {
-	recs, ok, err := brain.ReadScope(home, top)
-	if err != nil || !ok {
+	plans, err := spawnGuardablePlans(home, top)
+	if err != nil || len(plans) == 0 {
 		return nil
 	}
-	for _, r := range recs {
-		if r.Kind != "plan" || r.Status != "open" || !containsPlanID(nonNever, r.ID) {
+	for _, r := range plans {
+		if !containsPlanID(nonNever, r.ID) {
 			continue
 		}
 		if err := matchOpenPlanPhaseBoxes(r, nonNever, today); err != nil {
@@ -273,13 +304,8 @@ func checkOpenPlansEarliest(home, top, nonNever, today string) error {
 }
 
 func matchOpenPlanPhaseBoxes(r brain.Record, nonNever, today string) error {
-	var fence spawnFenceState
 	phaseID := ""
-	for _, line := range strings.Split(spawnNormalizeNewlines(r.Body), "\n") {
-		trimmed := strings.TrimSpace(line)
-		if fence.step(trimmed) {
-			continue
-		}
+	for _, trimmed := range spawnNonFenceLines(r.Body) {
 		if next, changed := matchOpenPlanPhaseHeading(trimmed); changed {
 			phaseID = next
 			continue

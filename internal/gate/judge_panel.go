@@ -35,6 +35,7 @@ type PanelSeatOutcome struct {
 	Reason         string `json:"reason,omitempty"`
 	FallbackReason string `json:"fallbackReason,omitempty"`
 	DeniedActions  bool   `json:"deniedActions,omitempty"`
+	DiffTruncated  bool   `json:"diffTruncated,omitempty"`
 }
 
 // PanelRoundOutcome summarizes one deliberation round across all panel seats.
@@ -50,14 +51,15 @@ type PanelRoundOutcome struct {
 
 // JudgePanelReport captures the full multi-round outcome of a 3-sandbox judge panel.
 type JudgePanelReport struct {
-	PanelID      string              `json:"panelId"`
-	Consensus    string              `json:"consensus"`
-	MaxTries     int                 `json:"maxTries"`
-	Tries        int                 `json:"tries"`
-	Verdict      string              `json:"verdict"`
-	Summary      string              `json:"summary,omitempty"`
-	ArtifactPath string              `json:"artifactPath,omitempty"`
-	Rounds       []PanelRoundOutcome `json:"rounds"`
+	PanelID       string              `json:"panelId"`
+	Consensus     string              `json:"consensus"`
+	MaxTries      int                 `json:"maxTries"`
+	Tries         int                 `json:"tries"`
+	Verdict       string              `json:"verdict"`
+	Summary       string              `json:"summary,omitempty"`
+	ArtifactPath  string              `json:"artifactPath,omitempty"`
+	DiffTruncated bool                `json:"diffTruncated,omitempty"`
+	Rounds        []PanelRoundOutcome `json:"rounds"`
 }
 
 func validateLandJudgePanelOptions(opts LandOptions) error {
@@ -146,6 +148,8 @@ func EvaluateJudgePanel(ctx context.Context, opts GateOptions, tgt gateTarget) (
 	if err != nil {
 		return JudgePanelReport{}, "", false, err
 	}
+	truncated = truncated || rep.DiffTruncated
+	rep.DiffTruncated = truncated
 	return rep, fallback, truncated, nil
 }
 
@@ -258,9 +262,10 @@ func panelRunDeliberation(ctx context.Context, opts GateOptions, tgt gateTarget,
 		consensus = ConsensusTwoOfThree
 	}
 	rep := JudgePanelReport{
-		PanelID:   panelNewID(),
-		Consensus: consensus,
-		MaxTries:  MaxPanelTries,
+		PanelID:       panelNewID(),
+		Consensus:     consensus,
+		MaxTries:      MaxPanelTries,
+		DiffTruncated: baseReq.DiffTruncated,
 	}
 	var priorBlock string
 	for round := 1; round <= MaxPanelTries; round++ {
@@ -274,6 +279,7 @@ func panelRunDeliberation(ctx context.Context, opts GateOptions, tgt gateTarget,
 		if err := ctx.Err(); err != nil {
 			return JudgePanelReport{}, err
 		}
+		rep.DiffTruncated = rep.DiffTruncated || panelRoundDiffTruncated(ro.Seats)
 		rep.Rounds = append(rep.Rounds, ro)
 		rep.Tries = round
 		if ro.Reached {
@@ -286,6 +292,15 @@ func panelRunDeliberation(ctx context.Context, opts GateOptions, tgt gateTarget,
 		}
 	}
 	return panelFinalizeEscalation(opts, tgt, rep), nil
+}
+
+func panelRoundDiffTruncated(seats []PanelSeatOutcome) bool {
+	for _, s := range seats {
+		if s.DiffTruncated {
+			return true
+		}
+	}
+	return false
 }
 
 func panelTallyRound(round int, consensus string, seats []PanelSeatOutcome) PanelRoundOutcome {
@@ -352,7 +367,7 @@ func applyGateJudgePanel(ctx context.Context, opts GateOptions, tgt gateTarget, 
 	rep.JudgeModel = "panel:" + panelRep.Consensus
 	rep.JudgeVerdict = panelRep.Verdict
 	rep.JudgeFallback = fb
-	rep.DiffTruncated = truncated
+	rep.DiffTruncated = truncated || panelRep.DiffTruncated
 	rep.JudgePanel = &panelRep
 	if err := panelEmitVerdictRecords(ctx, opts, tgt, panelRep, fb); err != nil {
 		return err

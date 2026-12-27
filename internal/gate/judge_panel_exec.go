@@ -79,6 +79,7 @@ func panelRunSeat(ctx context.Context, opts GateOptions, agyPath string, sp mode
 		Reason:         sanitizeJudgeReason(res.Reason),
 		FallbackReason: firstNonEmptyStr(res.FallbackReason, sp.Pick.FallbackReason),
 		DeniedActions:  res.DeniedActions,
+		DiffTruncated:  req.DiffTruncated || res.DiffTruncated,
 	}, nil
 }
 
@@ -177,19 +178,19 @@ func panelEmitVerdictRecords(ctx context.Context, opts GateOptions, tgt gateTarg
 	})
 }
 
-func panelShrinkPromptDiff(f search.Fence, prefix, rawDiff, suffix string) string {
+func panelShrinkPromptDiff(f search.Fence, prefix, rawDiff, suffix string) (string, error) {
 	emptyFence := f.Data("git-diff", "branch", "")
 	const truncFooter = "\n... [diff truncated for panel deliberation budget]"
 	budget := (maxGateJudgePromptBytes - 1) - len(prefix) - len(suffix) - len(emptyFence) - len(truncFooter) - 1
 	if budget <= 0 {
-		return prefix + emptyFence + suffix
+		return "", refusef("judge prompt exceeds %d-byte cap even without diff", maxGateJudgePromptBytes)
 	}
 	shrunk := string(truncateUTF8Newline([]byte(rawDiff), budget))
 	reFenced := f.Data("git-diff", "branch", shrunk+truncFooter)
 	if len(prefix)+len(reFenced)+len(suffix) < maxGateJudgePromptBytes {
-		return prefix + reFenced + suffix
+		return prefix + reFenced + suffix, nil
 	}
-	return prefix + emptyFence + suffix
+	return "", refusef("judge prompt exceeds %d-byte cap even without diff", maxGateJudgePromptBytes)
 }
 
 func panelFormatReachedSummary(consensus string, ro PanelRoundOutcome) string {

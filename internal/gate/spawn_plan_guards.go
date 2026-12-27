@@ -221,17 +221,17 @@ func spawnStopBeforeColonCut(clause string) int {
 }
 
 func spawnPrecededByNegation(prefix string) bool {
-	trimmed := strings.TrimRight(prefix, " \t\r\n")
+	trimmed := strings.TrimRight(prefix, " \t\r\n([:,—–")
 	if trimmed == "" || len(trimmed) == len(prefix) {
 		return false
 	}
-	if idx := strings.LastIndexAny(trimmed, ".;!?([,:—–"); idx >= 0 {
+	if idx := strings.LastIndexAny(trimmed, ".;!?\n"); idx >= 0 {
 		trimmed = strings.TrimSpace(trimmed[idx+1:])
 	}
 	words := strings.Fields(strings.ToLower(trimmed))
 	start := max(len(words)-3, 0)
 	for _, w := range words[start:] {
-		if spawnIsNegationWord(w) {
+		if spawnIsNegationWord(strings.Trim(w, "()[]:,—–")) {
 			return true
 		}
 	}

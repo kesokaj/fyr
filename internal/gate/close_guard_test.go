@@ -310,3 +310,84 @@ func TestUnwrapKickoffFenceMixedProseAndPureOuter(t *testing.T) {
 		})
 	}
 }
+
+func TestCloseGuardUnclosedFenceEOF(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	repo := initTestGoRepo(t)
+	runGit(t, repo, "tag", "v9.2.0")
+	nov20 := closeDateNow(2026, 11, 20)
+	if _, err := Verify(ctx, VerifyOptions{Dir: repo, Home: t.TempDir(), Now: nov20}); err != nil {
+		t.Fatalf("Verify failed: %v", err)
+	}
+
+	t.Run("extractKickoffSection rescans after unclosed fence at EOF", func(t *testing.T) {
+		t.Parallel()
+		body := "## Notes\n```markdown\nexample\n## Kickoff\n\nDone when: /fyr-release v9.2.0\n"
+		got := extractKickoffSection(body)
+		if !strings.Contains(got, "/fyr-release v9.2.0") {
+			t.Fatalf("extractKickoffSection(unclosed fence) = %q, want /fyr-release v9.2.0", got)
+		}
+		_, err := Close(ctx, CloseOptions{Dir: repo, Home: t.TempDir(), Title: "unclosed-kickoff", Body: body, Now: nov20})
+		assertCloseOutcome(t, err, true, "v9.2.0", "git tag")
+	})
+
+	t.Run("extractKickoffSection rescans across chained unclosed fences at EOF", func(t *testing.T) {
+		t.Parallel()
+		body := "```markdown\n~~~\n## Kickoff\nDone when: /fyr-release v9.2.0\n"
+		got := extractKickoffSection(body)
+		if !strings.Contains(got, "/fyr-release v9.2.0") {
+			t.Fatalf("extractKickoffSection(chained unclosed fences) = %q, want /fyr-release v9.2.0", got)
+		}
+	})
+
+	t.Run("extractKickoffSection ignores ## Kickoff inside closed fence", func(t *testing.T) {
+		t.Parallel()
+		body := "## Notes\n```markdown\n## Kickoff\nDone when: /fyr-release v9.2.0\n```\n"
+		if got := extractKickoffSection(body); got != "" {
+			t.Fatalf("extractKickoffSection(closed fence) = %q, want empty", got)
+		}
+		_, err := Close(ctx, CloseOptions{Dir: repo, Home: t.TempDir(), Title: "closed-fence-example", Body: body, Now: nov20})
+		assertCloseOutcome(t, err, false)
+	})
+
+	t.Run("checkOpenPlansEarliest inspects plans with unclosed fence hiding future earliest box", func(t *testing.T) {
+		t.Parallel()
+		home := t.TempDir()
+		unclosedBody := "# Plan — unclosed fence\n\n## Phases\n\n" +
+			"```markdown\n" +
+			"### Phase 7 — Release\n" +
+			"- [ ] Cut v9.3.0 release (earliest 2026-11-23)\n"
+		planID, err := brain.Add(
+			brain.Options{Home: home, Dir: repo, Now: nov20},
+			brain.AddInput{Kind: "plan", Title: "Unclosed fence plan", Body: strings.NewReader(unclosedBody)},
+		)
+		if err != nil {
+			t.Fatalf("seed plan: %v", err)
+		}
+		kickoff := "## Kickoff\n\nProject: /repo. Run fyr resume (plan " + planID + "); do Phase 7 only.\n"
+		_, err = Close(ctx, CloseOptions{Dir: repo, Home: home, Title: "unclosed-plan-earliest", Body: kickoff, Now: nov20})
+		assertCloseOutcome(t, err, true, planID, "Phase 7", "2026-11-23", "2026-11-20")
+	})
+
+	t.Run("checkOpenPlansEarliest ignores future earliest box inside closed fence", func(t *testing.T) {
+		t.Parallel()
+		home := t.TempDir()
+		closedBody := "# Plan — closed fence\n\n## Phases\n\n" +
+			"### Phase 1 — Setup\n- [ ] Do setup\n\n" +
+			"```markdown\n" +
+			"### Phase 7 — Example\n" +
+			"- [ ] Cut v9.3.0 release (earliest 2026-11-23)\n" +
+			"```\n"
+		planID, err := brain.Add(
+			brain.Options{Home: home, Dir: repo, Now: nov20},
+			brain.AddInput{Kind: "plan", Title: "Closed fence plan", Body: strings.NewReader(closedBody)},
+		)
+		if err != nil {
+			t.Fatalf("seed plan: %v", err)
+		}
+		kickoff := "## Kickoff\n\nProject: /repo. Run fyr resume (plan " + planID + "); do Phase 7 only.\n"
+		_, err = Close(ctx, CloseOptions{Dir: repo, Home: home, Title: "closed-plan-earliest", Body: kickoff, Now: nov20})
+		assertCloseOutcome(t, err, false)
+	})
+}

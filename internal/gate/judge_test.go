@@ -352,7 +352,10 @@ func TestGateJudgeCrossFamily(t *testing.T) {
 		if err != nil || !rep2.OK {
 			t.Fatalf("Gate JudgeRunner failed: err=%v rep=%+v", err, rep2)
 		}
-		prompt := buildGateJudgePrompt(gotReq)
+		prompt, _, err := buildGateJudgePrompt(gotReq)
+		if err != nil {
+			t.Fatalf("buildGateJudgePrompt: %v", err)
+		}
 		const wantToolClause = "Do NOT call any filesystem, shell, or network tools (only the structured-output finish tool if provided); judge strictly from the BEGIN DATA blocks provided below."
 		if gotReq.StampSummary != wantNote || !strings.Contains(prompt, wantToolClause) || !strings.Contains(prompt, wantNote) || strings.Contains(prompt, "ok=true treeSha256=") {
 			t.Fatalf("verify-stamp fence leaked stale main stamp as ok=true: summary=%q prompt=%s", gotReq.StampSummary, prompt)
@@ -1156,7 +1159,10 @@ func TestGateJudgeContractsBundlingAndPromptBudget(t *testing.T) {
 					t.Errorf("%s ContractsContext missing %q:\n%s", name, want, req.ContractsContext)
 				}
 			}
-			prompt := buildGateJudgePrompt(req)
+			prompt, _, err := buildGateJudgePrompt(req)
+			if err != nil {
+				t.Fatalf("%s buildGateJudgePrompt: %v", name, err)
+			}
 			for _, want := range []string{"BEGIN DATA ast-contracts", "END DATA ast-contracts", "func Add(", "SPEC-demo-pkg", "ADR-009"} {
 				if !strings.Contains(prompt, want) {
 					t.Errorf("%s prompt missing %q", name, want)
@@ -1200,6 +1206,29 @@ func TestGateJudgeContractsBundlingAndPromptBudget(t *testing.T) {
 			Seats: []PanelSeatOutcome{{Seat: 1, Verdict: "FAIL", Reason: "check boundary"}},
 		})
 
+		// Standalone contracts truncation under budget redacts secrets and caps at 8 KiB.
+		smallPrompt, smallTrunc, err := buildGateJudgePrompt(JudgeRequest{
+			Criterion:        "verify contracts",
+			StampSummary:     "ok=true",
+			Diff:             "+func small() {}\n",
+			ContractsContext: hugeContracts,
+		})
+		if err != nil {
+			t.Fatalf("standalone contracts prompt: %v", err)
+		}
+		if smallTrunc {
+			t.Errorf("standalone contracts prompt: diffTruncated = true, want false")
+		}
+		if strings.Contains(smallPrompt, fakeTok) {
+			t.Errorf("standalone contracts prompt: leaked unredacted token into prompt")
+		}
+		if !strings.Contains(smallPrompt, "BEGIN DATA ast-contracts") || !strings.Contains(smallPrompt, "END DATA ast-contracts") {
+			t.Errorf("standalone contracts prompt: missing ast-contracts fence")
+		}
+		if !strings.Contains(smallPrompt, "[contracts truncated at 8 KiB]") {
+			t.Errorf("standalone contracts prompt: expected 8 KiB contracts truncation footer")
+		}
+
 		for _, tc := range []struct {
 			name  string
 			prior string
@@ -1207,33 +1236,42 @@ func TestGateJudgeContractsBundlingAndPromptBudget(t *testing.T) {
 			{"single judge with contracts overflow", ""},
 			{"panel judge with contracts and prior round overflow", prior},
 		} {
-			prompt := buildGateJudgePrompt(JudgeRequest{
+			prompt, diffTruncated, err := buildGateJudgePrompt(JudgeRequest{
 				Criterion:        "verify contracts",
 				StampSummary:     "ok=true",
 				Diff:             bigDiff,
 				ContractsContext: hugeContracts,
 				PriorRoundBlock:  tc.prior,
 			})
+			if err != nil {
+				t.Fatalf("%s: buildGateJudgePrompt: %v", tc.name, err)
+			}
+			if !diffTruncated {
+				t.Errorf("%s: diffTruncated = false, want true", tc.name)
+			}
 			if len(prompt) >= maxGateJudgePromptBytes {
 				t.Fatalf("%s: prompt len = %d, want < %d", tc.name, len(prompt), maxGateJudgePromptBytes)
 			}
 			if strings.Contains(prompt, fakeTok) {
 				t.Errorf("%s: leaked unredacted token into prompt", tc.name)
 			}
-			if !strings.Contains(prompt, "BEGIN DATA ast-contracts") || !strings.Contains(prompt, "END DATA ast-contracts") {
-				t.Errorf("%s: missing ast-contracts fence", tc.name)
+			if strings.Contains(prompt, "BEGIN DATA ast-contracts") || strings.Contains(prompt, "END DATA ast-contracts") {
+				t.Errorf("%s: expected optional ast-contracts dropped before shrinking diff", tc.name)
 			}
-			if !strings.Contains(prompt, "[contracts truncated at 8 KiB]") {
-				t.Errorf("%s: expected 8 KiB contracts truncation footer", tc.name)
+			if !strings.Contains(prompt, "[diff truncated for panel deliberation budget]") {
+				t.Errorf("%s: expected panel diff truncation footer", tc.name)
 			}
 		}
 
 		// Must-pass: buildGateJudgePrompt also redacts secrets in Diff, Criterion, and StampSummary.
-		secPrompt := buildGateJudgePrompt(JudgeRequest{
+		secPrompt, _, err := buildGateJudgePrompt(JudgeRequest{
 			Criterion:    "check " + fakeTok,
 			StampSummary: "stamp " + fakeTok,
 			Diff:         "+const k = \"" + fakeTok + "\"\n",
 		})
+		if err != nil {
+			t.Fatalf("secPrompt buildGateJudgePrompt: %v", err)
+		}
 		if strings.Contains(secPrompt, fakeTok) {
 			t.Errorf("buildGateJudgePrompt leaked unredacted token from Diff/Criterion/StampSummary")
 		}
@@ -1278,11 +1316,14 @@ func TestJudgeContractsCleanPathSinglePrefixAndCleanBeforeScratch(t *testing.T) 
 func TestBuildGateJudgePromptAndStrictVerdictGuards(t *testing.T) {
 	t.Parallel()
 	const wantClause = "Do NOT call any filesystem, shell, or network tools (only the structured-output finish tool if provided); judge strictly from the BEGIN DATA blocks provided below."
-	prompt := buildGateJudgePrompt(JudgeRequest{
+	prompt, _, err := buildGateJudgePrompt(JudgeRequest{
 		Criterion:    "verify fix",
 		StampSummary: "ok=true",
 		Diff:         "+func Fix() {}\n",
 	})
+	if err != nil {
+		t.Fatalf("buildGateJudgePrompt: %v", err)
+	}
 	if !strings.Contains(prompt, wantClause) {
 		t.Errorf("buildGateJudgePrompt missing aligned tool wording %q:\n%s", wantClause, prompt)
 	}

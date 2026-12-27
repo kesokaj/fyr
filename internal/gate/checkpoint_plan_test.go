@@ -93,3 +93,51 @@ func TestCheckpointNonPhaseHeadingDoesNotInflateOpenCount(t *testing.T) {
 		t.Fatalf("phases = %+v, want single phase with openCount=1 and firstBox=%q", st.phases, "Real task")
 	}
 }
+
+func TestCheckpointScanFenceState(t *testing.T) {
+	t.Parallel()
+	cases := []checkpointPlanCase{
+		{
+			name: "tilde_inside_backtick_fence_does_not_close_early",
+			body: "### Phase 1 — Done\n- [x] Done\n```markdown\n~~~\n### Phase 99 — Fake\n- [ ] Fake box\n```\n" +
+				"### Phase 2 — Real (after: Phase 1)\n- [ ] Real box\n",
+			wantPhase: "Phase 2 — Real",
+			wantBox:   "Real box",
+		},
+		{
+			name: "shorter_backtick_inside_four_backtick_fence_does_not_close_early",
+			body: "### Phase 1 — Done\n- [x] Done\n````markdown\n```\n### Phase 99 — Fake\n- [ ] Fake box\n````\n" +
+				"### Phase 2 — Real (after: Phase 1)\n- [ ] Real box\n",
+			wantPhase: "Phase 2 — Real",
+			wantBox:   "Real box",
+		},
+		{
+			name: "closing_fence_with_info_text_does_not_close_early",
+			body: "### Phase 1 — Done\n- [x] Done\n```markdown\n```text\n### Phase 99 — Fake\n- [ ] Fake box\n```\n" +
+				"### Phase 2 — Real (after: Phase 1)\n- [ ] Real box\n",
+			wantPhase: "Phase 2 — Real",
+			wantBox:   "Real box",
+		},
+		{
+			name:      "inline_triple_backtick_code_span_does_not_open_fence",
+			body:      "### Phase 1 — Done\n- [x] Done\n```inline```\n### Phase 2 — Real (after: Phase 1)\n- [ ] Real box\n",
+			wantPhase: "Phase 2 — Real",
+			wantBox:   "Real box",
+		},
+		{
+			name:      "unclosed_fence_at_eof_flushes_pending_lines",
+			body:      "### Phase 1 — Done\n- [x] Done\n```markdown\n### Phase 2 — Real (after: Phase 1)\n- [ ] Real box\n",
+			wantPhase: "Phase 2 — Real",
+			wantBox:   "Real box",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			gotPhase, gotBox := ExtractActivePhaseAndBox(tc.body)
+			if gotPhase != tc.wantPhase || gotBox != tc.wantBox {
+				t.Fatalf("ExtractActivePhaseAndBox() = (%q, %q), want (%q, %q)", gotPhase, gotBox, tc.wantPhase, tc.wantBox)
+			}
+		})
+	}
+}

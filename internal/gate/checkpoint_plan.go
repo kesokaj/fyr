@@ -13,7 +13,8 @@ type checkpointPhaseScan struct {
 	phases             []checkpointPhaseInfo
 	curHeading, fbHead string
 	fbBox              string
-	inFence            bool
+	fence              spawnFenceState
+	pendingFence       []string
 	inPhase            bool
 }
 
@@ -28,6 +29,7 @@ func checkpointExtractPhaseAndBox(body string) (phaseHeading, nextBox string) {
 	for _, raw := range strings.Split(spawnNormalizeNewlines(body), "\n") {
 		checkpointScanLine(&st, raw)
 	}
+	st.flushUnclosedFence()
 	if p, b, ok := checkpointPickReadyPhase(st.phases); ok {
 		return p, b
 	}
@@ -36,13 +38,31 @@ func checkpointExtractPhaseAndBox(body string) (phaseHeading, nextBox string) {
 
 func checkpointScanLine(st *checkpointPhaseScan, raw string) {
 	t := strings.TrimSpace(raw)
-	if strings.HasPrefix(t, "```") || strings.HasPrefix(t, "~~~") {
-		st.inFence = !st.inFence
+	wasOpen := st.fence.n > 0
+	if st.fence.step(t) {
+		if wasOpen && st.fence.n == 0 {
+			st.pendingFence = nil
+		} else if wasOpen {
+			st.pendingFence = append(st.pendingFence, t)
+		}
 		return
 	}
-	if st.inFence {
+	checkpointScanNonFenceLine(st, t)
+}
+
+func (st *checkpointPhaseScan) flushUnclosedFence() {
+	if st.fence.n == 0 || len(st.pendingFence) == 0 {
 		return
 	}
+	pending := st.pendingFence
+	st.fence = spawnFenceState{}
+	st.pendingFence = nil
+	for _, line := range pending {
+		checkpointScanNonFenceLine(st, line)
+	}
+}
+
+func checkpointScanNonFenceLine(st *checkpointPhaseScan, t string) {
 	if h, isHdr := checkpointParseHeading(t); isHdr {
 		st.curHeading = h
 		checkpointAddPhaseHeading(st, h)

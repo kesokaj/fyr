@@ -400,3 +400,59 @@ func TestSpawnReleaseGuardNegativeCaveatAllowAndPositiveFailClosed(t *testing.T)
 		}
 	})
 }
+
+func TestSpawnPrecededByNegationPunctuation(t *testing.T) {
+	t.Parallel()
+	repo := initTestGoRepo(t)
+	home := t.TempDir()
+
+	t.Run("must-fail: clause-introducing punctuation after negation blocks caveat stripping", func(t *testing.T) {
+		t.Parallel()
+		cases := []struct {
+			name    string
+			kickoff string
+			want    string
+		}{
+			{"paren after do not", "Do not (stop before Phase 3 who: user)", "who: user"},
+			{"colon after don't", "Don't: never run /fyr-release", "/fyr-release"},
+			{"bracket after do not", "Do not [stop before Phase 3 who: user]", "who: user"},
+			{"comma after do not", "Do not, stop before Phase 3 who: user", "who: user"},
+			{"em-dash after do not", "Do not — stop before Phase 3 who: user", "who: user"},
+			{"en-dash after do not", "Do not – stop before Phase 3 who: user", "who: user"},
+			{"comma and colon with intervening adverb", "Never, ever: stop before Phase 3 who: user", "who: user"},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				if got := spawnCheckHumanOrReleaseGuard(home, repo, tc.kickoff); !strings.Contains(got, tc.want) {
+					t.Fatalf("spawnCheckHumanOrReleaseGuard(%q) = %q, want substring %q", tc.kickoff, got, tc.want)
+				}
+			})
+		}
+	})
+
+	t.Run("must-pass: hard sentence boundaries separate earlier negation from valid caveats", func(t *testing.T) {
+		t.Parallel()
+		allow := []string{
+			"Do not skip tests. Never auto-spawn /fyr-release.",
+			"Do not skip tests; stopping before Phase 3 who: user release step.",
+			"Do not skip tests! Never auto-spawn /fyr-release.",
+			"Why not? Never auto-spawn /fyr-release.",
+			"Do not skip tests\nExecute Phase 2 (stopping before Phase 3 who: user release step).",
+		}
+		for _, k := range allow {
+			if got := spawnCheckHumanOrReleaseGuard(home, repo, k); got != "" {
+				t.Fatalf("spawnCheckHumanOrReleaseGuard(%q) = %q, want empty (allow)", k, got)
+			}
+		}
+	})
+
+	if !spawnPrecededByNegation("Do not (") {
+		t.Errorf("spawnPrecededByNegation(%q) = false, want true", "Do not (")
+	}
+	if !spawnPrecededByNegation("Don't: ") {
+		t.Errorf("spawnPrecededByNegation(%q) = false, want true", "Don't: ")
+	}
+	if spawnPrecededByNegation("Do not skip tests. ") {
+		t.Errorf("spawnPrecededByNegation(%q) = true, want false", "Do not skip tests. ")
+	}
+}

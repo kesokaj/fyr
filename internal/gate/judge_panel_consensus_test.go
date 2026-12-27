@@ -344,7 +344,10 @@ func TestJudgePanelPriorRoundBlockAndPromptBudget(t *testing.T) {
 		Diff:            bigDiff,
 		PriorRoundBlock: seenPrior[2],
 	}
-	prompt := buildGateJudgePrompt(req)
+	prompt, truncated, err := buildGateJudgePrompt(req)
+	if err != nil || !truncated {
+		t.Fatalf("buildGateJudgePrompt: err=%v truncated=%v, want nil and true", err, truncated)
+	}
 	if len(prompt) >= maxGateJudgePromptBytes {
 		t.Fatalf("buildGateJudgePrompt len=%d, want strictly < %d", len(prompt), maxGateJudgePromptBytes)
 	}
