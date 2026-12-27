@@ -321,9 +321,21 @@ func syncTodoAnonymizeExternalSummary(summary string, r Record, scope, repoID, h
 	return anonymizeProjectPathAndBase(summary, proj, home, externalRepoPlaceholder)
 }
 
+func syncTodoUsableProjectPath(raw string) (string, bool) {
+	p := strings.TrimSpace(raw)
+	if p == "" || p == search.GlobalWorkspace || !filepath.IsAbs(p) {
+		return "", false
+	}
+	if clean := filepath.Clean(p); clean == string(filepath.Separator) || clean == "/" {
+		return "", false
+	}
+	return p, true
+}
+
 func proposalAllocTitle(r Record, home string) string {
 	proj := strings.TrimSpace(r.Project)
-	if proj == "" || proj == search.GlobalWorkspace || (filepath.IsAbs(proj) && trail.HasHarnessTree(proj)) {
+	home = strings.TrimSpace(home)
+	if proj == "" || proj == search.GlobalWorkspace || (filepath.IsAbs(proj) && !(home != "" && trail.SameDir(proj, home)) && trail.HasHarnessTree(proj)) {
 		return r.Title
 	}
 	target, _ := syncTodoProposalTargetKind(r)
@@ -335,7 +347,7 @@ func proposalAllocTitle(r Record, home string) string {
 
 func anonymizeProjectPathAndBase(s, proj, home, repl string) string {
 	clean := filepath.Clean(proj)
-	if strings.ContainsRune(clean, filepath.Separator) || strings.ContainsRune(clean, '/') {
+	if clean != string(filepath.Separator) && clean != "/" && (strings.ContainsRune(clean, filepath.Separator) || strings.ContainsRune(clean, '/')) {
 		s = replaceWholeTokenFold(s, clean, repl)
 		if slash := filepath.ToSlash(clean); slash != clean {
 			s = replaceWholeTokenFold(s, slash, repl)

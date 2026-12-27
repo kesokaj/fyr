@@ -549,16 +549,17 @@ func syncTodoFilterProposals(all []Record, scope, top string) []Record {
 }
 
 func syncTodoProjectMatch(r Record, scope, repoID string) bool {
-	if r.Project == "" {
+	proj, ok := syncTodoUsableProjectPath(r.Project)
+	if !ok {
 		return false
 	}
-	if trail.SameDir(r.Project, scope) {
+	if trail.SameDir(proj, scope) {
 		return true
 	}
 	if repoID == "" {
 		return false
 	}
-	return ResolveRepoID(r.Project) == repoID || (r.RepoID != "" && r.RepoID == repoID)
+	return ResolveRepoID(proj) == repoID || (r.RepoID != "" && r.RepoID == repoID)
 }
 
 var syncTodoUUIDRe = regexp.MustCompile(`(?i)\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b`)

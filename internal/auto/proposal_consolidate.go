@@ -18,6 +18,7 @@ import (
 	"github.com/kesokaj/fyr/internal/dream"
 	"github.com/kesokaj/fyr/internal/metrics"
 	"github.com/kesokaj/fyr/internal/redact"
+	"github.com/kesokaj/fyr/internal/search"
 	"github.com/kesokaj/fyr/internal/trail"
 )
 
@@ -66,7 +67,7 @@ func (r *run) consolidateProposals(targets []dream.Target) {
 	if err != nil || len(open) == 0 {
 		return
 	}
-	harnessRoot := resolveConsolidateHarnessRoot(r.o.Repo, targets)
+	harnessRoot := resolveConsolidateHarnessRoot(r.o.Repo, r.o.Home, targets)
 	survivors, merged := r.consolidateDuplicateGroups(g, open)
 	retiredStill, retiredTTL, retiredTargets := r.retireStaleProposals(g, survivors, harnessRoot)
 	if merged > 0 || retiredStill > 0 || retiredTTL > 0 || retiredTargets > 0 {
@@ -75,13 +76,36 @@ func (r *run) consolidateProposals(targets []dream.Target) {
 	}
 }
 
-func resolveConsolidateHarnessRoot(repo string, targets []dream.Target) string {
-	if trail.HasHarnessTree(repo) {
-		return repo
+func autoUsableProjectPath(raw string) (string, bool) {
+	p := strings.TrimSpace(raw)
+	if p == "" || p == search.GlobalWorkspace || !filepath.IsAbs(p) {
+		return "", false
+	}
+	if clean := filepath.Clean(p); clean == string(filepath.Separator) || clean == "/" {
+		return "", false
+	}
+	return p, true
+}
+
+func isConsolidateHarnessRoot(proj, home string) bool {
+	proj, ok := autoUsableProjectPath(proj)
+	if !ok {
+		return false
+	}
+	home = strings.TrimSpace(home)
+	if home != "" && trail.SameDir(proj, home) {
+		return false
+	}
+	return trail.HasHarnessTree(proj)
+}
+
+func resolveConsolidateHarnessRoot(repo, home string, targets []dream.Target) string {
+	if isConsolidateHarnessRoot(repo, home) {
+		return strings.TrimSpace(repo)
 	}
 	for _, t := range targets {
-		if trail.HasHarnessTree(t.Root) {
-			return t.Root
+		if isConsolidateHarnessRoot(t.Root, home) {
+			return strings.TrimSpace(t.Root)
 		}
 	}
 	return ""

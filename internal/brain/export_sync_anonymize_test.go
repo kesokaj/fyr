@@ -360,3 +360,146 @@ func TestProposalAllocTitleIgnoresRelativeHarnessTree(t *testing.T) {
 		t.Fatalf("proposalAllocTitle skipped anonymization for CWD-relative harness dir: %q", got)
 	}
 }
+
+func makeTestHarnessDir(t *testing.T, dir string) {
+	t.Helper()
+	for _, sub := range []string{"context", "skills"} {
+		if err := os.MkdirAll(filepath.Join(dir, sub), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, "context", "AGENTS.md"), []byte("# agents\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSyncTodoProjectMatchRejectsGlobalSymlink(t *testing.T) {
+	tmp := t.TempDir()
+	repoDir := filepath.Join(tmp, "repo")
+	if err := os.MkdirAll(repoDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	absLink := filepath.Join(tmp, "abs-repo-link")
+	for _, ln := range [][2]string{
+		{repoDir, filepath.Join(tmp, search.GlobalWorkspace)},
+		{repoDir, filepath.Join(tmp, "rel-repo")},
+		{repoDir, absLink},
+	} {
+		if err := os.Symlink(ln[0], ln[1]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Chdir(tmp)
+
+	cases := []struct {
+		name string
+		rec  Record
+		want bool
+	}{
+		{name: "empty", rec: Record{Project: ""}, want: false},
+		{name: "whitespace", rec: Record{Project: "   "}, want: false},
+		{name: "global-symlink-in-cwd", rec: Record{Project: search.GlobalWorkspace, RepoID: "same-id"}, want: false},
+		{name: "padded-global-symlink", rec: Record{Project: "  " + search.GlobalWorkspace + "  ", RepoID: "same-id"}, want: false},
+		{name: "relative-symlink", rec: Record{Project: "rel-repo", RepoID: "same-id"}, want: false},
+		{name: "dot-relative-symlink", rec: Record{Project: "./rel-repo", RepoID: "same-id"}, want: false},
+		{name: "root-slash", rec: Record{Project: "/", RepoID: "same-id"}, want: false},
+		{name: "multi-root-slash", rec: Record{Project: "///", RepoID: "same-id"}, want: false},
+		{name: "abs-exact", rec: Record{Project: repoDir}, want: true},
+		{name: "abs-padded", rec: Record{Project: "  " + repoDir + "  "}, want: true},
+		{name: "abs-symlink-to-repo", rec: Record{Project: absLink}, want: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := syncTodoProjectMatch(tc.rec, repoDir, "same-id"); got != tc.want {
+				t.Errorf("syncTodoProjectMatch(%+v) = %v, want %v", tc.rec, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestProposalAllocTitleAndRootSlashGuard(t *testing.T) {
+	tmp := t.TempDir()
+	fakeHome := filepath.Join(tmp, "secret-home")
+	realHarness := filepath.Join(tmp, "real-harness")
+	relHarness := filepath.Join(tmp, "rel-secret-harness")
+	for _, d := range []string{fakeHome, realHarness, relHarness} {
+		makeTestHarnessDir(t, d)
+	}
+	homeLink := filepath.Join(tmp, "home-link")
+	if err := os.Symlink(fakeHome, homeLink); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(realHarness, filepath.Join(tmp, search.GlobalWorkspace)); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(tmp)
+
+	body := "Target: harness   Kind: rule\n\n    Body.\n"
+	cases := []struct {
+		name    string
+		project string
+		title   string
+		want    string
+	}{
+		{
+			name:    "global-keeps-title",
+			project: search.GlobalWorkspace,
+			title:   "Dream, harness — Keep __global__ intact",
+			want:    "Dream, harness — Keep __global__ intact",
+		},
+		{
+			name:    "relative-harness-still-anonymized",
+			project: "rel-secret-harness",
+			title:   "Dream, harness — Harden rel-secret-harness deploy",
+			want:    "Dream, harness — Harden external-repo deploy",
+		},
+		{
+			name:    "dot-relative-harness-still-anonymized",
+			project: "./rel-secret-harness",
+			title:   "Dream, harness — Harden rel-secret-harness deploy",
+			want:    "Dream, harness — Harden external-repo deploy",
+		},
+		{
+			name:    "home-dir-with-harness-tree-still-anonymized",
+			project: fakeHome,
+			title:   "Dream, harness — Harden secret-home deploy",
+			want:    "Dream, harness — Harden external-repo deploy",
+		},
+		{
+			name:    "home-symlink-with-harness-tree-still-anonymized",
+			project: homeLink,
+			title:   "Dream, harness — Harden home-link deploy",
+			want:    "Dream, harness — Harden external-repo deploy",
+		},
+		{
+			name:    "real-harness-preserves-title",
+			project: realHarness,
+			title:   "Dream, harness — Keep real-harness intact",
+			want:    "Dream, harness — Keep real-harness intact",
+		},
+		{
+			name:    "degenerate-root-slash-preserves-slashes",
+			project: "/",
+			title:   "Dream, harness — Harden read / write and (/) paths",
+			want:    "Dream, harness — Harden read / write and (/) paths",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := proposalAllocTitle(Record{Project: tc.project, Title: tc.title, Body: body}, fakeHome)
+			if got != tc.want {
+				t.Errorf("proposalAllocTitle(proj=%q) = %q, want %q", tc.project, got, tc.want)
+			}
+		})
+	}
+
+	for _, rootProj := range []string{"/", "///"} {
+		const raw = "Fix read / write and (/) and a/b"
+		if got := anonymizeProjectPathAndBase(raw, rootProj, fakeHome, externalRepoPlaceholder); got != raw {
+			t.Errorf("anonymizeProjectPathAndBase(%q, %q) = %q, want %q", raw, rootProj, got, raw)
+		}
+	}
+	if got := anonymizeProjectPathAndBase("Fix /work/client-app/deploy", "/work/client-app", fakeHome, externalRepoPlaceholder); got != "Fix <external-repo>/deploy" {
+		t.Errorf("anonymizeProjectPathAndBase(normal) = %q, want %q", got, "Fix <external-repo>/deploy")
+	}
+}

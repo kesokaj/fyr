@@ -568,13 +568,18 @@ func (r *run) readSessionVerbs(root string) (map[string][]string, []string) {
 }
 
 func (r *run) missingSkillProposal(root string) (string, int) {
+	root, ok := autoUsableProjectPath(root)
+	if !ok {
+		return "", 0
+	}
 	recs, err := r.sweepOpenProposals()
 	if err != nil {
 		return "", 0
 	}
 	var ids []string
 	for _, rec := range recs {
-		if rec.Project == "" || !trail.SameDir(rec.Project, root) {
+		proj, ok := autoUsableProjectPath(rec.Project)
+		if !ok || !trail.SameDir(proj, root) {
 			continue
 		}
 		lowTitle := strings.ToLower(rec.Title)
