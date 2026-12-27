@@ -8,17 +8,12 @@
 
 ## Now
 
-**Wave 1 (`Phase 1A`–`1F`) — Post-v11.16.0 Backlog, Dream Queue & PreInvocation Hardening** (`PLAN-2026-12-27-1311-plan-post-v11-16-0-backlog-dream-queue-preinvoca`)
-- [ ] Phase 1A — `__global__` / relative / `$HOME` path-guard parity in `brain` and `auto` (`B1` core)
-- [ ] Phase 1B — Gate scanner unclosed-fence, double-negation & prompt-budget hardening (`B2`)
-- [ ] Phase 1C — Canary JSONL symmetry (`B3`) & `judge_test.go` parse-test extraction (`B4`)
-- [ ] Phase 1D — Forbid `tools: []` in agent frontmatter via `harness` and `fyr check` (`P1` Part 1)
-- [ ] Phase 1E — `metrics.db` `v17` `failure_cause` column, `MaxMetricsSchema = 17` & judge cause telemetry (`P1` Part 2 core)
-- [ ] Phase 1F — Harness skills, agents & rules graduation (`B4` docs/rules + `P3` + `P4` + `P5`)
+**Wave 2 (`Phase 2A`–`2B`) — Post-v11.16.0 Backlog, Dream Queue & PreInvocation Hardening** (`PLAN-2026-12-27-1311-plan-post-v11-16-0-backlog-dream-queue-preinvoca`)
+- [ ] Phase 2A — Wire `FailureCause` in `gate` & `cmd/fyr` (`P1`) + `cliTodoSyncProposalBelongsToRepo` guard (`B1` CLI)
+- [ ] Phase 2B — Bound `PreInvocation` hook SQLite busy contention under `250ms` (`P2`)
 
 ## Next
 
-- Wave 2 (`Phase 2A`–`2B`) — Wire `FailureCause` in `gate`/`cmd/fyr` + `cliTodoSyncProposalBelongsToRepo` guard (`B1`/`P1`), and bound `PreInvocation` hook SQLite contention under `250ms` (`P2`) (`PLAN-2026-12-27-1311-plan-post-v11-16-0-backlog-dream-queue-preinvoca`)
 - Phase 3A — SPEC parity, 5 procedural project memories (`P6`–`P11`), queue zero-out, HEAD E2E checks & full `fyr verify` (`PLAN-2026-12-27-1311-plan-post-v11-16-0-backlog-dream-queue-preinvoca`, coordinator-only)
 - Phase 3B — Multi-lens review (`--code --docs --security`), remediation & plan close (`PLAN-2026-12-27-1311-plan-post-v11-16-0-backlog-dream-queue-preinvoca`, coordinator-only)
 
