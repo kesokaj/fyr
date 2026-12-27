@@ -8,13 +8,14 @@
 
 ## Now
 
-**Wave 2 (`Phase 2A`–`2B`) — Post-v11.16.0 Backlog, Dream Queue & PreInvocation Hardening** (`PLAN-2026-12-27-1311-plan-post-v11-16-0-backlog-dream-queue-preinvoca`)
-- [ ] Phase 2A — Wire `FailureCause` in `gate` & `cmd/fyr` (`P1`) + `cliTodoSyncProposalBelongsToRepo` guard (`B1` CLI)
-- [ ] Phase 2B — Bound `PreInvocation` hook SQLite busy contention under `250ms` (`P2`)
+**Phase 3A — SPEC parity, procedural memories, queue zero-out & full `fyr verify`** (`PLAN-2026-12-27-1311-plan-post-v11-16-0-backlog-dream-queue-preinvoca`, coordinator-only)
+- [ ] Update `SPEC-fyr-{docs-harness,metrics,pre-hook-coordinator,sim,delivery}` (`fyr check` `0` findings, keeping `newest tag v11.16.0` unchanged)
+- [ ] Save 5 procedural project memories (`P6`–`P11`), close all 11 open `fyr`/harness proposals (`P1`–`P11`), clear `TODO.md` `## Backlog`, and run `fyr record sync-todo` (`DREAM.md` `## Auto / Proposals` empty)
+- [ ] Build temporary HEAD binary (`.agents/scratch/fyr-head`) and run E2E #1 (`tools: []` negative probe + clean `main` check) and E2E #2 (`v17` scratch home `metrics.db` verdict split + `fyr state export`/`import`), then remove scratch binary/probe homes
+- [ ] Checkpoint — `GOMAXPROCS=8 fyr verify` (`verify: PASS`, `fyr check` `0` findings)
 
 ## Next
 
-- Phase 3A — SPEC parity, 5 procedural project memories (`P6`–`P11`), queue zero-out, HEAD E2E checks & full `fyr verify` (`PLAN-2026-12-27-1311-plan-post-v11-16-0-backlog-dream-queue-preinvoca`, coordinator-only)
 - Phase 3B — Multi-lens review (`--code --docs --security`), remediation & plan close (`PLAN-2026-12-27-1311-plan-post-v11-16-0-backlog-dream-queue-preinvoca`, coordinator-only)
 
 ## Backlog
