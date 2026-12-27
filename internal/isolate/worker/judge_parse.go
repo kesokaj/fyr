@@ -90,6 +90,16 @@ func unwrapJudgeEnvelope(trimmed string) ([]byte, bool, error) {
 	if !isEnv {
 		return nil, false, nil
 	}
+	if len(env.DeniedActions) > 0 {
+		detail := formatDeniedActions(env.DeniedActions)
+		if msg := strings.TrimSpace(env.Error); msg != "" {
+			return nil, true, fmt.Errorf("%w: %s (error: %s)", ErrJudgeDeniedActions, detail, msg)
+		}
+		if env.Status != "" && !strings.EqualFold(env.Status, "SUCCESS") {
+			return nil, true, fmt.Errorf("%w: %s (status %s)", ErrJudgeDeniedActions, detail, env.Status)
+		}
+		return nil, true, fmt.Errorf("%w: %s", ErrJudgeDeniedActions, detail)
+	}
 	if msg := strings.TrimSpace(env.Error); msg != "" {
 		if env.Status != "" {
 			return nil, true, fmt.Errorf("judge agy status %s: %s", env.Status, msg)
@@ -98,9 +108,6 @@ func unwrapJudgeEnvelope(trimmed string) ([]byte, bool, error) {
 	}
 	if env.Status != "" && !strings.EqualFold(env.Status, "SUCCESS") {
 		return nil, true, fmt.Errorf("judge agy status %s: unsuccessful status", env.Status)
-	}
-	if len(env.DeniedActions) > 0 {
-		return nil, true, fmt.Errorf("%w: %s", ErrJudgeDeniedActions, formatDeniedActions(env.DeniedActions))
 	}
 	if len(so) > 0 && string(so) != "null" {
 		return so, true, nil

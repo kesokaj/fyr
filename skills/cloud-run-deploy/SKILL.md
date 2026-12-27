@@ -136,9 +136,9 @@ explicit `--to-revisions`), then `--remove-tags canary`. Rolling the canary back
 URL=$(gcloud run services describe "${SERVICE}" --region "${REGION}" --format 'value(status.url)')
 # during a canary, test the tagged URL first: gcloud run services describe ... --format 'value(status.traffic)' lists it
 # public service (DEPLOY-gcp says Public: yes):
-curl -fsS "${URL}/healthz"
+curl -fsS "${URL}/health"
 # IAM-gated service (the default): a bare curl MUST 403 (that is the gate's proof), then the authenticated probe
-curl -fsS -H "Authorization: Bearer $(gcloud auth print-identity-token)" "${URL}/healthz"
+curl -fsS -H "Authorization: Bearer $(gcloud auth print-identity-token)" "${URL}/health"
 # or, for a browser or repeated checks, a local proxy with credentials attached:
 gcloud run services proxy "${SERVICE}" --region "${REGION}" --port 8080 [--tag canary]
 gcloud run services logs read "${SERVICE}" --region "${REGION}" --limit 50 --log-filter 'severity>=ERROR' --freshness 15m

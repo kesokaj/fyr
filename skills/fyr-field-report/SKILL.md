@@ -134,7 +134,7 @@ Transform the staged files in `$RAW_DIR` into scrubbed outputs under `$BUNDLE` (
    - Case-insensitive (`-i`) scan across `$BUNDLE` for `$HOME`, `$USER`, `$HOST_SHORT`, and FQDN (catching macOS case variants).
    - Wired repo-basename & root scan against `"$RAW_DIR/repo-map.tsv"` (active and ghost repos; fails closed if the map is missing).
    - Regex scans for generic `/home/` & `/Users/` paths, emails, remote git/HTTP URLs, private-key headers, `Bearer` / `Authorization` headers, SCM/cloud/model token prefixes, secret env assignments, private IPv4 addresses, and `.local`/`.internal`/`.lan` hostnames.
-   - Confirm `$BUNDLE/report-30d.json` still parses cleanly as valid JSON.
+   - Confirm `$BUNDLE/report-30d.json` still parses cleanly as valid JSON (when `~/.config/fyr/metrics.db` is present).
    - Delete `"$RAW_DIR"` via the guarded `cleanup_raw` check and confirm `git status --short` shows zero tracked changes. If any check fails, fix and re-run until the gate exits `0`.
 
 ## Step 6: `summary.md` Template & Final Presentation

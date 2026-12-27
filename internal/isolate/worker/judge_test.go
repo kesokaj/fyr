@@ -744,3 +744,35 @@ func TestJudgeEnvAllowlistAndIsolation(t *testing.T) {
 		t.Fatalf("confined judge with nil BuildConfinedCmd err = %v, want fail-closed error", err)
 	}
 }
+
+func TestParseJudgeVerdictDeniedActionsTakesPrecedenceOverErrorAndStatus(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name    string
+		raw     string
+		wantSub string
+	}{
+		{
+			name:    "denied_actions_with_error_message",
+			raw:     `{"status":"ERROR","error":"permission blocked","denied_actions":[{"action":"run_command","display_name":"Run Command"}]}`,
+			wantSub: "error: permission blocked",
+		},
+		{
+			name:    "denied_actions_with_non_success_status",
+			raw:     `{"status":"FAILED","denied_actions":[{"action":"read_file","display_name":"Read File"}]}`,
+			wantSub: "status FAILED",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			_, _, err := ParseJudgeVerdict(tc.raw)
+			if !errors.Is(err, ErrJudgeDeniedActions) {
+				t.Fatalf("ParseJudgeVerdict err = %v, want errors.Is(ErrJudgeDeniedActions)", err)
+			}
+			if !strings.Contains(err.Error(), tc.wantSub) {
+				t.Errorf("err = %q, want substring %q", err.Error(), tc.wantSub)
+			}
+		})
+	}
+}

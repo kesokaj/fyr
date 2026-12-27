@@ -1647,4 +1647,117 @@ func TestGateJudgeParseErrorFallbackAndNoRetryOnDeniedActions(t *testing.T) {
 			t.Fatalf("unexpected fallback report: %+v (seen=%v)", rep, seenModels)
 		}
 	})
+
+	t.Run("canceled parent context skips fallback judge retry", func(t *testing.T) {
+		home := setupAgy(t)
+		cctx, cancel := context.WithCancel(context.Background())
+		var runnerCalls, panelCalls int
+
+		rep, err := Gate(cctx, GateOptions{
+			Dir:    repo,
+			Target: wt,
+			Home:   home,
+			Lease:  []string{"pkg/**"},
+			Judge:  "Mul returns a * b",
+			PanelResolver: func(context.Context, models.ResolveRoleOptions, int, []string) (models.PanelPickResult, error) {
+				panelCalls++
+				return models.PanelPickResult{Seats: []models.PanelSeatPick{
+					{Seat: 1, Pick: models.RolePick{Model: "gemini-4-argon-high"}},
+				}}, nil
+			},
+			JudgeRunner: func(_ context.Context, _ JudgeRequest) (JudgeResult, error) {
+				runnerCalls++
+				cancel()
+				return JudgeResult{Verdict: "ERROR", Reason: "context canceled"}, nil
+			},
+		})
+		if !errors.Is(err, ErrFailed) || rep.OK {
+			t.Fatalf("canceled ctx result: err=%v rep=%+v", err, rep)
+		}
+		if runnerCalls != 1 || panelCalls != 0 {
+			t.Fatalf("canceled ctx retried fallback: runner=%d panel=%d, want 1/0", runnerCalls, panelCalls)
+		}
+		if strings.Contains(rep.JudgeFallback, "parse_error_fallback:") {
+			t.Fatalf("canceled ctx mislabeled JudgeFallback=%q", rep.JudgeFallback)
+		}
+	})
+
+	t.Run("fallback deduplicates model case-insensitively and preserves seat fallback reason", func(t *testing.T) {
+		home := setupAgy(t)
+		var modelsSeen []string
+		rep, err := Gate(ctx, GateOptions{
+			Dir:    repo,
+			Target: wt,
+			Home:   home,
+			Lease:  []string{"pkg/**"},
+			Judge:  "Mul returns a * b",
+			PanelResolver: func(context.Context, models.ResolveRoleOptions, int, []string) (models.PanelPickResult, error) {
+				return models.PanelPickResult{Seats: []models.PanelSeatPick{
+					{Seat: 1, Pick: models.RolePick{Model: "CLAUDE-OPUS-5-5-HIGH"}},
+					{Seat: 2, Pick: models.RolePick{Model: "gemini-4-argon-high", FallbackReason: "seat_quota_shift"}},
+				}}, nil
+			},
+			JudgeRunner: func(_ context.Context, req JudgeRequest) (JudgeResult, error) {
+				modelsSeen = append(modelsSeen, req.ResolvedModel)
+				if len(modelsSeen) == 1 {
+					return JudgeResult{Verdict: "ERROR", Reason: "parse failure"}, nil
+				}
+				return JudgeResult{Verdict: "PASS", Reason: "alt ok"}, nil
+			},
+		})
+		if err != nil || !rep.OK {
+			t.Fatalf("expected fallback PASS, got err=%v rep=%+v", err, rep)
+		}
+		if len(modelsSeen) != 2 || modelsSeen[1] != "gemini-4-argon-high" {
+			t.Fatalf("modelsSeen = %v, want alternate gemini-4-argon-high", modelsSeen)
+		}
+		if !strings.Contains(rep.JudgeFallback, "seat_quota_shift") {
+			t.Fatalf("JudgeFallback = %q, want seat_quota_shift preserved", rep.JudgeFallback)
+		}
+	})
+
+	t.Run("isolated judge denied_actions paired with error or non-SUCCESS fails closed without retry", func(t *testing.T) {
+		for _, tc := range []struct {
+			name   string
+			stdout string
+		}{
+			{
+				name:   "denied_actions_with_error_status",
+				stdout: `{"conversation_id":"c-den1","status":"ERROR","denied_actions":[{"action":"run_command","display_name":"Run Command"}]}`,
+			},
+			{
+				name:   "denied_actions_with_error_string",
+				stdout: `{"conversation_id":"c-den2","status":"FAILED","error":"tool denied","denied_actions":[{"action":"read_file","display_name":"Read File"}]}`,
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				home := setupAgy(t)
+				orig := isolate.JudgeExecFunc
+				t.Cleanup(func() { isolate.JudgeExecFunc = orig })
+
+				calls := 0
+				isolate.JudgeExecFunc = func(_ context.Context, _ isolate.JudgeExecOptions) (isolate.JudgeExecOutput, error) {
+					calls++
+					return isolate.JudgeExecOutput{Stdout: tc.stdout}, nil
+				}
+				rep, err := Gate(ctx, GateOptions{
+					Dir:         repo,
+					Target:      wt,
+					Home:        home,
+					Lease:       []string{"pkg/**"},
+					Judge:       "Mul returns a * b",
+					WorkerModel: "gemini-4-neon-high",
+				})
+				if !errors.Is(err, ErrFailed) || rep.OK {
+					t.Fatalf("%s: expected ErrFailed, got err=%v rep=%+v", tc.name, err, rep)
+				}
+				if calls != 1 {
+					t.Fatalf("%s: calls=%d, want 1 (must not retry denied_actions)", tc.name, calls)
+				}
+				if rep.JudgeVerdict != "FAIL" || hasFinding(rep, "judge-infra", "") {
+					t.Fatalf("%s: report = %+v, want FAIL without judge-infra", tc.name, rep)
+				}
+			})
+		}
+	})
 }

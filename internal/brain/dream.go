@@ -306,8 +306,8 @@ func ProposeAll(home, project string, ps []Proposal, now time.Time) ([]string, e
 	err = st.tx(func(c *sql.Conn) error {
 		ids = nil
 		for _, p := range ps {
-			r := normalize(Record{Title: p.Title, Body: p.Body})
-			id, err := s.allocate(c, "proposal", r.Title, now)
+			r := normalize(Record{Title: p.Title, Body: p.Body, Project: project})
+			id, err := s.allocate(c, "proposal", proposalAllocTitle(r), now)
 			if err != nil {
 				return err
 			}

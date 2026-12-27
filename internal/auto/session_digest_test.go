@@ -1279,5 +1279,53 @@ func TestCanarySmokeTranscriptExcluded(t *testing.T) {
 		if r.sweepCache.digestBuilds != 3 {
 			t.Errorf("digestBuilds = %d, want 3 (only non-canary sessions)", r.sweepCache.digestBuilds)
 		}
+
+		// Non-digest inline and disk-tree learning classes also exclude canary/smoke transcripts.
+		for _, class := range []string{ClassHarnessEdit, ClassDistill, ClassMissingSkill} {
+			got := r.buildLearningInput(root, &Project{}, Task{Class: class, Outcome: OutcomeDrafts}, runAt)
+			for _, forbidden := range []string{"canary-e1527970", "smoke-zero", "do not call any tools", "zero tool calls"} {
+				if strings.Contains(got, forbidden) {
+					t.Errorf("non-digest class %s learning input leaked %q:\n%s", class, forbidden, got)
+				}
+			}
+			convFiles, dropped := r.buildDiskTreeConvFiles(root, &Project{}, Task{Class: class}, runAt, home)
+			if len(dropped) != 0 {
+				t.Errorf("class %s disk-tree unexpected dropped=%v", class, dropped)
+			}
+			for _, cf := range convFiles {
+				for _, forbidden := range []string{"canary-e1527970", "smoke-zero", "do not call any tools", "zero tool calls"} {
+					if strings.Contains(cf.relPath, forbidden) || strings.Contains(cf.data, forbidden) {
+						t.Errorf("class %s disk-tree file %s leaked %q", class, cf.relPath, forbidden)
+					}
+				}
+			}
+			if len(convFiles) != 3 {
+				t.Errorf("class %s disk-tree convFiles=%d, want 3 non-canary sessions", class, len(convFiles))
+			}
+		}
+
+		// Empty SessionDigest near budget boundary must skip cleanly without stray separators or premature cap.
+		var emptyBuf strings.Builder
+		emptyBuf.WriteString("prefix")
+		rEmpty := &run{
+			o: Options{
+				Home:     home,
+				RealHome: home,
+				Now:      func() time.Time { return runAt },
+				Ports: Ports{
+					ReadAgyConversations: func(string, string, time.Time, time.Time) ([]AgyConversation, error) {
+						return []AgyConversation{{ID: "empty-digest", Text: "Explain why brain.db uses WAL mode.\n"}}, nil
+					},
+				},
+			},
+			cfg: Config{},
+		}
+		endEmpty := rEmpty.beginProjectPass(root)
+		defer endEmpty()
+		rEmpty.sweepCache.digests["empty-digest"] = SessionDigest{}
+		dropped := rEmpty.appendConversationSections(&emptyBuf, root, &Project{}, Task{Class: ClassRetroLite}, runAt, len("prefix")+1)
+		if len(dropped) != 0 || emptyBuf.String() != "prefix" {
+			t.Errorf("empty digest mutated buffer or dropped: buf=%q dropped=%v", emptyBuf.String(), dropped)
+		}
 	})
 }

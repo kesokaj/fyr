@@ -743,7 +743,7 @@ def _extract_gate_escalate_reason(gate_res):
         return next((str(v).strip() for v in cands if str(v or "").strip()), "judge panel escalated after disagreement cap"), "JUDGE_PANEL_ESCALATE"
     if (cap := next((d for c, d in findings if c in ("gate", "judge-infra") and any(n in d.lower() for n in ("judge diff exceeds 96 kib", "judge prompt exceeds"))), "")):
         return cap, "JUDGE_DIFF_CAP"
-    if (infra := [d for c, d in findings if c == "judge-infra" or (c == "gate" and any(n in d.lower() for n in ("judge model unavailable", "no antigravity oauth token")))]) or jv == "ERROR":
+    if (infra := [d for c, d in findings if c == "judge-infra" or (c == "gate" and any(n in d.lower() for n in ("judge model unavailable", "no antigravity oauth token", "judge unavailable", "judge panel unavailable", "judge panel models unavailable")))]) or jv == "ERROR":
         return next((str(v).strip() for v in ([d for d in infra if d] + [gate_res.get("judgeReason"), gate_res.get("detail")]) if str(v or "").strip()), "judge infrastructure error"), "JUDGE_INFRA_ERROR"
     return "", ""
 

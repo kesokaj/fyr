@@ -2866,6 +2866,9 @@ assert fn({"judgeVerdict": "ESCALATE", "judgePanel": {"summary": "split"}}) == (
 assert fn({"judgeVerdict": "ERROR", "findings": [{"check": "judge-infra", "detail": "parse err"}, {"check": "gate", "detail": "judge diff exceeds 96 KiB (100000)"}]}) == ("judge diff exceeds 96 KiB (100000)", "JUDGE_DIFF_CAP")
 assert fn({"findings": [{"check": "judge-infra", "detail": ""}]}) == ("judge infrastructure error", "JUDGE_INFRA_ERROR")
 assert fn({"judgeVerdict": "ERROR", "findings": []}) == ("judge infrastructure error", "JUDGE_INFRA_ERROR")
+assert fn({"findings": [{"check": "gate", "detail": "judge unavailable: agy binary not found"}]}) == ("judge unavailable: agy binary not found", "JUDGE_INFRA_ERROR")
+assert fn({"findings": [{"check": "gate", "detail": "judge panel unavailable: agy missing"}]}) == ("judge panel unavailable: agy missing", "JUDGE_INFRA_ERROR")
+assert fn({"findings": [{"check": "gate", "detail": "judge panel models unavailable: need 3 seats"}]}) == ("judge panel models unavailable: need 3 seats", "JUDGE_INFRA_ERROR")
 assert fn({"judgeVerdict": "FAIL", "findings": [{"check": "judge", "detail": "judge diff exceeds 96 KiB and no antigravity oauth token"}]}) == ("", "")
 `
 		if out, err := exec.Command(pyBin, "-B", "-c", pyUnit, absLoop).CombinedOutput(); err != nil {

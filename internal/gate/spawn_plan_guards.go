@@ -21,7 +21,7 @@ var (
 			"`?" + `/fyr-release(?:[ \t]+v(?:\d+(?:\.\d+)*|[xX]\.[yY]\.[zZ]))?` + "`?",
 	)
 	spawnStopBeforeClauseRe = regexp.MustCompile(
-		`(?i)\bstop(?:ping)?[ \t]+before\b(?:[^.;!?\n(),\[\]—–]|\.[0-9]+)+`,
+		`(?i)\bstop(?:ping)?[ \t]+before\b(?:[^.;!?\n(),\[\]|—–]|\.[0-9]+)+`,
 	)
 	spawnStopBeforeForbidRe = regexp.MustCompile(
 		`(?i)\b(?:verify|expect|docs)\s*:|\b(?:run|execute|invoke|trigger|call|cut|ship|approve|complete|perform|do|apply|deploy|push|tag)\b`,
@@ -65,8 +65,8 @@ func spawnPlanUnresolvedOpenRow(body string) bool {
 
 func spawnCheckHumanOrReleaseGuard(home, topRoot, kickoff string) string {
 	prose, fenced := spawnSplitFences(kickoff)
-	if spawnReleaseDirectiveRe.MatchString(fenced) {
-		return "kickoff targets /fyr-release or git tag"
+	if reason := spawnHumanOrReleaseReason(fenced); reason != "" {
+		return "kickoff targets " + reason
 	}
 	nonNever := stripNeverClauses(prose)
 	if reason := spawnHumanOrReleaseReason(stripNegativeGuardCaveats(nonNever)); reason != "" {
@@ -176,7 +176,8 @@ func stripStopBeforeClauses(s string) string {
 	prev := 0
 	for _, loc := range locs {
 		end := loc[1]
-		if cut := strings.Index(s[loc[0]:end], "--"); cut >= 0 {
+		clause := s[loc[0]:end]
+		if cut := spawnStopBeforeCutoff(clause); cut >= 0 {
 			end = loc[0] + cut
 		}
 		if !spawnCanStripStopBefore(s[:loc[0]], s[loc[0]:end]) {
@@ -214,13 +215,44 @@ func spawnNegClauseBoundaryOK(s string, start, end int) bool {
 	return true
 }
 
+func spawnStopBeforeCutoff(clause string) int {
+	cut := -1
+	for _, sep := range []string{"--", " - "} {
+		if idx := strings.Index(clause, sep); idx >= 0 && (cut < 0 || idx < cut) {
+			cut = idx
+		}
+	}
+	for i := 0; i < len(clause); i++ {
+		if clause[i] != ':' {
+			continue
+		}
+		head := strings.ToLower(strings.TrimRight(clause[:i], " \t"))
+		if head == "who" || (strings.HasSuffix(head, "who") && !isWordByte(head[len(head)-4])) {
+			continue
+		}
+		if cut < 0 || i < cut {
+			cut = i
+		}
+		break
+	}
+	return cut
+}
+
 func spawnPrecededByNegation(prefix string) bool {
 	trimmed := strings.TrimRight(prefix, " \t")
 	if trimmed == "" || len(trimmed) == len(prefix) {
 		return false
 	}
 	low := strings.ToLower(trimmed)
-	return low == "not" || (strings.HasSuffix(low, "not") && !isWordByte(low[len(low)-4]))
+	if strings.HasSuffix(low, "n't") || strings.HasSuffix(low, "n\u2019t") {
+		return true
+	}
+	for _, neg := range []string{"not", "never", "without", "no", "cannot"} {
+		if low == neg || (strings.HasSuffix(low, neg) && !isWordByte(low[len(low)-len(neg)-1])) {
+			return true
+		}
+	}
+	return false
 }
 
 func spawnIsReleaseTokenTail(r rune) bool {

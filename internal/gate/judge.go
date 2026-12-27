@@ -129,6 +129,9 @@ func EvaluateJudge(ctx context.Context, opts GateOptions, tgt gateTarget) (Judge
 }
 
 func fallbackGateJudgeOnError(ctx context.Context, opts GateOptions, home, agyPath, callerModel, fb string, req JudgeRequest, res JudgeResult) (JudgeResult, error) {
+	if ctx.Err() != nil {
+		return res, nil
+	}
 	if opts.JudgeRunner != nil && opts.PanelResolver == nil {
 		return res, nil
 	}
@@ -146,22 +149,22 @@ func fallbackGateJudgeOnError(ctx context.Context, opts GateOptions, home, agyPa
 	if err != nil {
 		return res, nil
 	}
-	altModel := ""
+	altModel, altFB := "", ""
 	for _, seat := range pickRes.Seats {
 		cand := strings.TrimSpace(seat.Pick.Model)
-		if cand == "" || cand == res.Model {
+		if cand == "" || strings.EqualFold(cand, strings.TrimSpace(res.Model)) {
 			continue
 		}
 		if _, verr := evalGateHeadlessModel(home, cand); verr != nil {
 			continue
 		}
-		altModel = cand
+		altModel, altFB = cand, seat.Pick.FallbackReason
 		break
 	}
 	if altModel == "" {
 		return res, nil
 	}
-	nextFB := appendJudgeFallbackReason(fb, "parse_error_fallback:"+res.Model)
+	nextFB := appendJudgeFallbackReason(appendJudgeFallbackReason(fb, "parse_error_fallback:"+res.Model), altFB)
 	req.ResolvedModel = altModel
 	return runGateJudge(ctx, opts, agyPath, altModel, nextFB, req)
 }

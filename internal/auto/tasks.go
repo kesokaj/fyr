@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/kesokaj/fyr/internal/brain"
+	"github.com/kesokaj/fyr/internal/dream"
 	"github.com/kesokaj/fyr/internal/redact"
 	"github.com/kesokaj/fyr/internal/trail"
 )
@@ -164,8 +165,12 @@ func (r *run) appendHomeConversations(out []convSource, seen map[string]bool, h,
 func appendAgyConversations(out []convSource, seen map[string]bool, agy []AgyConversation) []convSource {
 	for _, a := range agy {
 		if !seen[a.ID] && strings.TrimSpace(a.Text) != "" && !isSelfReferentialLog(a.Text) {
+			redacted := redact.Redact(a.Text)
+			if dream.IsCanarySmokeTranscript(redacted) {
+				continue
+			}
 			seen[a.ID] = true
-			out = append(out, convSource{label: "antigravity " + a.ID, text: redact.Redact(a.Text)})
+			out = append(out, convSource{label: "antigravity " + a.ID, text: redacted})
 		}
 	}
 	return out
@@ -203,8 +208,12 @@ func appendDirConversations(out []convSource, seen map[string]bool, home, root s
 		}
 		raw, ok := readBrainTranscriptForRoot(brainRoot, home, convID, root, since, cutoff)
 		if ok && !isSelfReferentialLog(raw) {
+			redacted := redact.RedactJSONL(raw)
+			if dream.IsCanarySmokeTranscript(redacted) {
+				continue
+			}
 			seen[convID] = true
-			out = append(out, convSource{label: convID, text: redact.RedactJSONL(raw)})
+			out = append(out, convSource{label: convID, text: redacted})
 		}
 	}
 	return out

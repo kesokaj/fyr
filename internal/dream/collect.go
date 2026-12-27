@@ -330,11 +330,11 @@ func canaryCleanPlainLines(lines []string) ([]string, bool) {
 		}
 		line := canaryStripUserWrapper(trimmed)
 		low := strings.ToLower(line)
-		if line == "" || canaryIsMetaLine(low) {
-			continue
-		}
 		if canaryIsTruncation(low) || canaryIsToolEvidence(low) {
 			return nil, false
+		}
+		if line == "" || canaryIsMetaLine(low) {
+			continue
 		}
 		kept = append(kept, line)
 	}
@@ -449,8 +449,7 @@ func canaryIsMetaLine(low string) bool {
 	if rest, ok := strings.CutPrefix(low, "mozilla/"); ok && rest != "" && rest[0] >= '0' && rest[0] <= '9' {
 		return true
 	}
-	return strings.Contains(low, "the following is a <system_message>") ||
-		(strings.Contains(low, "<system_message>") && strings.Contains(low, "</system_message>"))
+	return strings.Contains(low, "the following is a <system_message>")
 }
 
 func canaryIsToolEvidence(low string) bool {

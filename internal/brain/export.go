@@ -17,6 +17,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/kesokaj/fyr/internal/search"
+	"github.com/kesokaj/fyr/internal/trail"
 )
 
 // maxTrail caps trail.jsonl: far above any real trail (this repository's
@@ -317,11 +318,34 @@ func syncTodoAnonymizeExternalSummary(summary string, r Record, scope, repoID st
 	if summary == "" || proj == "" || proj == search.GlobalWorkspace || syncTodoProjectMatch(r, scope, repoID) {
 		return summary
 	}
-	base := filepath.Base(filepath.Clean(proj))
-	if len(base) < 3 || base == "." || base == ".." {
-		return summary
+	return anonymizeProjectPathAndBase(summary, proj, externalRepoPlaceholder)
+}
+
+func proposalAllocTitle(r Record) string {
+	proj := strings.TrimSpace(r.Project)
+	if proj == "" || proj == search.GlobalWorkspace || trail.HasHarnessTree(proj) {
+		return r.Title
 	}
-	return replaceWholeTokenFold(summary, base, externalRepoPlaceholder)
+	target, _ := syncTodoProposalTargetKind(r)
+	if target != "harness" {
+		return r.Title
+	}
+	return anonymizeProjectPathAndBase(r.Title, proj, "external-repo")
+}
+
+func anonymizeProjectPathAndBase(s, proj, repl string) string {
+	clean := filepath.Clean(proj)
+	if strings.ContainsRune(clean, filepath.Separator) || strings.ContainsRune(clean, '/') {
+		s = replaceWholeTokenFold(s, clean, repl)
+		if slash := filepath.ToSlash(clean); slash != clean {
+			s = replaceWholeTokenFold(s, slash, repl)
+		}
+	}
+	base := filepath.Base(clean)
+	if len(base) < 3 || base == "." || base == ".." {
+		return s
+	}
+	return replaceWholeTokenFold(s, base, repl)
 }
 
 func wholeTokenFoldAt(s string, i int, token string) (int, bool) {

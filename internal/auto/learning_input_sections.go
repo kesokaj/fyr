@@ -142,7 +142,9 @@ func (r *run) appendConversationSections(b *strings.Builder, root string, p *Pro
 		}
 		rawConv := fmt.Sprintf("## Conversation %s\n%s\n\n", conv.label, conv.text)
 		if useDigest {
-			rawConv = r.sessionDigestFor(conv).Format()
+			if rawConv = r.sessionDigestFor(conv).Format(); rawConv == "" {
+				continue
+			}
 		}
 		scrubbed := scrubEntry(rawConv, realHome, r.o.Home)
 		prefix := sectionBreakPrefix(b.String())

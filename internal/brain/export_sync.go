@@ -450,7 +450,7 @@ func SyncRepoTodoAndLog(o Options, logEntry *trail.LogEntry) (TodoSyncResult, er
 	if err != nil {
 		return TodoSyncResult{}, err
 	}
-	scope := syncTodoCleanAbs(top)
+	scope, _ := scopeAndTop(top)
 	repoID := ResolveRepoID(scope)
 	entries := syncTodoMapEntries(recs, scope, repoID)
 	dreamChanged, todoChanged, err := trail.ReplaceDreamProposalsBlock(top, entries)

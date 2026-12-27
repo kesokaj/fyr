@@ -95,8 +95,12 @@ func insertRecord(c *sql.Conn, s *session, in AddInput, status, title, body, pro
 	ctx := context.Background()
 	id := in.ID
 	if id == "" {
+		allocTitle := title
+		if in.Kind == "proposal" {
+			allocTitle = proposalAllocTitle(Record{Title: title, Body: body, Project: project})
+		}
 		var err error
-		if id, err = s.allocate(c, in.Kind, title, now); err != nil {
+		if id, err = s.allocate(c, in.Kind, allocTitle, now); err != nil {
 			return "", err
 		}
 	} else if taken, err := exists(c, s.scope, id); err != nil {

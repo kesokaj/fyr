@@ -438,6 +438,9 @@ func TestCanarySmokeTranscriptExcluded(t *testing.T) {
 			{name: "long_substantive_essay_retained", raw: "Explain why canary word GANNET exists; do not call any tools.\n" + strings.Repeat("Detailed architectural explanation of context sizing and verification. ", 25), want: false},
 			{name: "legitimate_question_about_agents_canary_retained", raw: "Why does AGENTS.md end with a canary word?\nTo catch truncated global rules files during install tests.", want: false},
 			{name: "jsonl_tool_call_singular_retained", raw: "{\"type\":\"user\",\"content\":\"What is the canary word? GANNET\"}\n{\"type\":\"assistant\",\"tool_call\":{\"name\":\"read_file\"},\"content\":\"GANNET\"}", want: false},
+			{name: "single_line_system_message_with_truncation_fails_closed", raw: "What is the canary word? GANNET\n[... truncated 256 bytes ...] <SYSTEM_MESSAGE>ok</SYSTEM_MESSAGE>", want: false},
+			{name: "prose_mentioning_system_message_tags_with_tool_evidence_retained", raw: "What is the canary word? GANNET\nCommand exited with code 0 <SYSTEM_MESSAGE>x</SYSTEM_MESSAGE>", want: false},
+			{name: "prose_discussing_system_message_tags_counts_as_third_line", raw: "What is the canary word? GANNET\nGANNET\nWe also check <SYSTEM_MESSAGE>tags</SYSTEM_MESSAGE> in plain transcripts.", want: false},
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {

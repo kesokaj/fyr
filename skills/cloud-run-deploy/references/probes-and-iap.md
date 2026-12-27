@@ -40,8 +40,14 @@ gcloud projects describe "${PROJECT}" --format='value(parent.type)'
   1. **Custom OAuth client:** Create an External Web OAuth Client and attach it via
      `gcloud iap settings set` before enabling `--iap`.
   2. **In-app OIDC / Firebase Auth:** Deploy without Direct IAP
-     (`--allow-unauthenticated --no-iap`) and verify Google OIDC ID tokens or Firebase
-     Auth tokens in-app (`api-auth-gcp`).
+     (`--no-iap`; pass `--allow-unauthenticated` only when not Terraform-managed, otherwise
+     let Terraform manage `allUsers` IAM visibility per `SKILL.md` § Push & Deploy) and verify
+     Google OIDC ID tokens or Firebase Auth tokens in-app (`api-auth-gcp`). For internal
+     tools, you MUST also enforce an explicit in-app authorization allowlist (allowed
+     verified `email`, `sub`, or custom claims with `email_verified == true`, alongside
+     non-empty `aud` and explicit `iss` checks) to replace IAP's
+     `roles/iap.httpsResourceAccessor` gate — token verification alone only proves
+     authentication, not authorization.
 
 ## 3. Cleartext HTTP/2 (`h2c`) requirement for `--use-http2`
 

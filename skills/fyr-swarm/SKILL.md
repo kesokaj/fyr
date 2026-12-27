@@ -69,7 +69,7 @@ Done when: <Checkpoint expect or targeted base-check/test passes> (where Done wh
   3. Runs deterministic `fyr gate` (`--lease`, `--max-lines`, defaulting to `judge: none` on deterministic slices; cross-family `--judge` with concrete policy-checked `--judge-model` or opt-in `judge_panel` + `panel_consensus` only when a semantic criterion is set and intent gating is inactive) and optional scoped `reviewer`/`security`/`verifier` (`model="inherit"` or headless concrete pick).
      - **Opt-in intent round gating (`check_intent=true` or slice `intent_criterion`):** When active (with `cross_family=true`), `workflows/phase_loop.py` invokes `fyr check-intent --json --base <base> --target <branch>`, merges any distinct `judge_criterion` into that single call, omits `--judge` on `fyr gate`, spills intent anchors `> 2048 B` via `--intent-file`, and skips working-tree `.agents/scratch/intent-check.stamp` IO.
   4. On `FAIL` (or `DRIFT`/`BLOCKED` from `fyr check-intent`), builds a structured `DefectPacket` (`round`, `source`, `findings`, `error_hash`, `required_fixes`) and loops back to the same stateful `builder` (`<= 2` rounds).
-  5. Enforces the fail-closed anti-stuck governor: out-of-lease edit (immediate halt, no loop-back), repeating `error_hash` (stuck loop), round-2 `FAIL`, builder `BLOCKED`, or call-cap breach escalates (`status="ESCALATE"`) with zero partial landings by default.
+  5. Enforces the fail-closed anti-stuck governor: out-of-lease edit (immediate halt, no loop-back), Round-1 judge circuit-breakers (`JUDGE_DIFF_CAP` / `JUDGE_INFRA_ERROR`), repeating `error_hash` (stuck loop), round-2 `FAIL`, builder `BLOCKED`, or call-cap breach escalates (`status="ESCALATE"`) with zero partial landings by default.
   6. When all slices succeed (`land=true`), runs `fyr land` strictly sequentially (one branch at a time, with authoritative `-race` verification) followed by one `fyr verify` on `main`.
 
 ## Coordinator write notice (`[COORDINATOR_GUARD]`)
@@ -99,7 +99,7 @@ On automatic `COORDINATE_SUBTASKS` turns (`subtask_count >= 3` on `FEATURE`/`TAS
 
 ## Wave gate & sequential landing (`fyr gate` -> `fyr land`)
 
-1. **Gate every finished slice (strictly serialized):** From the coordinator tree, check each completed worker worktree/branch against its lease (optionally adding `--judge` for an isolated `Network: true` cross-family diff + `verify.stamp` verdict logged to `metrics.db` `judge_verdicts`, with `--judge-model` to override the auto-picked model, or opt-in `--judge-panel [--panel-consensus 2/3|3/3] [--judge-models m1,m2,m3]` for a 3-sandbox diverse panel capped at 2 tries that writes a `0600` dissent artifact and halts `phase_loop.py` immediately on `ESCALATE`):
+1. **Gate every finished slice (strictly serialized):** From the coordinator tree, check each completed worker worktree/branch against its lease (optionally adding `--judge` for an isolated `Network: true` cross-family diff + `verify.stamp` verdict logged to `metrics.db` `judge_verdicts`, with `--judge-model` to override the auto-picked model, or opt-in `--judge-panel [--panel-consensus 2/3|3/3] [--judge-models m1,m2,m3]` for a 3-sandbox diverse panel capped at 2 tries that writes a `0600` dissent artifact and halts `phase_loop.py` immediately on `ESCALATE`, `JUDGE_DIFF_CAP`, or `JUDGE_INFRA_ERROR`):
    ```bash
    fyr gate --lease "<comma-separated Files lease>" [--max-files N --max-lines M] [--judge "<acceptance criterion>" [--judge-model <id> | --judge-panel [--panel-consensus 2/3|3/3] [--judge-models m1,m2,m3]]] <worker-worktree-or-branch>
    ```

@@ -272,6 +272,16 @@ func TestSpawnReleaseGuardNegativeCaveatAllowAndPositiveFailClosed(t *testing.T)
 			{"directive smuggled in fence info string", "Execute Phase 2.\n``` /fyr-release v1.2.3\n```\n", "/fyr-release"},
 			{"newline-split do not run before /fyr-release", "Execute Phase 2. do not run\n/fyr-release v1.2.3\n", "/fyr-release"},
 			{"hyphenated prefix non-stopping before who: user", "Execute Phase 2 non-stopping before Phase 3 who: user release step.", "who: user"},
+			{"fenced who: user in markdown block", "Execute Phase 2.\n```markdown\n- [ ] Approve — who: user\n```\n", "who: user"},
+			{"fenced Open: row in text block", "Execute Phase 2.\n```text\nOpen: pick region\n```\n", "Open:"},
+			{"unclosed fence hiding who: user", "Execute Phase 2.\n```\n- [ ] Approve — who: user\n", "who: user"},
+			{"unclosed fence hiding Open: row", "Execute Phase 2.\n~~~\nOpen: decide architecture\n", "Open:"},
+			{"stopping-before dash separator before who: user", "- [ ] Provision IAM role stopping before Phase 4 - who: user", "who: user"},
+			{"stopping-before pipe table cell before who: user", "| Phase 2 | stopping before Phase 3 | who: user |", "who: user"},
+			{"stopping-before colon separator before who: user", "- [ ] Sign off stopping before Phase 4: who: user", "who: user"},
+			{"double negation don't stop before who: user", "Don't stop before Phase 3 who: user.", "who: user"},
+			{"double negation never stop before who: user", "Never stop before Phase 3 who: user.", "who: user"},
+			{"double negation without stopping before who: user", "Proceed without stopping before Phase 3 who: user.", "who: user"},
 		}
 		for _, tc := range failKickoffs {
 			t.Run("kickoff/"+tc.name, func(t *testing.T) {

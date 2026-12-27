@@ -120,6 +120,22 @@ func TestSyncRepoTodoAndLogAnonymizesExternalRepoNames(t *testing.T) {
 		}
 	}
 
+	if strings.Contains(strings.ToLower(extHomeID), "home-automation") {
+		t.Errorf("external harness proposal ID leaked repo basename: %s", extHomeID)
+	}
+	if strings.Contains(strings.ToLower(dream), "bob-dave-bootstrap") {
+		t.Errorf("DREAM.md (including PROPOSAL IDs) leaked bob-dave-bootstrap:\n%s", dream)
+	}
+	for _, ln := range strings.Split(dream, "\n") {
+		if strings.HasPrefix(ln, "- ") {
+			if idx := strings.LastIndex(ln, " (PROPOSAL-"); idx >= 0 {
+				if strings.Contains(strings.ToLower(ln[idx:]), "home-automation") {
+					t.Errorf("DREAM.md proposal ID leaked home-automation: %s", ln)
+				}
+			}
+		}
+	}
+
 	// brain.db must never be mutated by DREAM.md projection.
 	gotRecs, missing, err := Get(g, []string{extHomeID})
 	if err != nil || len(missing) != 0 || len(gotRecs) != 1 {
@@ -148,6 +164,18 @@ func TestSyncRepoTodoAndLogAnonymizesExternalRepoNames(t *testing.T) {
 	}
 	if !foundExtHome {
 		t.Errorf("DisplayedRepoProposals missing %s", extHomeID)
+	}
+
+	// ProposeAll also scrubs external repo basenames and full paths from harness proposal IDs.
+	propIDs, err := ProposeAll(home, homeAutoDir, []Proposal{{
+		Title: "Dream, harness — draft skills for home-automation",
+		Body:  "Target: harness   Kind: skill\n\n    Draft.\n",
+	}}, fixed.Add(time.Minute))
+	if err != nil || len(propIDs) != 1 {
+		t.Fatalf("ProposeAll(external harness): ids=%v err=%v", propIDs, err)
+	}
+	if strings.Contains(strings.ToLower(propIDs[0]), "home-automation") {
+		t.Errorf("ProposeAll external harness ID leaked repo basename: %s", propIDs[0])
 	}
 }
 
@@ -209,6 +237,12 @@ func TestSyncTodoAnonymizeExternalSummaryEdges(t *testing.T) {
 			project: "/work/home-automation",
 			want:    "0home-automation xhome-automation home-automation9 home-automationz",
 		},
+		{
+			name:    "full-external-path-and-parent-dir-scrubbed",
+			summary: "Fix /work/private-client/service-a/deploy and service-a config",
+			project: "/work/private-client/service-a",
+			want:    "Fix <external-repo>/deploy and <external-repo> config",
+		},
 	}
 
 	for _, tc := range cases {
@@ -218,5 +252,52 @@ func TestSyncTodoAnonymizeExternalSummaryEdges(t *testing.T) {
 				t.Errorf("got %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestSyncRepoTodoAndLogLinkedWorktreeWithoutRemotePreservesOwnName(t *testing.T) {
+	t.Parallel()
+
+	home := t.TempDir()
+	baseTmp := t.TempDir()
+	mainDir := filepath.Join(baseTmp, "fyr-harness")
+	wtDir := filepath.Join(baseTmp, "fyr-harness-wt")
+	if err := os.MkdirAll(filepath.Join(mainDir, "context"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(mainDir, "skills", "demo"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	git(t, mainDir, "init", "-q")
+	if err := os.WriteFile(filepath.Join(mainDir, "context", "AGENTS.md"), []byte("# agents\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(mainDir, "skills", "demo", "SKILL.md"), []byte("# demo\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(mainDir, "TODO.md"), []byte("# TODO\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	git(t, mainDir, "add", "context/AGENTS.md", "skills/demo/SKILL.md", "TODO.md")
+	git(t, mainDir, "commit", "-q", "-m", "init")
+	git(t, mainDir, "worktree", "add", "-q", "-b", "wt-branch", wtDir)
+
+	g := Options{Home: home, Global: true, Now: func() time.Time { return fixed }}
+	add(t, g, "proposal", "Dream, harness — Keep fyr-harness title intact in linked worktree", "Target: harness   Kind: rule\n\n    Body.\n", "status", "queued", "project", mainDir)
+
+	res, err := SyncRepoTodoAndLog(Options{Home: home, Dir: wtDir, Now: func() time.Time { return fixed }}, nil)
+	if err != nil {
+		t.Fatalf("SyncRepoTodoAndLog(linked worktree): %v", err)
+	}
+	if res.ProposalCount != 1 {
+		t.Fatalf("ProposalCount = %d, want 1", res.ProposalCount)
+	}
+	rawDream, err := os.ReadFile(filepath.Join(wtDir, "DREAM.md"))
+	if err != nil {
+		t.Fatalf("read worktree DREAM.md: %v", err)
+	}
+	dream := string(rawDream)
+	if !strings.Contains(dream, "Keep fyr-harness title intact in linked worktree") || strings.Contains(dream, externalRepoPlaceholder) {
+		t.Fatalf("linked worktree without remote falsely anonymized own repo name:\n%s", dream)
 	}
 }
