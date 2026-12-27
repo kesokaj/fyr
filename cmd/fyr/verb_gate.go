@@ -226,7 +226,7 @@ func recordGateJudgeVerdict(home string) func(gate.JudgeVerdictRecord) error {
 		return metrics.RecordJudgeVerdict(home, metrics.JudgeVerdictRow{
 			TS: rec.TS, ProjectRoot: rec.ProjectRoot, RepoID: repoID, Target: rec.Target, Model: rec.Model,
 			WorkerModel: workerModel, WorkerSessionID: workerSession, FallbackReason: rec.FallbackReason,
-			CriterionHash: rec.CriterionHash, Verdict: rec.Verdict, PanelID: rec.PanelID,
+			CriterionHash: rec.CriterionHash, Verdict: rec.Verdict, FailureCause: rec.FailureCause, PanelID: rec.PanelID,
 			PanelRound: rec.PanelRound, PanelSeat: rec.PanelSeat, ConsensusPolicy: rec.ConsensusPolicy, RowKind: rec.RowKind,
 		})
 	}

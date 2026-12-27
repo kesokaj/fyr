@@ -681,3 +681,51 @@ func TestCloseWritesLogAndSyncsTodo(t *testing.T) {
 	}
 	_ = errStr
 }
+
+func TestJudgeVerdictRecordPopulatesFailureCause(t *testing.T) {
+	home := t.TempDir()
+	repo := initCLITestRepo(t)
+	recFn := recordGateJudgeVerdict(home)
+	nowMS := time.Now().UnixMilli()
+
+	validCases := []gate.JudgeVerdictRecord{
+		{TS: nowMS + 1, ProjectRoot: repo, Target: "t-pass", Model: "m1", CriterionHash: "h1", Verdict: "PASS", FailureCause: ""},
+		{TS: nowMS + 2, ProjectRoot: repo, Target: "t-sem", Model: "m1", CriterionHash: "h2", Verdict: "FAIL", FailureCause: "semantic"},
+		{TS: nowMS + 3, ProjectRoot: repo, Target: "t-den", Model: "m1", CriterionHash: "h3", Verdict: "FAIL", FailureCause: "denied_actions"},
+		{TS: nowMS + 4, ProjectRoot: repo, Target: "t-err", Model: "m1", CriterionHash: "h4", Verdict: "ERROR", FailureCause: "schema_transport"},
+		{TS: nowMS + 5, ProjectRoot: repo, Target: "t-seat", Model: "m2", CriterionHash: "h5", Verdict: "FAIL", FailureCause: "denied_actions", PanelID: "p1", PanelRound: 1, PanelSeat: 1, ConsensusPolicy: "2/3", RowKind: "panel_seat"},
+		{TS: nowMS + 6, ProjectRoot: repo, Target: "t-esc", Model: "panel:2/3", CriterionHash: "h5", Verdict: "ESCALATE", FailureCause: "", PanelID: "p1", PanelRound: 2, PanelSeat: 0, ConsensusPolicy: "2/3", RowKind: "panel_final"},
+	}
+	for _, rec := range validCases {
+		if err := recFn(rec); err != nil {
+			t.Fatalf("recordGateJudgeVerdict(%s): %v", rec.Target, err)
+		}
+	}
+
+	// Must-fail: forwarding non-empty FailureCause on PASS must be rejected by metrics validation.
+	bad := gate.JudgeVerdictRecord{
+		TS: nowMS + 7, ProjectRoot: repo, Target: "t-bad", Model: "m1", CriterionHash: "h6",
+		Verdict: "PASS", FailureCause: "semantic",
+	}
+	if err := recFn(bad); err == nil {
+		t.Fatalf("recordGateJudgeVerdict accepted PASS with FailureCause=semantic, want validation error")
+	}
+
+	rows := queryJudgeVerdictsT(t, home, repo)
+	if len(rows) != len(validCases) {
+		t.Fatalf("stored rows = %d, want %d (%+v)", len(rows), len(validCases), rows)
+	}
+	byTarget := make(map[string]metrics.JudgeVerdictRow, len(rows))
+	for _, r := range rows {
+		byTarget[r.Target] = r
+	}
+	for _, want := range validCases {
+		got, ok := byTarget[want.Target]
+		if !ok {
+			t.Fatalf("missing stored row for target %q", want.Target)
+		}
+		if got.Verdict != want.Verdict || got.FailureCause != want.FailureCause {
+			t.Errorf("target %s: got (%q, %q), want (%q, %q)", want.Target, got.Verdict, got.FailureCause, want.Verdict, want.FailureCause)
+		}
+	}
+}

@@ -151,7 +151,8 @@ func panelEmitVerdictRecords(ctx context.Context, opts GateOptions, tgt gateTarg
 			err := opts.RecordVerdict(JudgeVerdictRecord{
 				TS: ts, ProjectRoot: tgt.mainRoot, RepoID: repoID, Target: opts.Target,
 				Model: s.Model, FallbackReason: s.FallbackReason, CriterionHash: critHash,
-				Verdict: s.Verdict, PanelID: rep.PanelID, PanelRound: r.Round, PanelSeat: s.Seat,
+				Verdict: s.Verdict, FailureCause: judgeFailureCause(s.Verdict, s.DeniedActions),
+				PanelID: rep.PanelID, PanelRound: r.Round, PanelSeat: s.Seat,
 				ConsensusPolicy: rep.Consensus, RowKind: "panel_seat",
 			})
 			if err != nil {
@@ -170,12 +171,29 @@ func panelEmitVerdictRecords(ctx context.Context, opts GateOptions, tgt gateTarg
 		FallbackReason:  fallback,
 		CriterionHash:   critHash,
 		Verdict:         rep.Verdict,
+		FailureCause:    panelFinalFailureCause(rep),
 		PanelID:         rep.PanelID,
 		PanelRound:      rep.Tries,
 		PanelSeat:       0,
 		ConsensusPolicy: rep.Consensus,
 		RowKind:         "panel_final",
 	})
+}
+
+func panelFinalFailureCause(rep JudgePanelReport) string {
+	hasDenied := false
+	for _, r := range rep.Rounds {
+		for _, s := range r.Seats {
+			if s.DeniedActions {
+				hasDenied = true
+				break
+			}
+		}
+		if hasDenied {
+			break
+		}
+	}
+	return judgeFailureCause(rep.Verdict, hasDenied)
 }
 
 func panelShrinkPromptDiff(f search.Fence, prefix, rawDiff, suffix string) (string, error) {

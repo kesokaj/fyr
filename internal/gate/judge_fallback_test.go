@@ -2,6 +2,7 @@ package gate
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -284,6 +285,190 @@ func TestBuildGateJudgePromptBudgetAndTruncated(t *testing.T) {
 		}
 		if !panelRep.DiffTruncated {
 			t.Fatalf("JudgePanelReport.DiffTruncated = false, want true")
+		}
+	})
+}
+
+func TestJudgeVerdictRecordPopulatesFailureCause(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	tgt := gateTarget{mainRoot: t.TempDir()}
+
+	t.Run("single emitJudgeVerdictRecord populates failure_cause and json tag", func(t *testing.T) {
+		t.Parallel()
+		cases := []struct {
+			name      string
+			res       JudgeResult
+			wantCause string
+			wantJSON  bool
+		}{
+			{
+				name:      "pass_empty",
+				res:       JudgeResult{Model: "claude-opus-5-5-high", Verdict: "PASS"},
+				wantCause: "",
+				wantJSON:  false,
+			},
+			{
+				name:      "fail_semantic",
+				res:       JudgeResult{Model: "claude-opus-5-5-high", Verdict: "FAIL", DeniedActions: false},
+				wantCause: "semantic",
+				wantJSON:  true,
+			},
+			{
+				name:      "fail_denied_actions",
+				res:       JudgeResult{Model: "claude-opus-5-5-high", Verdict: "FAIL", DeniedActions: true},
+				wantCause: "denied_actions",
+				wantJSON:  true,
+			},
+			{
+				name:      "error_schema_transport",
+				res:       JudgeResult{Model: "claude-opus-5-5-high", Verdict: "ERROR"},
+				wantCause: "schema_transport",
+				wantJSON:  true,
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				var got []JudgeVerdictRecord
+				opts := GateOptions{
+					Target: "work/slice-2a",
+					Judge:  "verify criterion",
+					RecordVerdict: func(rec JudgeVerdictRecord) error {
+						got = append(got, rec)
+						return nil
+					},
+				}
+				if err := emitJudgeVerdictRecord(ctx, opts, tgt, tc.res); err != nil {
+					t.Fatalf("emitJudgeVerdictRecord: %v", err)
+				}
+				if len(got) != 1 {
+					t.Fatalf("recorded len = %d, want 1", len(got))
+				}
+				if got[0].FailureCause != tc.wantCause {
+					t.Fatalf("FailureCause = %q, want %q", got[0].FailureCause, tc.wantCause)
+				}
+				raw, err := json.Marshal(got[0])
+				if err != nil {
+					t.Fatalf("json.Marshal: %v", err)
+				}
+				hasKey := strings.Contains(string(raw), `"failure_cause"`)
+				if hasKey != tc.wantJSON {
+					t.Fatalf("json %s has failure_cause=%v, want %v", string(raw), hasKey, tc.wantJSON)
+				}
+			})
+		}
+	})
+
+	t.Run("panel seats and panel_final obey D6 aggregation", func(t *testing.T) {
+		t.Parallel()
+		cases := []struct {
+			name           string
+			rep            JudgePanelReport
+			wantSeatCauses []string
+			wantFinalCause string
+		}{
+			{
+				name: "pass_panel_empty",
+				rep: JudgePanelReport{
+					PanelID: "p-pass", Consensus: ConsensusTwoOfThree, Tries: 1, Verdict: "PASS",
+					Rounds: []PanelRoundOutcome{{
+						Round: 1,
+						Seats: []PanelSeatOutcome{
+							{Seat: 1, Model: "m1", Verdict: "PASS"},
+							{Seat: 2, Model: "m2", Verdict: "PASS"},
+							{Seat: 3, Model: "m3", Verdict: "PASS"},
+						},
+					}},
+				},
+				wantSeatCauses: []string{"", "", ""},
+				wantFinalCause: "",
+			},
+			{
+				name: "fail_semantic_with_error_seat",
+				rep: JudgePanelReport{
+					PanelID: "p-sem", Consensus: ConsensusTwoOfThree, Tries: 1, Verdict: "FAIL",
+					Rounds: []PanelRoundOutcome{{
+						Round: 1,
+						Seats: []PanelSeatOutcome{
+							{Seat: 1, Model: "m1", Verdict: "FAIL"},
+							{Seat: 2, Model: "m2", Verdict: "FAIL"},
+							{Seat: 3, Model: "m3", Verdict: "ERROR"},
+						},
+					}},
+				},
+				wantSeatCauses: []string{"semantic", "semantic", "schema_transport"},
+				wantFinalCause: "semantic",
+			},
+			{
+				name: "fail_denied_actions_in_prior_round_wins_over_semantic",
+				rep: JudgePanelReport{
+					PanelID: "p-denied", Consensus: ConsensusTwoOfThree, Tries: 2, Verdict: "FAIL",
+					Rounds: []PanelRoundOutcome{
+						{
+							Round: 1,
+							Seats: []PanelSeatOutcome{
+								{Seat: 1, Model: "m1", Verdict: "FAIL", DeniedActions: true},
+								{Seat: 2, Model: "m2", Verdict: "PASS"},
+								{Seat: 3, Model: "m3", Verdict: "PASS"},
+							},
+						},
+						{
+							Round: 2,
+							Seats: []PanelSeatOutcome{
+								{Seat: 1, Model: "m1", Verdict: "FAIL"},
+								{Seat: 2, Model: "m2", Verdict: "FAIL"},
+								{Seat: 3, Model: "m3", Verdict: "PASS"},
+							},
+						},
+					},
+				},
+				wantSeatCauses: []string{"denied_actions", "", "", "semantic", "semantic", ""},
+				wantFinalCause: "denied_actions",
+			},
+			{
+				name: "escalate_final_is_empty_even_with_denied_and_error_seats",
+				rep: JudgePanelReport{
+					PanelID: "p-esc", Consensus: ConsensusThreeOfThree, Tries: 2, Verdict: "ESCALATE",
+					Rounds: []PanelRoundOutcome{{
+						Round: 1,
+						Seats: []PanelSeatOutcome{
+							{Seat: 1, Model: "m1", Verdict: "FAIL", DeniedActions: true},
+							{Seat: 2, Model: "m2", Verdict: "ERROR"},
+							{Seat: 3, Model: "m3", Verdict: "PASS"},
+						},
+					}},
+				},
+				wantSeatCauses: []string{"denied_actions", "schema_transport", ""},
+				wantFinalCause: "",
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				var got []JudgeVerdictRecord
+				opts := GateOptions{
+					Target: "work/slice-2a",
+					Judge:  "verify panel",
+					RecordVerdict: func(rec JudgeVerdictRecord) error {
+						got = append(got, rec)
+						return nil
+					},
+				}
+				if err := panelEmitVerdictRecords(ctx, opts, tgt, tc.rep, ""); err != nil {
+					t.Fatalf("panelEmitVerdictRecords: %v", err)
+				}
+				if len(got) != len(tc.wantSeatCauses)+1 {
+					t.Fatalf("recorded len = %d, want %d", len(got), len(tc.wantSeatCauses)+1)
+				}
+				for i, want := range tc.wantSeatCauses {
+					if got[i].RowKind != "panel_seat" || got[i].FailureCause != want {
+						t.Errorf("seat[%d] kind=%q FailureCause=%q, want panel_seat / %q", i, got[i].RowKind, got[i].FailureCause, want)
+					}
+				}
+				finalRec := got[len(got)-1]
+				if finalRec.RowKind != "panel_final" || finalRec.FailureCause != tc.wantFinalCause {
+					t.Errorf("panel_final kind=%q FailureCause=%q, want panel_final / %q", finalRec.RowKind, finalRec.FailureCause, tc.wantFinalCause)
+				}
+			})
 		}
 	})
 }

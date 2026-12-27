@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"io"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -214,8 +215,8 @@ func cliTodoSyncResolveTarget(o brain.Options, rec brain.Record) string {
 			return top
 		}
 	}
-	if o.Global && rec.Project != "" && !isHarness {
-		if _, top, err := trail.Roots(rec.Project); err == nil {
+	if proj := strings.TrimSpace(rec.Project); o.Global && !isHarness && proj != "" && proj != search.GlobalWorkspace && filepath.IsAbs(proj) && filepath.Clean(proj) != string(filepath.Separator) && filepath.Clean(proj) != "/" {
+		if _, top, err := trail.Roots(proj); err == nil {
 			return top
 		}
 	}
@@ -226,17 +227,18 @@ func cliTodoSyncProposalBelongsToRepo(rec brain.Record, top string) bool {
 	if cliTodoSyncIsHarnessProposal(rec) {
 		return trail.HasHarnessTree(top)
 	}
-	if rec.Project == "" {
+	proj := strings.TrimSpace(rec.Project)
+	if proj == "" || proj == search.GlobalWorkspace || !filepath.IsAbs(proj) || filepath.Clean(proj) == string(filepath.Separator) || filepath.Clean(proj) == "/" {
 		return false
 	}
-	if trail.SameDir(rec.Project, top) {
+	if trail.SameDir(proj, top) {
 		return true
 	}
 	repoID := brain.ResolveRepoID(top)
 	if repoID == "" {
 		return false
 	}
-	return brain.ResolveRepoID(rec.Project) == repoID || (rec.RepoID != "" && rec.RepoID == repoID)
+	return brain.ResolveRepoID(proj) == repoID || (rec.RepoID != "" && rec.RepoID == repoID)
 }
 
 func cliTodoSyncIsHarnessProposal(rec brain.Record) bool {

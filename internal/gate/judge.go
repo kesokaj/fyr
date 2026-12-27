@@ -39,6 +39,7 @@ type JudgeVerdictRecord struct {
 	FallbackReason  string
 	CriterionHash   string
 	Verdict         string
+	FailureCause    string `json:"failure_cause,omitempty"`
 	PanelID         string
 	PanelRound      int
 	PanelSeat       int
@@ -489,8 +490,23 @@ func emitJudgeVerdictRecord(ctx context.Context, opts GateOptions, tgt gateTarge
 		FallbackReason:  res.FallbackReason,
 		CriterionHash:   hex.EncodeToString(sum[:]),
 		Verdict:         res.Verdict,
+		FailureCause:    judgeFailureCause(res.Verdict, res.DeniedActions),
 	}
 	return opts.RecordVerdict(rec)
+}
+
+func judgeFailureCause(verdict string, deniedActions bool) string {
+	switch strings.ToUpper(strings.TrimSpace(verdict)) {
+	case "ERROR":
+		return "schema_transport"
+	case "FAIL":
+		if deniedActions {
+			return "denied_actions"
+		}
+		return "semantic"
+	default:
+		return ""
+	}
 }
 
 func resolveGateRepoID(ctx context.Context, mainRoot string) string {

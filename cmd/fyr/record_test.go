@@ -13,6 +13,7 @@ import (
 
 	"github.com/kesokaj/fyr/internal/brain"
 	"github.com/kesokaj/fyr/internal/harness"
+	"github.com/kesokaj/fyr/internal/search"
 	"github.com/kesokaj/fyr/internal/trail"
 )
 
@@ -1170,6 +1171,79 @@ func TestRecordLogCLI(t *testing.T) {
 	} {
 		if out, err := guardFor(t, args...); err != nil {
 			t.Errorf("installed guardFor %v: err=%v out=%q", args, err, out)
+		}
+	}
+}
+
+func TestCliTodoSyncProposalBelongsToRepoRejectsGlobalSymlink(t *testing.T) {
+	tmp := t.TempDir()
+	repoDir := filepath.Join(tmp, "repo")
+	if err := os.MkdirAll(repoDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{
+		{"init", "-q", "-b", "main"},
+		{"remote", "add", "origin", "https://example.invalid/org/repo.git"},
+	} {
+		if out, err := exec.Command("git", append([]string{"-C", repoDir}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	repoID := brain.ResolveRepoID(repoDir)
+	if repoID == "" {
+		t.Fatalf("ResolveRepoID(%q) empty", repoDir)
+	}
+
+	cwdDir := filepath.Join(tmp, "cwd")
+	if err := os.MkdirAll(cwdDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(repoDir, filepath.Join(cwdDir, search.GlobalWorkspace)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(repoDir, filepath.Join(cwdDir, "rel-repo")); err != nil {
+		t.Fatal(err)
+	}
+	absLink := filepath.Join(tmp, "abs-link")
+	if err := os.Symlink(repoDir, absLink); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(cwdDir)
+
+	cases := []struct {
+		name string
+		rec  brain.Record
+		want bool
+	}{
+		{name: "empty", rec: brain.Record{Project: "", RepoID: repoID}, want: false},
+		{name: "whitespace", rec: brain.Record{Project: "   ", RepoID: repoID}, want: false},
+		{name: "global-symlink-in-cwd", rec: brain.Record{Project: search.GlobalWorkspace, RepoID: repoID}, want: false},
+		{name: "padded-global-symlink", rec: brain.Record{Project: "  " + search.GlobalWorkspace + "  ", RepoID: repoID}, want: false},
+		{name: "relative-symlink", rec: brain.Record{Project: "rel-repo", RepoID: repoID}, want: false},
+		{name: "dot-relative-symlink", rec: brain.Record{Project: "./rel-repo", RepoID: repoID}, want: false},
+		{name: "root-slash", rec: brain.Record{Project: "/", RepoID: repoID}, want: false},
+		{name: "multi-root-slash", rec: brain.Record{Project: "///", RepoID: repoID}, want: false},
+		{name: "abs-exact", rec: brain.Record{Project: repoDir}, want: true},
+		{name: "abs-padded", rec: brain.Record{Project: "  " + repoDir + "  "}, want: true},
+		{name: "abs-symlink-to-repo", rec: brain.Record{Project: absLink}, want: true},
+		{name: "harness-proposal-non-harness-repo", rec: brain.Record{Title: "Dream, harness — rule", Project: search.GlobalWorkspace}, want: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := cliTodoSyncProposalBelongsToRepo(tc.rec, repoDir); got != tc.want {
+				t.Errorf("cliTodoSyncProposalBelongsToRepo(%+v, %q) = %v, want %v", tc.rec, repoDir, got, tc.want)
+			}
+		})
+	}
+
+	// Global target resolution must not resolve __global__ or relative symlinks in cwd either.
+	nonGitDir := filepath.Join(tmp, "non-git")
+	if err := os.MkdirAll(nonGitDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, proj := range []string{search.GlobalWorkspace, "rel-repo", "./rel-repo", "/"} {
+		if got := cliTodoSyncResolveTarget(brain.Options{Dir: nonGitDir, Global: true}, brain.Record{Project: proj}); got != "" {
+			t.Errorf("cliTodoSyncResolveTarget(proj=%q) = %q, want empty", proj, got)
 		}
 	}
 }
