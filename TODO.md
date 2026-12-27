@@ -12,4 +12,7 @@
 
 ## Backlog
 
+- 2026-12-27 · Update `features/metrics-and-reports.md:27,59` to document the `metrics.db` `v17` `judge_verdicts.failure_cause` split (`JudgeError`/`JudgeDenied`/`JudgeSemantic`) and remove the stale `(no metrics.db schema bump)` parenthetical (`REVIEW-2026-12-27-2302-release-v11-17-0`, `left: backlog`)
+- 2026-12-27 · Update `features/workflows-and-build-control.md:77` bullet 3 (`## Drift and trace checking`) to include `agentFrontmatterRule` (`agents/<name>/agent.md` non-empty known `tools:` per `BUG-008`) alongside `SKILL.md` frontmatter linting (`REVIEW-2026-12-27-2302-release-v11-17-0`, `left: backlog`)
+
 
