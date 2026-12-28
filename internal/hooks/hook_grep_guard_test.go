@@ -390,3 +390,170 @@ func TestPreToolUseGrepGuard(t *testing.T) {
 		}
 	})
 }
+
+func newGrepGuardTestCaller(t *testing.T) (string, *Store, func(convID, tool string, args map[string]any) HookDecisionOutput) {
+	t.Helper()
+	repo := makePhase1GitRepo(t)
+	st, dbPath := openGrepGuardTestStore(t, repo)
+	seedGrepGuardIndex(t, st.SQLDB, repo)
+	home := t.TempDir()
+	d := Deps{
+		Now:                     func() time.Time { return time.Unix(1700000300, 0) },
+		ProjectDB:               func(rt string) string { return filepath.Join(rt, ".agents", "scratch", "search.db") },
+		ResolveSessionLedgerDir: func(sessionDir, _ string) string { return sessionDir },
+		OpenLedgerStore: func(_ string) (*Store, string, error) {
+			return &Store{SQLDB: st.SQLDB, Path: dbPath, CloseFn: func() error { return nil }}, repo, nil
+		},
+		OpenSessionLedgerStore: func(_, _ string) (*Store, string, error) {
+			return &Store{SQLDB: st.SQLDB, Path: dbPath, CloseFn: func() error { return nil }}, repo, nil
+		},
+		CheckAndRecordResolvedRead: func(ls *Store, root, convID, resolved string, start, end, turn int) (readledger.ReadDecision, error) {
+			return readledger.CheckAndRecordResolvedRead(ls, readledger.Hooks{Now: func() time.Time { return time.Unix(1700000300, 0) }}, root, convID, resolved, start, end, turn)
+		},
+	}
+	call := func(convID, tool string, args map[string]any) HookDecisionOutput {
+		t.Helper()
+		var buf bytes.Buffer
+		in := HookInput{ConversationID: convID, WorkspacePaths: []string{repo}, ToolCall: HookToolCall{Name: tool, Args: args}}
+		if err := dispatchPreToolUseCtx(context.Background(), d, Options{Home: home, Dir: repo}, repo, watchdogPreState{}, st, repo, in, &buf); err != nil {
+			t.Fatalf("dispatchPreToolUseCtx(%s): %v", tool, err)
+		}
+		var dec HookDecisionOutput
+		if err := json.Unmarshal(buf.Bytes(), &dec); err != nil {
+			t.Fatalf("unmarshal %q: %v", buf.String(), err)
+		}
+		return dec
+	}
+	return repo, st, call
+}
+
+func TestGrepGuardChainedIdenticalRetryAllows(t *testing.T) {
+	t.Parallel()
+	_, st, call := newGrepGuardTestCaller(t)
+
+	// Two git grep segments: denied once (marking both sentinels), allowed on identical 2nd call.
+	convID := "conv-chain-two"
+	cmd := `git grep "retry backoff jitter" && git grep "another broad pattern"`
+	d1 := call(convID, "run_command", map[string]any{"CommandLine": cmd})
+	wantPfx := "[GREP_GUARD] broad code git grep blocked (one-shot); top search.db hits below — use `fyr search <words>` or `fyr ast --slice <query>`, or retry for exact literal/regex scan:"
+	if d1.Decision != "deny" || !strings.HasPrefix(d1.Reason, wantPfx) {
+		t.Fatalf("1st chained call = %+v, want deny with prefix %q", d1, wantPfx)
+	}
+	var sentinelCount int
+	if err := st.SQLDB.QueryRow(`SELECT COUNT(*) FROM read_ledger WHERE conversation_id = ? AND resolved_path LIKE '__grep_guard__:%'`, convID).Scan(&sentinelCount); err != nil {
+		t.Fatalf("count sentinels: %v", err)
+	}
+	if sentinelCount != 2 {
+		t.Fatalf("sentinel count after 1st deny = %d, want 2", sentinelCount)
+	}
+	d2 := call(convID, "run_command", map[string]any{"CommandLine": cmd})
+	if d2.Decision != "allow" || d2.Reason != "" {
+		t.Fatalf("2nd identical chained call = %+v, want allow empty", d2)
+	}
+
+	// Three chained segments across git grep and grep -r: allowed on identical 2nd call.
+	convThree := "conv-chain-three"
+	cmdThree := `git grep "retry backoff jitter" ; git grep "second broad query" && grep -r "third broad query" .`
+	if r1 := call(convThree, "run_command", map[string]any{"CommandLine": cmdThree}); r1.Decision != "deny" || !strings.Contains(r1.Reason, "[GREP_GUARD] broad code ") {
+		t.Fatalf("1st 3-segment call = %+v, want Rule 2 deny", r1)
+	}
+	if r2 := call(convThree, "run_command", map[string]any{"CommandLine": cmdThree}); r2.Decision != "allow" || r2.Reason != "" {
+		t.Fatalf("2nd 3-segment call = %+v, want allow empty", r2)
+	}
+
+	// Generation/turn scoping is preserved across chained retries.
+	convGen := "conv-chain-gen"
+	cmdGen := `git grep "retry backoff jitter" && git grep "gen scoped query"`
+	if _, err := st.SQLDB.Exec(`INSERT INTO session_meta(conversation_id, generation_id, last_transcript_bytes, turn_count, est_tokens) VALUES (?, 1, 0, 1, 0)`, convGen); err != nil {
+		t.Fatalf("insert session_meta: %v", err)
+	}
+	if g1 := call(convGen, "run_command", map[string]any{"CommandLine": cmdGen}); g1.Decision != "deny" {
+		t.Fatalf("gen 1 1st call = %+v, want deny", g1)
+	}
+	if g2 := call(convGen, "run_command", map[string]any{"CommandLine": cmdGen}); g2.Decision != "allow" {
+		t.Fatalf("gen 1 2nd call = %+v, want allow", g2)
+	}
+	if _, err := st.SQLDB.Exec(`UPDATE session_meta SET generation_id = 2, turn_count = 2 WHERE conversation_id = ?`, convGen); err != nil {
+		t.Fatalf("bump generation_id: %v", err)
+	}
+	if g3 := call(convGen, "run_command", map[string]any{"CommandLine": cmdGen}); g3.Decision != "deny" {
+		t.Fatalf("gen 2 1st call = %+v, want deny in new generation", g3)
+	}
+	if g4 := call(convGen, "run_command", map[string]any{"CommandLine": cmdGen}); g4.Decision != "allow" {
+		t.Fatalf("gen 2 2nd call = %+v, want allow in new generation", g4)
+	}
+
+	// Rule 2 followed by Rule 1: 2nd call must still hit Rule 1 for the indexed symbol.
+	convA := "conv-chain-r2-r1"
+	cmdA := `git grep "retry backoff jitter" && git grep ReconcileProjectIndex`
+	if a1 := call(convA, "run_command", map[string]any{"CommandLine": cmdA}); a1.Decision != "deny" || !strings.Contains(a1.Reason, "[GREP_GUARD] broad code ") {
+		t.Fatalf("r2+r1 1st = %+v, want Rule 2 deny", a1)
+	}
+	if a2 := call(convA, "run_command", map[string]any{"CommandLine": cmdA}); a2.Decision != "deny" || !strings.Contains(a2.Reason, "ReconcileProjectIndex is indexed in AST") {
+		t.Fatalf("r2+r1 2nd = %+v, want Rule 1 deny for indexed symbol", a2)
+	}
+
+	// Rule 1 followed by Rule 2: Rule 1 deny must NOT pre-mark Rule 2 sentinels.
+	convB := "conv-chain-r1-r2"
+	cmdB := `git grep ReconcileProjectIndex && git grep "unmarked broad query"`
+	if b1 := call(convB, "run_command", map[string]any{"CommandLine": cmdB}); b1.Decision != "deny" || !strings.Contains(b1.Reason, "ReconcileProjectIndex is indexed in AST") {
+		t.Fatalf("r1+r2 1st = %+v, want Rule 1 deny", b1)
+	}
+	if b2 := call(convB, "run_command", map[string]any{"CommandLine": `git grep "unmarked broad query"`}); b2.Decision != "deny" || !strings.Contains(b2.Reason, "[GREP_GUARD] broad code ") {
+		t.Fatalf("standalone Rule 2 after Rule 1 deny = %+v, want Rule 2 deny", b2)
+	}
+}
+
+func TestGrepGuardFixedStringAllows(t *testing.T) {
+	t.Parallel()
+	_, _, call := newGrepGuardTestCaller(t)
+
+	for _, tc := range []struct{ name, cmd string }{
+		{"grep_F_dir", `grep -F "retry backoff jitter" pkg/`},
+		{"grep_rF", `grep -rF "retry backoff jitter" .`},
+		{"grep_rnF", `grep -rnF "retry backoff jitter" .`},
+		{"grep_Fn_r", `grep -Fn -r "retry backoff jitter" .`},
+		{"grep_long_before_r", `grep --fixed-strings -r "retry backoff jitter" .`},
+		{"grep_long_after_r", `grep -r --fixed-strings "retry backoff jitter" .`},
+		{"git_grep_F", `git grep -F "retry backoff jitter"`},
+		{"git_grep_nF", `git grep -nF "retry backoff jitter"`},
+		{"git_grep_long", `git grep --fixed-strings "retry backoff jitter"`},
+		{"git_nopager_grep_F", `git --no-pager grep -F "retry backoff jitter"`},
+	} {
+		dec := call("conv-fixed-allow-"+tc.name, "run_command", map[string]any{"CommandLine": tc.cmd})
+		if dec.Decision != "allow" || dec.Reason != "" {
+			t.Errorf("%s (%q) = %+v, want allow empty on 1st call", tc.name, tc.cmd, dec)
+		}
+	}
+
+	for _, tc := range []struct{ name, cmd string }{
+		{"grep_regex", `grep -rn "retry backoff jitter" .`},
+		{"git_grep_broad", `git grep "retry backoff jitter"`},
+		{"git_grep_E", `git grep -E "retry backoff jitter"`},
+		{"rg_F_not_exempt", `rg -F "retry backoff jitter"`},
+		{"rg_fixed_strings_not_exempt", `rg --fixed-strings "retry backoff jitter"`},
+		{"grep_after_dashdash_pattern", `grep -r -- "--fixed-strings" .`},
+		{"grep_after_dashdash_target_F", `grep -r "retry backoff jitter" -- . -F`},
+		{"git_grep_after_dashdash_pattern", `git grep -- "--fixed-strings"`},
+		{"git_grep_after_dashdash_target_F", `git grep "retry backoff jitter" -- pkg/ -F`},
+		{"grep_F_overridden_by_E", `grep -rF -E "retry backoff jitter" .`},
+		{"git_grep_F_overridden_by_no_fixed", `git grep -F --no-fixed-strings "retry backoff jitter"`},
+	} {
+		dec := call("conv-fixed-deny-"+tc.name, "run_command", map[string]any{"CommandLine": tc.cmd})
+		if dec.Decision != "deny" || !strings.Contains(dec.Reason, "[GREP_GUARD] broad code ") {
+			t.Errorf("%s (%q) = %+v, want Rule 2 deny on 1st call", tc.name, tc.cmd, dec)
+		}
+	}
+
+	for _, tc := range []struct{ name, cmd string }{
+		{"grep_rnF_sym", `grep -rnF ReconcileProjectIndex .`},
+		{"grep_long_sym", `grep -r --fixed-strings ReconcileProjectIndex .`},
+		{"git_grep_F_sym", `git grep -F ReconcileProjectIndex`},
+		{"git_grep_long_sym", `git grep --fixed-strings ReconcileProjectIndex`},
+	} {
+		dec := call("conv-fixed-r1-"+tc.name, "run_command", map[string]any{"CommandLine": tc.cmd})
+		if dec.Decision != "deny" || !strings.Contains(dec.Reason, "ReconcileProjectIndex is indexed in AST") {
+			t.Errorf("%s (%q) = %+v, want Rule 1 AST deny", tc.name, tc.cmd, dec)
+		}
+	}
+}

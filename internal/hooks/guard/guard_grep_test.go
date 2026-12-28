@@ -163,6 +163,54 @@ func TestGrepGuardCommandParsingAndScrubFallbacks(t *testing.T) {
 	}
 }
 
+func TestGrepGuardFixedStringFlagParsing(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name      string
+		cmd       string
+		wantFixed bool
+		wantPat   string
+	}{
+		{"grep_short_F", `grep -F "literal" .`, true, "literal"},
+		{"grep_combined_rnF", `grep -rnF "literal" .`, true, "literal"},
+		{"grep_combined_Frn", `grep -Frn "literal" .`, true, "literal"},
+		{"grep_combined_Fe", `grep -Fe "literal" -r .`, true, "literal"},
+		{"grep_long_fixed", `grep --fixed-strings -r "literal" .`, true, "literal"},
+		{"git_grep_short_F", `git grep -F "literal"`, true, "literal"},
+		{"git_grep_combined_nF", `git grep -nF "literal"`, true, "literal"},
+		{"git_grep_long_fixed", `git grep --fixed-strings "literal"`, true, "literal"},
+		{"grep_dashdash_F_pattern", `grep -r -- -F .`, false, "-F"},
+		{"grep_dashdash_long_pattern", `grep -r -- --fixed-strings .`, false, "--fixed-strings"},
+		{"grep_e_F_pattern", `grep -r -e -F .`, false, "-F"},
+		{"grep_eF_attached_pattern", `grep -r -eF .`, false, "F"},
+		{"grep_neF_attached_not_fixed", `grep -r -neF .`, false, "."},
+		{"grep_F_overridden_by_E", `grep -rF -E "literal" .`, false, "literal"},
+		{"git_grep_dashdash_F_pattern", `git grep -- -F`, false, "-F"},
+		{"git_grep_e_F_pattern", `git grep -e -F`, false, "-F"},
+		{"git_grep_ne_F_pattern", `git grep -ne -F`, false, "-F"},
+		{"git_grep_Fe_dash_pattern", `git grep -Fe -bar`, true, "-bar"},
+		{"git_grep_eF_attached_pattern", `git grep -eF`, false, "F"},
+		{"git_grep_F_overridden_no_fixed", `git grep -F --no-fixed-strings "literal"`, false, "literal"},
+		{"git_grep_O_pager_F_not_fixed", `git grep -OFoo "literal"`, false, "literal"},
+		{"rg_F_not_exempt", `rg -F "literal"`, false, "literal"},
+		{"rg_long_not_exempt", `rg --fixed-strings "literal"`, false, "literal"},
+		{"fgrep_not_exempt", `fgrep -r "literal" .`, false, "literal"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			reqs := extractBashGrepInvocations(tc.cmd)
+			if len(reqs) != 1 {
+				t.Fatalf("extractBashGrepInvocations(%q) len = %d (%+v), want 1", tc.cmd, len(reqs), reqs)
+			}
+			got := reqs[0]
+			if got.fixedString != tc.wantFixed || got.pattern != tc.wantPat {
+				t.Errorf("extractBashGrepInvocations(%q) = {fixed:%v pat:%q}, want {fixed:%v pat:%q}", tc.cmd, got.fixedString, got.pattern, tc.wantFixed, tc.wantPat)
+			}
+		})
+	}
+}
+
 func TestGrepGuardNilWriteDecisionAndDotDotPaths(t *testing.T) {
 	t.Parallel()
 
