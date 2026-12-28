@@ -1206,11 +1206,12 @@ usage: fyr update [--check | --dry-run] [--json]
 Run Go/go.work or --test checks, fyr check, and write stamp.
 
 ```text
-usage: fyr verify [--json] [--timeout D] [--test CMD]
+usage: fyr verify [--json] [--timeout D] [--test CMD] [--if-fresh]
 ```
 
 | Flag | Argument | Description |
 |---|---|---|
+| `fyr verify --if-fresh` | — | skip verify when verify.stamp matches the current tree |
 | `fyr verify --json` | — | print report as JSON |
 | `fyr verify --test` | `CMD` | explicit test command CMD (no shell; rejects metacharacters) |
 | `fyr verify --timeout` | `D` | per-command test timeout D (default 30m) |

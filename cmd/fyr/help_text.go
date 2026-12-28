@@ -557,13 +557,15 @@ var opsVerbPages = map[string]verbPage{
 		},
 	},
 	"verify": {
-		synopsis: []string{"usage: fyr verify [--json] [--timeout D] [--test CMD]"},
+		synopsis: []string{"usage: fyr verify [--json] [--timeout D] [--test CMD] [--if-fresh]"},
 		about: []string{
 			"Runs gofmt -l, go vet ./..., go test -race ./... (go.mod or go.work),",
 			"an optional safe --test CMD, and fyr check across the checkout. Checks",
 			"the tree digest did not move mid-run and writes",
-			".agents/scratch/verify.stamp (0600, symlink-safe). Stale stamps are",
-			"deleted on failure. Exit 0 ok, 1 failed, 2 refused.",
+			".agents/scratch/verify.stamp (0600, symlink-safe). With --if-fresh,",
+			"skips when verify.stamp matches the current tree (cannot combine with",
+			"--test). Stale stamps are deleted on failure.",
+			"Exit 0 ok, 1 failed, 2 refused.",
 		},
 	},
 	"gate": {

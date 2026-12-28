@@ -69,3 +69,54 @@ func TestCLIVerifyMultiStackAndTestFlag(t *testing.T) {
 		t.Fatalf("verify --test failing cmd: code=%d, want 1", code)
 	}
 }
+
+func TestCLIVerifyIfFresh(t *testing.T) {
+	home := t.TempDir()
+	repo := initCLINonGoRepo(t)
+
+	// 1. --if-fresh combined with --test refuses with exit 2.
+	_, errStr, code := runCLIWithErr("verify", "--home", home, "--dir", repo, "--if-fresh", "--test", "go version")
+	if code != 2 || !strings.Contains(errStr, "--if-fresh cannot be combined with --test") {
+		t.Fatalf("verify --if-fresh --test: code=%d err=%q, want exit 2 refusal", code, errStr)
+	}
+
+	// 2. Initial verify writes a fresh stamp.
+	outStr, errStr, code := runCLIWithErr("verify", "--home", home, "--dir", repo, "--json")
+	if code != 0 {
+		t.Fatalf("initial verify failed: code=%d out=%s err=%s", code, outStr, errStr)
+	}
+	var first gate.VerifyReport
+	if err := json.Unmarshal([]byte(outStr), &first); err != nil || !first.OK || first.Skipped != "" {
+		t.Fatalf("unexpected initial report: err=%v rep=%+v", err, first)
+	}
+
+	// 3. verify --if-fresh --json skips with skipped:"fresh" and exit 0.
+	outStr, errStr, code = runCLIWithErr("verify", "--home", home, "--dir", repo, "--if-fresh", "--json")
+	if code != 0 {
+		t.Fatalf("verify --if-fresh --json failed: code=%d out=%s err=%s", code, outStr, errStr)
+	}
+	var skipped gate.VerifyReport
+	if err := json.Unmarshal([]byte(outStr), &skipped); err != nil {
+		t.Fatalf("unmarshal skipped report: %v (out=%q)", err, outStr)
+	}
+	if !skipped.OK || skipped.Skipped != "fresh" || len(skipped.Steps) != 0 || skipped.StampPath != first.StampPath || skipped.GitTreeSHA256 != first.GitTreeSHA256 {
+		t.Fatalf("unexpected skipped report: %+v (first=%+v)", skipped, first)
+	}
+
+	// 4. Text mode prints skipped fresh summary and exits 0.
+	outStr, errStr, code = runCLIWithErr("verify", "--home", home, "--dir", repo, "--if-fresh")
+	if code != 0 || !strings.Contains(outStr, "verify: PASS") || !strings.Contains(outStr, "fresh") {
+		t.Fatalf("verify --if-fresh text: code=%d out=%q err=%q", code, outStr, errStr)
+	}
+
+	// 5. After editing a file, --if-fresh runs full verification again.
+	writeCLITestFile(t, filepath.Join(repo, "app.ts"), "export const answer = 44;\n")
+	outStr, errStr, code = runCLIWithErr("verify", "--home", home, "--dir", repo, "--if-fresh", "--json")
+	if code != 0 {
+		t.Fatalf("verify --if-fresh after edit failed: code=%d out=%s err=%s", code, outStr, errStr)
+	}
+	var rerun gate.VerifyReport
+	if err := json.Unmarshal([]byte(outStr), &rerun); err != nil || !rerun.OK || rerun.Skipped != "" || len(rerun.Steps) == 0 {
+		t.Fatalf("expected full rerun after edit: err=%v rep=%+v", err, rerun)
+	}
+}

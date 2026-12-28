@@ -27,7 +27,7 @@ type gateOpts struct {
 	maxFiles, maxLines                                                                  int
 	timeout                                                                             time.Duration
 	testCmd, judge, judgeModel, panelConsensus, judgeModels, workerModel, workerSession string
-	jsonOut, judgePanel                                                                 bool
+	jsonOut, judgePanel, ifFresh                                                        bool
 }
 
 func gateOptsOf(c *runtimeCtx) *gateOpts {
@@ -64,6 +64,7 @@ func registerVerifyFlags(c *runtimeCtx) {
 	c.fs.BoolVar(&o.jsonOut, "json", false, "print report as JSON")
 	c.fs.DurationVar(&o.timeout, "timeout", 0, "per-command test timeout `D` (default 30m)")
 	c.fs.StringVar(&o.testCmd, "test", "", "explicit test command `CMD` (no shell; rejects metacharacters)")
+	c.fs.BoolVar(&o.ifFresh, "if-fresh", false, "skip verify when verify.stamp matches the current tree")
 }
 
 func registerGateCommonFlags(fs *flag.FlagSet, o *gateOpts) {
@@ -108,8 +109,8 @@ func runVerify(c *runtimeCtx) error {
 		return err
 	}
 	o := gateOptsOf(c)
-	rep, err := gate.Verify(context.Background(), gate.VerifyOptions{Dir: wd, Home: c.home, Vocab: vocabulary(), Timeout: o.timeout, TestCmd: o.testCmd})
-	if err == nil && rep.OK {
+	rep, err := gate.Verify(context.Background(), gate.VerifyOptions{Dir: wd, Home: c.home, Vocab: vocabulary(), Timeout: o.timeout, TestCmd: o.testCmd, IfFresh: o.ifFresh})
+	if err == nil && rep.OK && rep.Skipped == "" {
 		search.RefreshIndexCleanTree(wd, c.home)
 	}
 	return emitGateOutcome(c, rep, len(rep.Steps) > 0 || err == nil, err, printVerifyText)
@@ -418,7 +419,9 @@ func printVerifyText(w io.Writer, rep gate.VerifyReport) {
 			fmt.Fprintln(w, search.Printable(s.Detail))
 		}
 	}
-	if rep.OK {
+	if rep.OK && rep.Skipped != "" {
+		fmt.Fprintf(w, "verify: PASS (skipped: %s, %s)\n", rep.Skipped, shortHash(rep.TreeSHA256, 12))
+	} else if rep.OK {
 		fmt.Fprintf(w, "verify: PASS (%s)\n", shortHash(rep.TreeSHA256, 12))
 	}
 }
@@ -575,15 +578,13 @@ func emitCheckpointOutcome(c *runtimeCtx, jsonOut bool, rep gate.CheckpointResul
 func printCheckpointText(w io.Writer, rep gate.CheckpointResult) {
 	switch rep.Action {
 	case "save":
-		fmt.Fprintf(w, "checkpoint: saved %s (conv %s, gen %d, %d bytes)\n",
-			search.Printable(rep.LedgerPath), search.Printable(rep.ConversationID), rep.GenerationID, rep.Bytes)
+		fmt.Fprintf(w, "checkpoint: saved %s (conv %s, gen %d, %d bytes)\n", search.Printable(rep.LedgerPath), search.Printable(rep.ConversationID), rep.GenerationID, rep.Bytes)
 		if rep.CompactCommand != "" {
 			fmt.Fprintln(w, search.Printable(rep.CompactCommand))
 		}
 	case "show":
 		if !rep.Found {
-			fmt.Fprintf(w, "checkpoint: no ledger for %s (%s)\n",
-				search.Printable(rep.ConversationID), search.Printable(rep.LedgerPath))
+			fmt.Fprintf(w, "checkpoint: no ledger for %s (%s)\n", search.Printable(rep.ConversationID), search.Printable(rep.LedgerPath))
 			return
 		}
 		for _, line := range strings.Split(strings.TrimSuffix(rep.Content, "\n"), "\n") {
@@ -594,7 +595,6 @@ func printCheckpointText(w io.Writer, rep gate.CheckpointResult) {
 			fmt.Fprintf(w, "checkpoint: no ledger to clear (%s)\n", search.Printable(rep.LedgerPath))
 			return
 		}
-		fmt.Fprintf(w, "checkpoint: cleared %s (conv %s)\n",
-			search.Printable(rep.LedgerPath), search.Printable(rep.ConversationID))
+		fmt.Fprintf(w, "checkpoint: cleared %s (conv %s)\n", search.Printable(rep.LedgerPath), search.Printable(rep.ConversationID))
 	}
 }
