@@ -680,7 +680,7 @@ async def _run_fyr_verify(cfg):
         if not cfg["mocks"]:
             return {"ok": False, "detail": "exec_cli disabled without mocks (missing CONVERSATION_ID)"}
         return {"ok": True, "source": "mock"}
-    parsed, rc, err_tail = await _exec_fyr_json(["verify", "--json"], cfg)
+    parsed, rc, err_tail = await _exec_fyr_json(["verify", "--json", "--if-fresh"], cfg)
     return {**parsed, "ok": parsed.get("ok", rc == 0)} if isinstance(parsed, dict) else {"ok": rc == 0, "detail": "" if rc == 0 else err_tail}
 
 async def _run_audit(spec):
