@@ -6,7 +6,7 @@ Concrete checks for Go diffs. Idiom authority: the `golang` skill. Cite file:lin
 
 - [ ] Every `err` handled at the call site. `_ = doThing()` and empty `if err != nil {}` are findings.
 - [ ] Wrapped with context on the way up: `fmt.Errorf("loading config %q: %w", path, err)` — `%w`, not `%v`, when callers may `errors.Is`/`errors.As`.
-- [ ] Sentinel comparisons use `errors.Is(err, os.ErrNotExist)`, never `err == ...` or string matching on `err.Error()`.
+- [ ] Sentinel comparisons use `errors.Is(err, os.ErrNotExist)` (or `fs.ErrNotExist`), never `err == ...` or string matching on `err.Error()`; missing-file fallbacks branch strictly on `fs.ErrNotExist` (never swallowing permission/I/O errors — test `0000`-mode child dirs and preserve sibling traversal and non-zero pipeline exit codes).
 - [ ] No `panic()` for recoverable conditions; `log.Fatal` only in `main`/`init` paths, never in libraries.
 - [ ] Errors logged **or** returned, not both — double-logging the same failure at every layer is a finding.
 - [ ] Fail-closed nil checks on security guard / DI callback structs: a nil callback must deny or error, never silently bypass.
@@ -45,7 +45,7 @@ Concrete checks for Go diffs. Idiom authority: the `golang` skill. Cite file:lin
 - [ ] Strip ANSI/C0/C1/bidi control characters (e.g. `search.Printable`) before printing untrusted file, DB, or checkpoint content to stdout.
 - [ ] Run secret redaction **before** lowercasing or case-normalizing inputs (vendor secret prefixes are case-sensitive), redact untrusted or record IDs before emission, and exclude existing `[REDACTED]` placeholder tags in auxiliary redaction patterns so repeated passes stay idempotent.
 - [ ] Multi-target writers complete all preflight validations (path safety, lease, permissions, dry-run parity) before the first mutation, and enforce symmetric boundary/control-char checks across sibling fields and paired parsers.
-- [ ] Reject leading-dot slugs (`.` / `..` / hidden names) in path-joining helpers, hash untracked symlink targets safely (never silently alias unreadable/symlinked files to zero-byte digests), and resolve `git status --porcelain` paths against the repository top-level rather than `cwd`.
+- [ ] Reject leading-dot slugs (`.` / `..` / hidden names) and leading-hyphen path segments (`strings.HasPrefix(seg, "-")`, not only `seg == "-"`) in path-joining and CLI/hook argument validators, hash untracked symlink targets safely (never silently alias unreadable/symlinked files to zero-byte digests), and resolve `git status --porcelain` paths against the repository top-level rather than `cwd`.
 - [ ] Incremental JSONL tailing/chunk scanning tracks the last confirmed `\n` (rewinding backward to the prior newline on chunk boundaries or discarding a leading partial line on non-zero seeks) and never falls back to substring matching (`bytes.Contains`) on unparseable or partial lines.
 - [ ] Shell/CLI argument parsers check empty-arg bounds, `--`/`-` termination, global value-taking flags before subcommands, `env -S` splitting, and filter `--` bypasses.
 

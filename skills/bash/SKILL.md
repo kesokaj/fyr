@@ -44,6 +44,7 @@ If the script is mostly calling other utilities with little data manipulation, s
 6. Validate all inputs before use
 7. Use `$()` for command substitution, never backticks
 8. Never use `eval` — build commands with arrays instead
+9. Under `set -euo pipefail`, guard expected zero-match `grep` calls (`rc=0; grep ... || rc=$?; (( rc <= 1 ))`) so exit `1` (no match) does not abort checks while exit `>= 2` still fails closed
 
 ## Escapes survive tools
 

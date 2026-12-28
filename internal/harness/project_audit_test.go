@@ -334,8 +334,8 @@ func TestProjectAuditNoSecretsOrRedactHits(t *testing.T) {
 	if err != nil {
 		t.Fatalf("walk skills/project-audit: %v", err)
 	}
-	if fileCount != 16 {
-		t.Errorf("skills/project-audit file count = %d, want 16", fileCount)
+	if fileCount != 17 {
+		t.Errorf("skills/project-audit file count = %d, want 17", fileCount)
 	}
 	assertNoSecretLines(t, ".agents/audit.md", filepath.Join(repo, ".agents", "audit.md"), false, hasSecret)
 	assertNoSecretLines(t, "skills/VENDORED.md", filepath.Join(repo, "skills", "VENDORED.md"), false, hasSecret)
