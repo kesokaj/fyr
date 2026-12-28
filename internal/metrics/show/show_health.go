@@ -280,7 +280,7 @@ func isDowngradedModel(model string) bool {
 	return low != "" && (strings.Contains(low, "flash") || strings.Contains(low, "-low"))
 }
 
-func (d Deps) inspectProjectSearchDBs(sum *Summary, home string, o Options, all []Sess, overBudget map[string]bool) {
+func (d Deps) inspectProjectSearchDBs(sum *Summary, home string, o Options, all []Sess, overBudget map[string]bool, since, now time.Time) {
 	roots := DistinctProjectRoots(o, home, all, d.Roots.IsSandboxProjectRoot)
 	knownMain, knownSub := indexSessionsByID(all)
 	var acc structuralAcc
@@ -289,7 +289,7 @@ func (d Deps) inspectProjectSearchDBs(sum *Summary, home string, o Options, all 
 		if !ok {
 			continue
 		}
-		sum.Health.SearchDBCompactions += querySearchDBSessionMeta(db, knownMain, knownSub, overBudget)
+		sum.Health.SearchDBCompactions += querySearchDBSessionMeta(db, knownMain, knownSub, overBudget, since, now)
 		if sig, err := search.ReadStructuralSignals(searchDBPath, root); err == nil {
 			acc.add(sig)
 		}

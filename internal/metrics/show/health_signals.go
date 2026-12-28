@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -36,7 +37,7 @@ func (d Deps) populateHealthAndFallbacks(sum *Summary, o Options, all []Sess, tr
 		readModelsQuotaHealth(&sum.Health, home)
 	}
 	if o.Label == "" && !o.SkipDeltas {
-		d.inspectProjectSearchDBs(sum, home, o, all, overBudget)
+		d.inspectProjectSearchDBs(sum, home, o, all, overBudget, since, now)
 		if d.PopulateAutonomySignals != nil {
 			d.PopulateAutonomySignals(sum, home, o, all)
 		}
@@ -202,24 +203,57 @@ func indexSessionsByID(all []Sess) (map[string]bool, map[string]string) {
 	return main, sub
 }
 
-func querySearchDBSessionMeta(db *sql.DB, knownMain map[string]bool, knownSub map[string]string, overBudget map[string]bool) int {
+func querySearchDBSessionMeta(db *sql.DB, knownMain map[string]bool, knownSub map[string]string, overBudget map[string]bool, since, now time.Time) int {
 	cols := r.TableCols(db, "session_meta")
 	if len(cols) == 0 {
 		return 0
 	}
+	tsCol := pickFirstCol(cols, "updated_at", "last_updated", "ts")
 	compactions := 0
 	if cols["generation_id"] {
-		_ = db.QueryRow(`SELECT COALESCE(SUM(CASE WHEN generation_id > 0 THEN generation_id ELSE 0 END), 0) FROM session_meta`).Scan(&compactions)
+		compactions = sumSessionMetaCompactions(db, cols, tsCol, knownMain, knownSub, since, now)
 	}
 	if toolCol := pickFirstCol(cols, "tool_calls", "tool_count"); toolCol != "" && cols["conversation_id"] {
-		scanSessionMetaBudgets(db, cols, toolCol, knownMain, knownSub, overBudget)
+		scanSessionMetaBudgets(db, cols, toolCol, tsCol, knownMain, knownSub, overBudget, since, now)
 	}
 	return compactions
 }
 
-func scanSessionMetaBudgets(db *sql.DB, cols map[string]bool, toolCol string, knownMain map[string]bool, knownSub map[string]string, overBudget map[string]bool) {
-	q := fmt.Sprintf(`SELECT conversation_id, COALESCE(%s, 0), %s, %s FROM session_meta`,
-		toolCol, pickColExpr(cols, "agent_type", "agent_name", "subagent"), pickColExpr(cols, "parent_id", "parent_conversation_id"))
+func sumSessionMetaCompactions(db *sql.DB, cols map[string]bool, tsCol string, knownMain map[string]bool, knownSub map[string]string, since, now time.Time) int {
+	q := fmt.Sprintf(`SELECT %s, %s, COALESCE(generation_id, 0), %s FROM session_meta WHERE generation_id > 0`,
+		pickColExpr(cols, "conversation_id"),
+		pickColExpr(cols, "parent_id", "parent_conversation_id"),
+		sessionMetaTSExpr(tsCol),
+	)
+	rows, err := db.Query(q)
+	if err != nil {
+		return 0
+	}
+	defer rows.Close()
+	total := 0
+	for rows.Next() {
+		var id, parent, rawTS string
+		var gen int
+		if rows.Scan(&id, &parent, &gen, &rawTS) != nil || gen <= 0 {
+			continue
+		}
+		if sessionMetaRowInWindow(id, parent, tsCol != "", rawTS, knownMain, knownSub, since, now) {
+			total += gen
+		}
+	}
+	if rows.Err() != nil {
+		return 0
+	}
+	return total
+}
+
+func scanSessionMetaBudgets(db *sql.DB, cols map[string]bool, toolCol, tsCol string, knownMain map[string]bool, knownSub map[string]string, overBudget map[string]bool, since, now time.Time) {
+	q := fmt.Sprintf(`SELECT conversation_id, COALESCE(%s, 0), %s, %s, %s FROM session_meta`,
+		toolCol,
+		pickColExpr(cols, "agent_type", "agent_name", "subagent"),
+		pickColExpr(cols, "parent_id", "parent_conversation_id"),
+		sessionMetaTSExpr(tsCol),
+	)
 	rows, err := db.Query(q)
 	if err != nil {
 		return
@@ -227,9 +261,12 @@ func scanSessionMetaBudgets(db *sql.DB, cols map[string]bool, toolCol string, kn
 	defer rows.Close()
 	var found []string
 	for rows.Next() {
-		var id, agent, parent string
+		var id, agent, parent, rawTS string
 		var tools int
-		if rows.Scan(&id, &tools, &agent, &parent) != nil || id == "" || id == "default" || knownMain[id] {
+		if rows.Scan(&id, &tools, &agent, &parent, &rawTS) != nil || id == "" || id == "default" || knownMain[id] {
+			continue
+		}
+		if !sessionMetaRowInWindow(id, parent, tsCol != "", rawTS, knownMain, knownSub, since, now) {
 			continue
 		}
 		if capLimit, ok := subagentBudgetCap(id, agent, parent, knownSub, len(knownMain) > 0); ok && tools > capLimit {
@@ -242,6 +279,66 @@ func scanSessionMetaBudgets(db *sql.DB, cols map[string]bool, toolCol string, kn
 	for _, id := range found {
 		overBudget[id] = true
 	}
+}
+
+func sessionMetaTSExpr(tsCol string) string {
+	if tsCol == "" {
+		return "''"
+	}
+	return fmt.Sprintf("COALESCE(CAST(%s AS TEXT), '')", tsCol)
+}
+
+func sessionMetaRowInWindow(id, parent string, hasTSCol bool, rawTS string, knownMain map[string]bool, knownSub map[string]string, since, now time.Time) bool {
+	if hasTSCol {
+		s := strings.TrimSpace(rawTS)
+		if s != "" && s != "0" {
+			ts, ok := parseSessionMetaTS(s)
+			if !ok {
+				return false
+			}
+			if !since.IsZero() && ts.Before(since) {
+				return false
+			}
+			if !now.IsZero() && !ts.Before(now) {
+				return false
+			}
+			return true
+		}
+	}
+	return sessionMetaInKnownSet(id, parent, knownMain, knownSub)
+}
+
+func parseSessionMetaTS(raw string) (time.Time, bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" || s == "0" {
+		return time.Time{}, false
+	}
+	if n, err := strconv.ParseInt(s, 10, 64); err == nil {
+		if n <= 0 {
+			return time.Time{}, false
+		}
+		return time.UnixMilli(NormalizeMilli(n)).UTC(), true
+	}
+	for _, layout := range []string{time.RFC3339Nano, time.RFC3339, "2006-01-02 15:04:05Z07:00", "2006-01-02 15:04:05"} {
+		if t, err := time.Parse(layout, s); err == nil {
+			return t.UTC(), true
+		}
+	}
+	return time.Time{}, false
+}
+
+func sessionMetaInKnownSet(id, parent string, knownMain map[string]bool, knownSub map[string]string) bool {
+	if id != "" {
+		if _, ok := knownSub[id]; ok || knownMain[id] {
+			return true
+		}
+	}
+	if parent != "" {
+		if _, ok := knownSub[parent]; ok || knownMain[parent] {
+			return true
+		}
+	}
+	return false
 }
 
 func subagentBudgetCap(id, agent, parent string, knownSub map[string]string, hasKnownMain bool) (int, bool) {

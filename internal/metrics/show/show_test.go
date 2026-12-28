@@ -2,6 +2,8 @@ package show
 
 import (
 	"bytes"
+	"database/sql"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -174,4 +176,89 @@ func TestImpactSubverbsGraphVerbEventHealthAndNestedGitRoots(t *testing.T) {
 	if got := canon(plainSubdir); got != outer {
 		t.Fatalf("plain subdir did not collapse: got %q, want %q", got, outer)
 	}
+}
+
+func TestParseSessionMetaTSMustPassAndMustFail(t *testing.T) {
+	t.Parallel()
+	want := time.Date(2026, 11, 18, 10, 0, 0, 0, time.UTC)
+	for _, raw := range []string{
+		fmt.Sprintf("%d", want.Unix()),
+		fmt.Sprintf("%d", want.UnixMilli()),
+		want.Format(time.RFC3339),
+		want.Format(time.RFC3339Nano),
+		"2026-11-18 10:00:00+00:00",
+		"2026-11-18 10:00:00",
+	} {
+		got, ok := parseSessionMetaTS(raw)
+		if !ok || !got.Equal(want) {
+			t.Errorf("parseSessionMetaTS(%q) = (%v, %v), want (%v, true)", raw, got, ok, want)
+		}
+	}
+	for _, bad := range []string{"", "   ", "0", "-100", "not-a-ts", "2026-99-99"} {
+		if got, ok := parseSessionMetaTS(bad); ok {
+			t.Errorf("parseSessionMetaTS(%q) = (%v, true), want false", bad, got)
+		}
+	}
+}
+
+func TestQuerySearchDBSessionMetaTimeColumnsAndFallback(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 11, 18, 12, 0, 0, 0, time.UTC)
+	since := now.AddDate(0, 0, -7)
+	openMem := func(t *testing.T, stmts ...string) *sql.DB {
+		t.Helper()
+		db, err := sql.Open("sqlite", "file::memory:")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = db.Close() })
+		for _, stmt := range stmts {
+			if _, err := db.Exec(stmt); err != nil {
+				t.Fatalf("%s: %v", stmt, err)
+			}
+		}
+		return db
+	}
+
+	t.Run("last_updated_column_rfc3339_and_ms", func(t *testing.T) {
+		t.Parallel()
+		db := openMem(t,
+			`CREATE TABLE session_meta(conversation_id TEXT PRIMARY KEY, generation_id INT, tool_calls INT, agent_type TEXT, parent_id TEXT, last_updated TEXT)`,
+			fmt.Sprintf(`INSERT INTO session_meta VALUES ('sub-in', 2, 50, 'reviewer', 'm1', '%s')`, now.Add(-time.Hour).Format(time.RFC3339)),
+			fmt.Sprintf(`INSERT INTO session_meta VALUES ('sub-old', 7, 80, 'reviewer', 'm1', '%d')`, since.Add(-time.Hour).UnixMilli()),
+		)
+		over := map[string]bool{}
+		got := querySearchDBSessionMeta(db, map[string]bool{"m1": true}, nil, over, since, now)
+		if got != 2 || len(over) != 1 || !over["sub-in"] {
+			t.Fatalf("last_updated filter: compactions=%d over=%v, want 2 and {sub-in}", got, over)
+		}
+	})
+
+	t.Run("ts_column_unix_seconds", func(t *testing.T) {
+		t.Parallel()
+		db := openMem(t,
+			`CREATE TABLE session_meta(conversation_id TEXT PRIMARY KEY, generation_id INT, tool_count INT, subagent TEXT, parent_id TEXT, ts INT)`,
+			fmt.Sprintf(`INSERT INTO session_meta VALUES ('sub-in', 3, 60, 'verifier', 'm1', %d)`, since.Unix()),
+			fmt.Sprintf(`INSERT INTO session_meta VALUES ('sub-at-now', 5, 70, 'verifier', 'm1', %d)`, now.Unix()),
+			fmt.Sprintf(`INSERT INTO session_meta VALUES ('sub-before', 4, 75, 'verifier', 'm1', %d)`, since.Add(-time.Second).Unix()),
+		)
+		over := map[string]bool{}
+		got := querySearchDBSessionMeta(db, map[string]bool{"m1": true}, nil, over, since, now)
+		if got != 3 || len(over) != 1 || !over["sub-in"] {
+			t.Fatalf("ts filter: compactions=%d over=%v, want 3 and {sub-in}", got, over)
+		}
+	})
+
+	t.Run("no_timestamp_column_empty_known_set_excludes_historical", func(t *testing.T) {
+		t.Parallel()
+		db := openMem(t,
+			`CREATE TABLE session_meta(conversation_id TEXT PRIMARY KEY, generation_id INT, tool_calls INT, agent_name TEXT, parent_conversation_id TEXT)`,
+			`INSERT INTO session_meta VALUES ('old-rev', 5, 90, 'reviewer', 'old-main')`,
+		)
+		over := map[string]bool{}
+		got := querySearchDBSessionMeta(db, nil, nil, over, since, now)
+		if got != 0 || len(over) != 0 {
+			t.Fatalf("no-ts empty-known filter: compactions=%d over=%v, want 0 and empty", got, over)
+		}
+	})
 }
