@@ -3318,8 +3318,55 @@ func TestWorkflowRedactionGoPythonParity(t *testing.T) {
 		{Name: "auth_custom_scheme", Input: j("Auth", "orization: CustomScheme SyntheticCustomCred99"), MustRedact: true, LeakNeedle: "SyntheticCustomCred99"},
 		{Name: "auth_custom_scheme_json", Input: j("{\"Auth", "orization\": \"CustomScheme SyntheticJsonCred99\", \"Accept\": \"application/json\"}"), MustRedact: true, LeakNeedle: "SyntheticJsonCred99"},
 		{Name: "pem_block_lowercase", Input: j("-----beg", "in rsa priv", "ate key-----\nMIIESyntheticLowerPemBody\n-----e", "nd rsa priv", "ate key-----"), MustRedact: true, LeakNeedle: "MIIESyntheticLowerPemBody"},
+		// SD12: Complete vendor token family & pattern parity across Go internal/redact and Python fyr_wf_redact.py.
+		{Name: "google_api_key", Input: "key " + j("AI", "zaSySyntheticGoogleApiKey1234567890abcd"), MustRedact: true, LeakNeedle: "SyntheticGoogleApiKey1234567890abcd"},
+		{Name: "google_oauth_ya29", Input: "tok " + j("ya", "29.SyntheticGoogleOauthToken123456"), MustRedact: true, LeakNeedle: "SyntheticGoogleOauthToken123456"},
+		{Name: "google_oauth_gocspx", Input: "sec " + j("GOC", "SPX-SyntheticGoogleOauthSecret1234"), MustRedact: true, LeakNeedle: "SyntheticGoogleOauthSecret1234"},
+		{Name: "github_gho", Input: "tok " + j("gh", "o_SyntheticGithubOauth1234567890"), MustRedact: true, LeakNeedle: "SyntheticGithubOauth1234567890"},
+		{Name: "github_ghs", Input: "tok " + j("gh", "s_SyntheticGithubServer123456789"), MustRedact: true, LeakNeedle: "SyntheticGithubServer123456789"},
+		{Name: "github_ghu", Input: "tok " + j("gh", "u_SyntheticGithubUser12345678901"), MustRedact: true, LeakNeedle: "SyntheticGithubUser12345678901"},
+		{Name: "github_ghr", Input: "tok " + j("gh", "r_SyntheticGithubRefresh12345678"), MustRedact: true, LeakNeedle: "SyntheticGithubRefresh12345678"},
+		{Name: "github_fine_grained", Input: "tok " + j("github_", "pat_SyntheticFineGrained1234567890"), MustRedact: true, LeakNeedle: "SyntheticFineGrained1234567890"},
+		{Name: "gitlab_glpat", Input: "tok " + j("gl", "pat-SyntheticGitlabPat123456"), MustRedact: true, LeakNeedle: "SyntheticGitlabPat123456"},
+		{Name: "slack_xoxb", Input: "tok " + j("xo", "xb-1234567890-SyntheticSlackBot99"), MustRedact: true, LeakNeedle: "SyntheticSlackBot99"},
+		{Name: "slack_xoxa", Input: "tok " + j("xo", "xa-1234567890-SyntheticSlackApp99"), MustRedact: true, LeakNeedle: "SyntheticSlackApp99"},
+		{Name: "slack_xoxp", Input: "tok " + j("xo", "xp-1234567890-SyntheticSlackUsr99"), MustRedact: true, LeakNeedle: "SyntheticSlackUsr99"},
+		{Name: "slack_xoxr", Input: "tok " + j("xo", "xr-1234567890-SyntheticSlackRef99"), MustRedact: true, LeakNeedle: "SyntheticSlackRef99"},
+		{Name: "slack_xoxs", Input: "tok " + j("xo", "xs-1234567890-SyntheticSlackCfg99"), MustRedact: true, LeakNeedle: "SyntheticSlackCfg99"},
+		{Name: "anthropic_sk_ant", Input: "key " + j("sk", "-ant-SyntheticAnthropicKey99"), MustRedact: true, LeakNeedle: "SyntheticAnthropicKey99"},
+		{Name: "openai_sk_proj", Input: "key " + j("sk", "-proj-SyntheticOpenAIProjKey99"), MustRedact: true, LeakNeedle: "SyntheticOpenAIProjKey99"},
+		{Name: "openai_sk_svcacct", Input: "key " + j("sk", "-svcacct-SyntheticOpenAISvc99"), MustRedact: true, LeakNeedle: "SyntheticOpenAISvc99"},
+		{Name: "openai_sk_admin", Input: "key " + j("sk", "-admin-SyntheticOpenAIAdmin99"), MustRedact: true, LeakNeedle: "SyntheticOpenAIAdmin99"},
+		{Name: "openai_sk_none", Input: "key " + j("sk", "-None-SyntheticOpenAINone99"), MustRedact: true, LeakNeedle: "SyntheticOpenAINone99"},
+		{Name: "openai_sk_legacy", Input: "key " + j("sk", "-SyntheticOpenAILegacyKey1234567890ABCD"), MustRedact: true, LeakNeedle: "SyntheticOpenAILegacyKey1234567890ABCD"},
+		{Name: "stripe_sk_live", Input: "key " + j("sk_", "live_SyntheticStripeSkLive99"), MustRedact: true, LeakNeedle: "SyntheticStripeSkLive99"},
+		{Name: "stripe_sk_test", Input: "key " + j("sk_", "test_SyntheticStripeSkTest99"), MustRedact: true, LeakNeedle: "SyntheticStripeSkTest99"},
+		{Name: "stripe_whsec", Input: "key " + j("wh", "sec_SyntheticWebhookSecret99"), MustRedact: true, LeakNeedle: "SyntheticWebhookSecret99"},
+		{Name: "pypi_prod", Input: "tok " + j("py", "pi-AgEIcHlwaS5vcmcSyntheticPypiProd99"), MustRedact: true, LeakNeedle: "SyntheticPypiProd99"},
+		{Name: "pypi_test", Input: "tok " + j("py", "pi-AgENdGVzdC5weXBpLm9yZwSyntheticPypiTest99"), MustRedact: true, LeakNeedle: "SyntheticPypiTest99"},
+		{Name: "age_secret", Input: "key " + j("AGE-", "SECRET-KEY-1SYNTHETICAGEKEY9999999999"), MustRedact: true, LeakNeedle: "SYNTHETICAGEKEY9999999999"},
+		{Name: "digitalocean_dop", Input: "tok " + j("do", "p_v1_SyntheticDigitalOceanPat99"), MustRedact: true, LeakNeedle: "SyntheticDigitalOceanPat99"},
+		{Name: "digitalocean_doo", Input: "tok " + j("do", "o_v1_SyntheticDigitalOceanOauth99"), MustRedact: true, LeakNeedle: "SyntheticDigitalOceanOauth99"},
+		{Name: "digitalocean_dor", Input: "tok " + j("do", "r_v1_SyntheticDigitalOceanRef99"), MustRedact: true, LeakNeedle: "SyntheticDigitalOceanRef99"},
+		{Name: "npm_token", Input: "tok " + j("npm", "_SyntheticNpmToken1234567890123456789"), MustRedact: true, LeakNeedle: "SyntheticNpmToken1234567890123456789"},
+		{Name: "huggingface_token", Input: "tok " + j("hf", "_SyntheticHuggingFaceToken1234567890"), MustRedact: true, LeakNeedle: "SyntheticHuggingFaceToken1234567890"},
+		{Name: "aws_asia", Input: "key " + j("AS", "IAIOSFODNN7EXAMPLE"), MustRedact: true, LeakNeedle: "IOSFODNN7EXAMPLE"},
+		{Name: "bearer_bare", Input: j("Bear", "er SyntheticBearerToken123456"), MustRedact: true, LeakNeedle: "SyntheticBearerToken123456"},
+		{Name: "url_user_pass", Input: "dsn " + j("postgres://app", ":SyntheticDbPass99@db.internal:5432/app"), MustRedact: true, LeakNeedle: "SyntheticDbPass99"},
+		{Name: "assign_eq_password", Input: j("DB_PASS", "WORD=SyntheticEnvPass99"), MustRedact: true, LeakNeedle: "SyntheticEnvPass99"},
+		{Name: "assign_json_password", Input: j(`{"pass`, `word": "SyntheticJsonPass99"}`), MustRedact: true, LeakNeedle: "SyntheticJsonPass99"},
+		{Name: "assign_colon_password", Input: j("pass", "word: SyntheticColonPass99"), MustRedact: true, LeakNeedle: "SyntheticColonPass99"},
 
 		// Benign near-misses (MUST NOT be redacted by either Go or Python)
+		{Name: "benign_slack_short", Input: "xoxb-short", MustRedact: false},
+		{Name: "benign_slack_unknown_prefix", Input: "xoxz-1234567890123456", MustRedact: false},
+		{Name: "benign_slack_prose", Input: "the xoxb prefix identifies Slack bot tokens", MustRedact: false},
+		{Name: "benign_npm_short", Input: "npm_short", MustRedact: false},
+		{Name: "benign_hf_short", Input: "hf_short", MustRedact: false},
+		{Name: "benign_sk_short", Input: "sk-1234 is a short id", MustRedact: false},
+		{Name: "benign_vault_short", Input: "hvs.short", MustRedact: false},
+		{Name: "benign_docker_short", Input: "a dckr_pat_short one", MustRedact: false},
+		{Name: "benign_terraform_short", Input: "abcdef.atlasv1.short", MustRedact: false},
 		{Name: "benign_git_checkout_b", Input: "git checkout -b feat/new-branch", MustRedact: false},
 		{Name: "benign_git_checkout_b_quoted", Input: `git checkout -b "feat/new-branch"`, MustRedact: false},
 		{Name: "benign_go_bench_b", Input: "go test -bench . -b 3", MustRedact: false},
@@ -3387,6 +3434,16 @@ for tc in cases:
             errs.append(f"Python over-redacted benign {tc['name']}: got {out!r}, want {inp!r}")
 if errs:
     raise AssertionError("\n".join(errs))
+
+# SD12: Pin every pattern in Python _REDACT_PATTERNS to the shared Go+Python parity corpus
+# so adding a vendor token family in Python without matching Go support fails parity.
+must_redact_inputs = [tc["input"] for tc in cases if tc["must_redact"]]
+uncovered = [
+    idx for idx, pat in enumerate(wf._REDACT_PATTERNS)
+    if not any(pat.search(inp) for inp in must_redact_inputs)
+]
+if uncovered:
+    raise AssertionError(f"Python _REDACT_PATTERNS entries missing shared Go+Python parity cases: {uncovered}")
 
 # Python-specific punctuation, quoted JSON escape, and sensitive-key redaction checks.
 py_redact_cases = [
@@ -3481,6 +3538,117 @@ for raw in py_benign:
 `
 	if out, err := exec.Command(pyBin, "-B", "-c", pyParity, absLib, string(corpusJSON)).CombinedOutput(); err != nil {
 		t.Fatalf("Python redaction parity failed: %v\n%s", err, out)
+	}
+}
+
+func TestWorkflowRedactionOrphanPEMTail(t *testing.T) {
+	t.Parallel()
+	pyBin, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 not installed")
+	}
+	absLib, err := filepath.Abs("workflows/fyr_workflow_lib.py")
+	if err != nil {
+		t.Fatal(err)
+	}
+	j := func(parts ...string) string { return strings.Join(parts, "") }
+	b64A := "MIIEpAIBAAKCAQEA7v8x9y0z1A2B3C4D5E6F7G8H9I0J1K2L3M4N5O6P7Q8R9S0T"
+	b64B := "9fK2mP7qR8sT1uV3wX4yZ5aB6cD7eF8g=="
+	rsaOpen := j("-----BEG", "IN ", "RSA PRI", "VATE KEY-----")
+	rsaEnd := j("-----E", "ND ", "RSA PRI", "VATE KEY-----")
+	pgpEnd := j("-----E", "ND ", "PGP PRI", "VATE KEY BLOCK-----")
+	ecEnd := j("-----E", "ND ", "EC PRI", "VATE KEY-----")
+	dashEnd := j("–––––E", "ND ", "RSA PRI", "VATE KEY–––––")
+	nulFooter := j("-----E", "ND ", "RSA PRI\x00", "VATE KEY-----")
+	nulBody := "MIIEpAIBAAKCAQEA\x007v8x9y0z1A2B3C4D5E6F7G8H9I0J1K2L3M4N5O6P7Q8R9S0T"
+	nulHeader := "Proc-\x00Type: 4,ENCRYPTED"
+
+	type orphanCase struct {
+		Name       string `json:"name"`
+		Input      string `json:"input"`
+		Want       string `json:"want,omitempty"`
+		MustKeep   string `json:"must_keep,omitempty"`
+		MustDrop   string `json:"must_drop,omitempty"`
+		ExpectSame bool   `json:"expect_same,omitempty"`
+	}
+
+	var huge strings.Builder
+	huge.WriteString("top\n")
+	for i := range 138 {
+		fmt.Fprintf(&huge, "MIIEpAIBAAKCAQEA%04d7v8x9y0z1A2B3C4D5E6F7G8H9I0J1K2L3M4N5O6P7Q8R\n", i)
+	}
+
+	cases := []orphanCase{
+		// Must-redact orphan PEM tails
+		{Name: "plain_tail", Input: "Prose.\nbefore\n" + b64A + "\n" + b64B + "\nwxyz\n" + rsaEnd + "\nafter\n", Want: "Prose.\nbefore\n[REDACTED]\nafter\n"},
+		{Name: "pem_headers_and_blank", Input: "Sum: ok\n\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,0123456789ABCDEF\n\n" + b64A + "\n" + rsaEnd + "\nafter\n", Want: "Sum: ok\n\n[REDACTED]\nafter\n"},
+		{Name: "pgp_headers_and_checksum", Input: "Keep.\n\nVersion: GnuPG v2\nComment: leaked\n\n" + b64A + "\nMIIEpAIBAAKCAQEA/aBcDeFg\nwxyz\n=Ab12\n" + pgpEnd + "\nafter\n", Want: "Keep.\n\n[REDACTED]\nafter\n"},
+		{Name: "dash_rewritten_footer", Input: "keep\n" + b64A + "\n" + dashEnd + "\nafter\n", Want: "keep\n[REDACTED]\nafter\n"},
+		{Name: "lowercase_footer", Input: "keep\n" + b64A + "\n" + strings.ToLower(rsaEnd) + "\nafter\n", Want: "keep\n[REDACTED]\nafter\n"},
+		{Name: "chained_orphan_before_open", Input: "before\n" + b64A + "\n" + rsaEnd + rsaOpen + "\nFAKEBODY2\n" + rsaEnd + "\nafter\n", Want: "before\n[REDACTED]\nafter\n"},
+		{Name: "prose_before_orphan_footer", Input: "Summary\nDetails\n" + rsaEnd + "\nafter\n", Want: "Summary\nDetails\n[REDACTED]\nafter\n"},
+		{Name: "same_line_b64_before_footer", Input: "keep\n" + b64A + rsaEnd + "\nafter\n", Want: "keep\n[REDACTED]\nafter\n"},
+		{Name: "benign_note_then_ec_footer", Input: "keep\n" + b64A + "\n" + j("-----E", "ND NOTE----- ") + ecEnd + "\nafter\n", Want: "keep\n[REDACTED]\nafter\n"},
+		{Name: "cert_orphan_footer", Input: "keep\n" + b64A + "\n" + j("-----E", "ND CERT", "IFICATE-----") + "\nafter\n", Want: "keep\n[REDACTED]\nafter\n"},
+		{Name: "nul_in_footer", Input: "keep\n" + b64A + "\n" + b64B + "\n" + nulFooter + "\nafter\n", Want: "keep\n[REDACTED]\nafter\n"},
+		{Name: "nul_in_body_plain_footer", Input: "keep\n" + nulBody + "\n" + b64B + "\n" + rsaEnd + "\nafter\n", Want: "keep\n[REDACTED]\nafter\n"},
+		{Name: "nul_in_header_and_footer", Input: "keep\n" + nulHeader + "\n\n" + nulBody + "\n" + nulFooter + "\nafter\n", Want: "keep\n[REDACTED]\nafter\n"},
+		{Name: "bounded_lookback_128", Input: huge.String() + rsaEnd + "\nafter\n", MustKeep: "top\nMIIEpAIBAAKCAQEA0000", MustDrop: "MIIEpAIBAAKCAQEA0137"},
+		{Name: "benign_path_preserved_above_orphan", Input: "/usr/local/bin/myapp\n2026/12/28\ne3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\n" + b64A + "\n" + rsaEnd + "\nafter\n", Want: "/usr/local/bin/myapp\n2026/12/28\ne3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\n[REDACTED]\nafter\n"},
+
+		// Benign near-misses (MUST NOT be redacted)
+		{Name: "benign_four_dashes", Input: "keep\n" + b64A + "\n----" + "END RSA key\n", ExpectSame: true},
+		{Name: "benign_unclosed_five_dashes", Input: "keep\n" + b64A + "\n-----" + "END RSA key\n", ExpectSame: true},
+		{Name: "benign_end_note", Input: "keep\n" + b64A + "\n" + j("-----E", "ND NOTE-----") + "\nafter\n", ExpectSame: true},
+		{Name: "benign_end_section", Input: "keep\n" + b64A + "\n" + j("-----E", "ND SECTION-----") + "\nafter\n", ExpectSame: true},
+		{Name: "benign_end_monkey", Input: "keep\n" + b64A + "\n" + j("-----E", "ND MONKEY-----") + "\nafter\n", ExpectSame: true},
+		{Name: "benign_send_prose", Input: "// do not send pri" + "vate key over http\n", ExpectSame: true},
+		{Name: "benign_concat_code", Input: `pemClose := "` + j("-----E", "ND PRIV") + `" + "` + j("ATE KEY-----") + `"` + "\n", ExpectSame: true},
+		// Benign footer before a real open must NOT consume preceding base64 as an orphan tail.
+		{Name: "benign_note_before_real_open", Input: "keep\n" + b64A + "\n" + j("-----E", "ND NOTE----- ") + rsaOpen + "\nFAKEBODY\n" + rsaEnd + "\nafter\n", Want: "keep\n" + b64A + "\n" + j("-----E", "ND NOTE----- ") + "[REDACTED]\nafter\n"},
+	}
+
+	payload, err := json.Marshal(cases)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const pyOrphan = `
+import importlib.util, json, sys
+sys.dont_write_bytecode = True
+spec = importlib.util.spec_from_file_location("fyr_workflow_lib", sys.argv[1])
+wf = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(wf)
+cases = json.loads(sys.argv[2])
+errs = []
+for tc in cases:
+    inp = tc["input"]
+    out = wf.redact_text(inp)
+    if tc.get("expect_same"):
+        if out != inp:
+            errs.append(f"{tc['name']}: over-redacted: got {out!r}, want {inp!r}")
+        continue
+    if tc.get("want"):
+        if out != tc["want"]:
+            errs.append(f"{tc['name']}: got {out!r}, want {tc['want']!r}")
+    if tc.get("must_keep") and tc["must_keep"] not in out:
+        errs.append(f"{tc['name']}: missing must_keep {tc['must_keep']!r} in {out!r}")
+    if tc.get("must_drop") and tc["must_drop"] in out:
+        errs.append(f"{tc['name']}: leaked must_drop {tc['must_drop']!r} in {out!r}")
+    if wf.redact_text(out) != out:
+        errs.append(f"{tc['name']}: non-idempotent: {out!r} -> {wf.redact_text(out)!r}")
+
+# Directly verify _find_secret_spans returns a span covering the full orphan tail (not just footer).
+sample = "keep\n" + "MIIEpAIBAAKCAQEA7v8x9y0z1A2B3C4D5E6F7G8H9I0J1K2L3M4N5O6P7Q8R9S0T\n" + "-----E" + "ND RSA PRI" + "VATE KEY-----\nafter\n"
+spans = wf._find_secret_spans(sample)
+covered = wf._apply_redaction_spans(sample, spans)
+if covered != "keep\n[REDACTED]\nafter\n":
+    errs.append(f"_find_secret_spans direct check failed: spans={spans!r} covered={covered!r}")
+
+if errs:
+    raise AssertionError("\n".join(errs))
+`
+	if out, err := exec.Command(pyBin, "-B", "-c", pyOrphan, absLib, string(payload)).CombinedOutput(); err != nil {
+		t.Fatalf("Python orphan-PEM redaction failed: %v\n%s", err, out)
 	}
 }
 

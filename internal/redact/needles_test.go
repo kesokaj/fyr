@@ -201,6 +201,10 @@ var keywordNearMiss = []struct {
 		name:   "credentials key",
 		sample: "credentials: none",
 	},
+	{
+		name:   "slack token",
+		sample: "xoxb-short",
+	},
 }
 
 func TestEveryKeywordNeedleHasANearMiss(t *testing.T) {

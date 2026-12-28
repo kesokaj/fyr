@@ -121,39 +121,267 @@ _REDACT_PATTERNS = (
 )
 
 
-def _redact_key_blocks(text):
-    s = str(text or "")
-    if "-----" not in s:
-        return s
-    out, pos, n = [], 0, len(s)
+_MAX_ORPHAN_PEM_LOOKBACK_LINES = 128
+_PEM_DASHES = "-----"
+_PRIV_KEY_LABEL = "PRIV" + "ATE KEY"
+_ORPHAN_PEM_CLOSE_SUFFIXES = (
+    "KEY", "KEY BLOCK", "CERTIFICATE", "CERTIFICATE REQUEST",
+    "PGP MESSAGE", "PGP SIGNATURE", "PKCS7", "X509 CRL", "CSR",
+)
+_PEM_HEADER_KEYS = frozenset({
+    "proc-type", "dek-info", "content-domain", "key-info", "mic-info",
+    "originator-id-asymmetric", "originator-id-symmetric",
+    "originator-certificate", "issuer-certificate",
+    "version", "comment", "messageid", "hash", "charset", "encryption",
+})
+_B64_CHARS = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/")
+_HEX_LOWER_CHARS = frozenset("0123456789abcdef")
+_PEM_NONE, _PEM_BLANK, _PEM_SHORT_TAIL, _PEM_HEADER, _PEM_BASE64 = 0, 1, 2, 3, 4
+_PEM_CLOSE_CANDIDATE_RE = re.compile(
+    _PEM_END + r"[^-\r\n]{1,64}(?:-----)?"
+    + r"|(?:[\u2013\u2014\u2212]{1,5}[ \t]{0,4}|(?<![A-Za-z0-9]))E" + r"ND[A-Za-z0-9 ]{1,48}"
+    + _PRIV_KEY + r"(?: ?BLOCK)?(?:[ \t]{0,4}[\u2013\u2014\u2212]{1,5})?",
+    re.IGNORECASE,
+)
+
+
+def _has_pem_close_suffix(label, suffix):
+    return label == suffix or label.endswith(" " + suffix)
+
+
+def _is_orphan_pem_close_match(s, start, end):
+    m = s[start:end]
+    if _PEM_CLOSE_RE.fullmatch(m):
+        return True
+    upper = m.upper()
+    bounded = upper.startswith(_PEM_DASHES) and upper.endswith(_PEM_DASHES)
+    if bounded:
+        inner = upper[len(_PEM_DASHES):-len(_PEM_DASHES)]
+    else:
+        inner = upper.lstrip("-\u2013\u2014\u2212 \t").rstrip("-\u2013\u2014\u2212 \t")
+        if not upper.startswith(_PEM_DASHES) and start > 0 and s[start - 1].isalnum():
+            if m[0] not in "\u2013\u2014\u2212":
+                return False
+    if not inner.startswith("E" + "ND "):
+        return False
+    label = inner[4:].strip()
+    if not label or not all((c.isascii() and c.isalnum()) or c == " " for c in label):
+        return False
+    if _has_pem_close_suffix(label, _PRIV_KEY_LABEL) or _has_pem_close_suffix(label, _PRIV_KEY_LABEL + " BLOCK"):
+        return True
+    return bounded and any(_has_pem_close_suffix(label, suf) for suf in _ORPHAN_PEM_CLOSE_SUFFIXES)
+
+
+def _find_orphan_close_matches(s, region_start, region_end):
+    matches = []
+    off = region_start
+    while off < region_end:
+        m = _PEM_CLOSE_CANDIDATE_RE.search(s, off, region_end)
+        if m is None:
+            break
+        if _is_orphan_pem_close_match(s, m.start(), m.end()):
+            matches.append((m.start(), m.end()))
+            off = m.end()
+        else:
+            off = m.start() + 3
+    return matches
+
+
+def _is_all_base64_data(s):
+    return bool(s) and all(c in _B64_CHARS for c in s)
+
+
+def _is_pgp_checksum(s):
+    return len(s) == 5 and s[0] == "=" and _is_all_base64_data(s[1:])
+
+
+def _is_valid_base64_token(s):
+    end = len(s)
+    eq = 0
+    while end > 0 and s[end - 1] == "=":
+        eq += 1
+        end -= 1
+    return eq <= 2 and end > 0 and _is_all_base64_data(s[:end])
+
+
+def _scan_base64_classes(s):
+    upper = lower = inner_upper = mid_seg_upper = adj_upper = False
+    digit = plus = slash = eq = prev_upper = False
+    for i, c in enumerate(s):
+        is_upper = "A" <= c <= "Z"
+        if is_upper:
+            upper = True
+            inner_upper = inner_upper or i > 0
+            mid_seg_upper = mid_seg_upper or (i > 0 and s[i - 1] not in "/+")
+            adj_upper = adj_upper or prev_upper
+        elif "a" <= c <= "z":
+            lower = True
+        elif "0" <= c <= "9":
+            digit = True
+        elif c == "+":
+            plus = True
+        elif c == "/":
+            slash = True
+        elif c == "=":
+            eq = True
+        prev_upper = is_upper
+    return (upper, lower, inner_upper, mid_seg_upper, adj_upper, digit, plus, slash, eq)
+
+
+def _has_upper_after_lower_or_digit(s):
+    for i in range(1, len(s)):
+        if "A" <= s[i] <= "Z" and ("a" <= s[i - 1] <= "z" or "0" <= s[i - 1] <= "9"):
+            return True
+    return False
+
+
+def _is_strong_pem_base64(s):
+    if _is_pgp_checksum(s):
+        return True
+    n = len(s)
+    if n < 4 or not _is_valid_base64_token(s):
+        return False
+    upper, lower, inner_upper, mid_seg_upper, adj_upper, digit, plus, slash, eq = _scan_base64_classes(s)
+    has_letter = upper or lower
+    has_alnum = has_letter or digit
+    if s[0] == "/":
+        if not (upper and lower and digit):
+            return False
+        return n >= 16 if eq else (n >= 48 and (plus or _has_upper_after_lower_or_digit(s)))
+    if eq:
+        return (n >= 16 and has_letter) or (n >= 8 and upper and lower and digit) or (not slash and not plus and has_alnum)
+    if slash or plus:
+        if not (upper and lower and (adj_upper or mid_seg_upper)):
+            return False
+        return n >= 24 or (n >= 16 and n % 4 == 0 and digit)
+    if all(c in _HEX_LOWER_CHARS for c in s):
+        return False
+    if n >= 32:
+        return has_letter
+    if n >= 16:
+        return (upper and lower) or (digit and has_letter)
+    if n >= 8:
+        return (inner_upper and lower) or (digit and has_letter)
+    return n % 4 == 0 and upper and lower and digit
+
+
+def _is_short_pem_base64_tail(s):
+    if len(s) < 4 or len(s) > 76 or not _is_valid_base64_token(s):
+        return False
+    upper, lower, _, _, _, digit, plus, slash, eq = _scan_base64_classes(s)
+    has_letter = upper or lower
+    if s[0] == "/":
+        if eq:
+            return has_letter or digit
+        if not (upper and lower and digit):
+            return False
+        return s.count("/") == 1 or plus or (len(s) >= 16 and _has_upper_after_lower_or_digit(s))
+    if slash and (not has_letter or (not upper and s.count("/") >= 2)):
+        return False
+    return True
+
+
+def _classify_pem_line(raw):
+    s = raw.replace("\x00", "").strip()
+    if not s:
+        return _PEM_BLANK
+    if ":" in s:
+        k, v = s.split(":", 1)
+        if v.strip() and k.strip().lower() in _PEM_HEADER_KEYS:
+            return _PEM_HEADER
+    if _is_strong_pem_base64(s):
+        return _PEM_BASE64
+    if _is_short_pem_base64_tail(s):
+        return _PEM_SHORT_TAIL
+    return _PEM_NONE
+
+
+def _collect_prev_lines(s, line_start, min_offset):
+    lines = []
+    end = line_start
+    while end > min_offset and len(lines) < _MAX_ORPHAN_PEM_LOOKBACK_LINES:
+        nl = s.rfind("\n", min_offset, end - 1)
+        start = min_offset if nl < 0 else nl + 1
+        raw = s[start:end - 1]
+        if raw.endswith("\r"):
+            raw = raw[:-1]
+        lines.append((start, raw))
+        end = start
+    lines.reverse()
+    return lines
+
+
+def _scan_orphan_pem_tail_idx(prev_lines):
+    n = len(prev_lines)
+    start, k = n, n - 1
+    while k >= 0:
+        kind = _classify_pem_line(prev_lines[k][1])
+        if kind == _PEM_BASE64:
+            start = k
+            k -= 1
+            continue
+        at_tail = k == n - 1 or (k == n - 2 and _is_pgp_checksum(prev_lines[n - 1][1].replace("\x00", "").strip()))
+        if kind == _PEM_SHORT_TAIL and at_tail and k > 0:
+            prev_kind = _classify_pem_line(prev_lines[k - 1][1])
+            if prev_kind in (_PEM_BASE64, _PEM_HEADER):
+                start = k
+                k -= 1
+                continue
+        break
+    if k >= 0 and _classify_pem_line(prev_lines[k][1]) == _PEM_BLANK:
+        if k > 0 and _classify_pem_line(prev_lines[k - 1][1]) == _PEM_HEADER:
+            start = k
+            k -= 1
+    while k >= 0 and _classify_pem_line(prev_lines[k][1]) == _PEM_HEADER:
+        start = k
+        k -= 1
+    return start
+
+
+def _orphan_pem_span_start(s, m_start, min_offset):
+    nl = s.rfind("\n", min_offset, m_start)
+    line_start = min_offset if nl < 0 else nl + 1
+    prev_lines = _collect_prev_lines(s, line_start, min_offset)
+    tail_idx = _scan_orphan_pem_tail_idx(prev_lines)
+    if tail_idx < len(prev_lines):
+        return prev_lines[tail_idx][0]
+    prefix = s[line_start:m_start]
+    if _classify_pem_line(prefix) == _PEM_BASE64:
+        stripped = prefix.lstrip(" \t\r\x00")
+        return m_start - len(stripped) if stripped else line_start
+    return m_start
+
+
+def _find_pem_spans(s):
+    if _PEM_DASHES not in s and "key" not in s.lower():
+        return []
+    spans = []
+    pos, n = 0, len(s)
     while pos < n:
         m_open = _PEM_OPEN_RE.search(s, pos)
+        region_end = m_open.start() if m_open is not None else n
+        orphan_min = pos
+        for c_start, c_end in _find_orphan_close_matches(s, pos, region_end):
+            span_start = _orphan_pem_span_start(s, c_start, orphan_min)
+            spans.append((span_start, c_end))
+            orphan_min = c_end
         if m_open is None:
-            out.append(s[pos:])
             break
-        out.append(s[pos:m_open.start()])
-        out.append("[REDACTED]")
         m_close = _PEM_CLOSE_RE.search(s, m_open.end())
-        if m_close is None:
-            break
-        pos = m_close.end()
-    return _PEM_CLOSE_RE.sub("[REDACTED]", "".join(out))
+        end = m_close.end() if m_close is not None else n
+        spans.append((m_open.start(), end))
+        pos = end
+    return spans
+
+
+def _redact_key_blocks(text):
+    s = str(text or "")
+    spans = _find_pem_spans(s)
+    return _apply_redaction_spans(s, spans) if spans else s
 
 
 def _find_secret_spans(s, extra_patterns=()):
-    spans = []
-    if "-----" in s:
-        pos, n = 0, len(s)
-        while pos < n:
-            m_open = _PEM_OPEN_RE.search(s, pos)
-            if m_open is None:
-                break
-            m_close = _PEM_CLOSE_RE.search(s, m_open.end())
-            end = m_close.end() if m_close is not None else n
-            spans.append((m_open.start(), end))
-            pos = end
-        for m in _PEM_CLOSE_RE.finditer(s):
-            spans.append((m.start(), m.end()))
+    spans = _find_pem_spans(s)
     for pat in (*_REDACT_PATTERNS, *extra_patterns):
         for m in pat.finditer(s):
             if m.start() < m.end():

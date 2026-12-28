@@ -168,6 +168,8 @@ var shapeSecrets = []string{
 	// prints it, and an unsigned JWT (alg none), whose empty signature
 	// `jwt short` does not match.
 	"Bearer FAKEVALUE", "eyJhbGciOiJub25lIn0.eyJFAKEVALUEx.",
+	// SD12 (2026-12-27 audit): Slack tokens across bot, app, user, refresh, and config prefixes.
+	"xoxb-FAKEVALUE1234", "xoxa-FAKEVALUE1234", "xoxp-FAKEVALUE1234", "xoxr-FAKEVALUE1234", "xoxs-FAKEVALUE1234",
 }
 
 // TestVendorDocExamples: the redactor takes each vendor's own documented
@@ -288,6 +290,8 @@ func TestRedactShapes(t *testing.T) {
 		"podman login prompts for the password",
 		"mariadb " + "-p",
 		"curl -b sid h",
+		// SD12 (2026-12-27 audit): Slack token near-misses (too short, unknown prefix letter, bare prefix).
+		"xoxb-short", "xoxz-1234567890123456", "the xoxb prefix",
 		// Phase 4C: explicit non-secret pass prose compounds before ':' (unquoted)
 		// and plural tokens table-test entries with raw backtick JSON payloads.
 		strings.Join([]string{"// Must-", "pass", ": canonical install still works."}, ""),
