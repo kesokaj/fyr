@@ -465,3 +465,120 @@ func TestV11LeanReleaseAndAdvisoryCoordinator(t *testing.T) {
 		t.Errorf("3-package TASK prompt got %d slices, want 3: %+v", len(got), got)
 	}
 }
+
+func TestDetectTurnConflictsWorkspaceIsolation(t *testing.T) {
+	t.Parallel()
+	// Non-fyr workspace with no ADR/PRD records must never receive hardcoded fyr ADR-511 conflicts.
+	for _, prompt := range []string{
+		"Implement a background daemon and mcp server for indexing",
+		"Add an http proxy and dolt server for local dev",
+		"Build parser using tree-sitter and go-tree-sitter with CGO_ENABLED=1",
+		"Update Makefile to enable cgo for sqlite",
+	} {
+		if got := DetectTurnConflicts(prompt, TurnBrainContext{}); len(got) != 0 {
+			t.Errorf("empty workspace DetectTurnConflicts(%q) = %v, want none", prompt, got)
+		}
+	}
+
+	// Third-party workspace with its own ADR only flags its own rejected phrases, not fyr invariants.
+	thirdPartyCtx := TurnBrainContext{
+		ADRs: []MatchedRecord{
+			{ID: "ADR-001", Kind: "adr", Status: "accepted", Title: "Postgres only", Body: "Rejected: mongodb."},
+		},
+	}
+	if got := DetectTurnConflicts("Add an http proxy and enable cgo with tree-sitter", thirdPartyCtx); len(got) != 0 {
+		t.Errorf("third-party workspace got bogus conflicts %v, want none", got)
+	}
+	if got := DetectTurnConflicts("Migrate user store to mongodb", thirdPartyCtx); len(got) != 1 || !strings.Contains(got[0], "ADR-001") {
+		t.Errorf("third-party active ADR conflict = %v, want ADR-001 match", got)
+	}
+
+	// Superseded, rejected, deprecated, or closed ADRs must not trigger conflicts.
+	for _, st := range []string{"superseded", "rejected", "deprecated", "closed"} {
+		inactiveCtx := TurnBrainContext{
+			ADRs: []MatchedRecord{
+				{ID: "ADR-002", Kind: "adr", Status: st, Title: "Old rule", Body: "Rejected: background daemon."},
+			},
+		}
+		if got := DetectTurnConflicts("Add a background daemon", inactiveCtx); len(got) != 0 {
+			t.Errorf("inactive ADR status=%q produced conflicts %v, want none", st, got)
+		}
+	}
+
+	// Active project ADR/PRD records drive conflict detection with their own record ID.
+	activeCtx := TurnBrainContext{
+		ADRs: []MatchedRecord{{
+			ID:     "ADR-511",
+			Kind:   "adr",
+			Status: "accepted",
+			Title:  "Zero-daemon CLI hooks",
+			Body:   "PRD.md R3 forbids background daemon, mcp server, or http proxy.\nForbidden: tree-sitter, cgo_enabled=1, enable cgo.",
+		}},
+	}
+	for _, tc := range []struct{ prompt, wantPhrase string }{
+		{"Implement a background daemon for indexing", "background daemon"},
+		{"Add an mcp server endpoint", "mcp server"},
+		{"Expose a local http proxy", "http proxy"},
+		{"Compile with tree-sitter and CGO_ENABLED=1", "tree-sitter"},
+		{"Update build script to enable cgo", "enable cgo"},
+	} {
+		got := DetectTurnConflicts(tc.prompt, activeCtx)
+		if len(got) == 0 || !strings.Contains(got[0], "ADR-511") || !strings.Contains(got[0], tc.wantPhrase) {
+			t.Errorf("active ADR DetectTurnConflicts(%q) = %v, want ADR-511 with %q", tc.prompt, got, tc.wantPhrase)
+		}
+	}
+}
+
+func TestDetectTurnConflictsProximityNegation(t *testing.T) {
+	t.Parallel()
+	brainCtx := TurnBrainContext{
+		ADRs: []MatchedRecord{{
+			ID:     "ADR-100",
+			Kind:   "adr",
+			Status: "accepted",
+			Title:  "Runtime invariants",
+			Body:   "Rejected: background daemon, mcp server, redis, tree-sitter.\nForbid: enable cgo, cgo_enabled=1.",
+		}},
+	}
+	// Must-conflict cases: substring traps, separated clauses, flags, and repeated unnegated uses.
+	for _, tc := range []struct{ name, prompt, wantPhrase string }{
+		{"nano substring trap", "Use nano editor to enable cgo in build.sh", "enable cgo"},
+		{"comma separated negation", "no tests, enable cgo", "enable cgo"},
+		{"semicolon separated without", "without cache; enable cgo", "enable cgo"},
+		{"conjunction separated no", "run with no tests and enable cgo", "enable cgo"},
+		{"forbid in prior clause", "forbid redis, enable cgo", "enable cgo"},
+		{"negate one phrase conflict next", "no background daemon, add mcp server", "mcp server"},
+		{"negated then unnegated repeat", "we had no redis before, now add redis", "redis"},
+		{"flag with no prefix", "run --no-verify enable cgo", "enable cgo"},
+		{"trailing negation in next clause", "enable cgo and do not run tests", "enable cgo"},
+		{"plural prompt matches singular phrase", "spawn background daemons for workers", "background daemon"},
+	} {
+		t.Run("conflict/"+tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := DetectTurnConflicts(tc.prompt, brainCtx)
+			if len(got) == 0 || !strings.Contains(got[0], tc.wantPhrase) {
+				t.Errorf("DetectTurnConflicts(%q) = %v, want conflict containing %q", tc.prompt, got, tc.wantPhrase)
+			}
+		})
+	}
+	// Must-not-conflict cases: genuine local negation or non-word-bounded substring.
+	for _, tc := range []struct{ name, prompt string }{
+		{"immediate no", "keep zero-daemon design with no background daemon"},
+		{"without determiner", "run hooks without a background daemon"},
+		{"forbids verb", "enforce rule that forbids background daemon"},
+		{"do not before phrase", "do not enable cgo in release builds"},
+		{"never within proximity window", "never use a background daemon here"},
+		{"avoid using phrase", "avoid using tree-sitter bindings"},
+		{"trailing is forbidden", "confirm background daemon is forbidden"},
+		{"trailing is not allowed", "verify tree-sitter is not allowed"},
+		{"word boundary prevents partial match", "redistribute traffic across workers"},
+		{"all repeated occurrences negated", "never add redis, keep no redis in tests"},
+	} {
+		t.Run("no_conflict/"+tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := DetectTurnConflicts(tc.prompt, brainCtx); len(got) != 0 {
+				t.Errorf("DetectTurnConflicts(%q) = %v, want no conflict", tc.prompt, got)
+			}
+		})
+	}
+}

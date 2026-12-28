@@ -5,6 +5,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 // IntentMode is one of the 9 deterministic turn intents classified by ClassifyIntent.
@@ -237,7 +239,7 @@ func DecideGate(rawPrompt string, intent IntentMode, _ SliceResult, _, _ []strin
 	return GateEnrichAndProceed
 }
 
-// DetectTurnConflicts detects built-in PRD/ADR invariant violations and ADR rejections.
+// DetectTurnConflicts detects active project ADR/PRD invariant violations.
 func DetectTurnConflicts(prompt string, brainCtx TurnBrainContext) []string {
 	seen := map[string]bool{}
 	var out []string
@@ -251,7 +253,6 @@ func DetectTurnConflicts(prompt string, brainCtx TurnBrainContext) []string {
 		add(c)
 	}
 	low := strings.ToLower(prompt)
-	addBuiltinInvariantConflicts(low, add)
 	for _, adr := range brainCtx.ADRs {
 		if c := CheckADRConflict(low, adr); c != "" {
 			add(c)
@@ -260,21 +261,22 @@ func DetectTurnConflicts(prompt string, brainCtx TurnBrainContext) []string {
 	return out
 }
 
-func addBuiltinInvariantConflicts(low string, add func(string)) {
-	if strings.Contains(low, "no ") || strings.Contains(low, "without ") || strings.Contains(low, "forbid") {
-		return
-	}
-	if ContainsAnySubstr(low, "background daemon", "mcp server", "http proxy", "dolt server") {
-		add("PRD.md R3 / ADR-511: background daemons, MCP servers, and HTTP proxies are forbidden")
-	}
-	if ContainsAnySubstr(low, "tree-sitter", "go-tree-sitter", "cgo_enabled=1", "enable cgo") {
-		add("PRD.md R4/R8 / ADR-511: CGo and Tree-sitter C bindings violate the CGO_ENABLED=0 static binary invariant")
+func isActiveConflictRecord(rec MatchedRecord) bool {
+	switch strings.ToLower(strings.TrimSpace(rec.Status)) {
+	case "", "accepted", "open", "active", "current":
+		return true
+	default:
+		return false
 	}
 }
 
-// CheckADRConflict reports a conflict string when lowPrompt matches a rejected
-// or forbidden phrase in adr's title or body.
+// CheckADRConflict reports a conflict string when lowPrompt contains an
+// unnegated match for a rejected or forbidden phrase in an active ADR/PRD record.
 func CheckADRConflict(lowPrompt string, adr MatchedRecord) string {
+	if !isActiveConflictRecord(adr) {
+		return ""
+	}
+	lowPrompt = strings.ToLower(lowPrompt)
 	text := strings.ToLower(adr.Title + "\n" + adr.Body)
 	safeTitle := strings.Join(strings.Fields(adr.Title), " ")
 	for _, line := range strings.Split(text, "\n") {
@@ -287,12 +289,18 @@ func CheckADRConflict(lowPrompt string, adr MatchedRecord) string {
 
 func matchADRConflictLine(lowPrompt, line string) string {
 	for _, p := range adrConflictPrefixes {
-		idx := strings.Index(line, p.prefix)
-		if idx < 0 {
-			continue
-		}
-		if phrase := matchADRConflictRest(lowPrompt, line[idx+len(p.prefix):], p.minWords); phrase != "" {
-			return phrase
+		for off := 0; off < len(line); {
+			idx := strings.Index(line[off:], p.prefix)
+			if idx < 0 {
+				break
+			}
+			pos := off + idx
+			if isLeftWordBoundary(line, pos) {
+				if phrase := matchADRConflictRest(lowPrompt, line[pos+len(p.prefix):], p.minWords); phrase != "" {
+					return phrase
+				}
+			}
+			off = pos + len(p.prefix)
 		}
 	}
 	return ""
@@ -300,11 +308,165 @@ func matchADRConflictLine(lowPrompt, line string) string {
 
 func matchADRConflictRest(lowPrompt, rest string, minWords int) string {
 	for _, phrase := range extractConflictPhrases(rest, minWords) {
-		if phrase != "" && strings.Contains(lowPrompt, phrase) {
+		if phrase != "" && hasUnnegatedPhraseMatch(lowPrompt, phrase) {
 			return phrase
 		}
 	}
 	return ""
+}
+
+func hasUnnegatedPhraseMatch(lowPrompt, phrase string) bool {
+	if phrase == "" {
+		return false
+	}
+	for off := 0; off <= len(lowPrompt)-len(phrase); {
+		idx := strings.Index(lowPrompt[off:], phrase)
+		if idx < 0 {
+			return false
+		}
+		pos := off + idx
+		if end, ok := matchPhraseBounds(lowPrompt, pos, len(phrase)); ok && !isPhraseNegated(lowPrompt, pos, end) {
+			return true
+		}
+		_, sz := utf8.DecodeRuneInString(lowPrompt[pos:])
+		off = pos + max(1, sz)
+	}
+	return false
+}
+
+func matchPhraseBounds(s string, pos, n int) (int, bool) {
+	if !isLeftWordBoundary(s, pos) {
+		return 0, false
+	}
+	end := pos + n
+	if isRightWordBoundary(s, end) {
+		return end, true
+	}
+	if end < len(s) && s[end] == 's' && isRightWordBoundary(s, end+1) {
+		return end + 1, true
+	}
+	return 0, false
+}
+
+func isLeftWordBoundary(s string, pos int) bool {
+	if pos <= 0 {
+		return true
+	}
+	r, _ := utf8.DecodeLastRuneInString(s[:pos])
+	return !isVetWordRune(r)
+}
+
+func isRightWordBoundary(s string, end int) bool {
+	if end >= len(s) {
+		return true
+	}
+	r, _ := utf8.DecodeRuneInString(s[end:])
+	return !isVetWordRune(r)
+}
+
+func isVetWordRune(r rune) bool {
+	return unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_'
+}
+
+func isPhraseNegated(lowPrompt string, pos, end int) bool {
+	return hasPrecedingNegation(lowPrompt[:pos]) || hasTrailingNegation(lowPrompt[end:])
+}
+
+func hasPrecedingNegation(before string) bool {
+	if idx := strings.LastIndexAny(before, clauseBreakPunct); idx >= 0 {
+		before = before[idx+1:]
+	}
+	words := splitClauseTokens(before)
+	const maxWindow = 3
+	for i, checked := len(words)-1, 0; i >= 0 && checked < maxWindow; i, checked = i-1, checked+1 {
+		if clauseBreakWords[words[i]] {
+			return false
+		}
+		if negationWords[words[i]] {
+			return true
+		}
+	}
+	return false
+}
+
+func hasTrailingNegation(after string) bool {
+	if idx := strings.IndexAny(after, clauseBreakPunct); idx >= 0 {
+		after = after[:idx]
+	}
+	words := splitClauseTokens(after)
+	if len(words) < 2 {
+		return false
+	}
+	switch words[0] {
+	case "is", "are", "remains", "stays":
+		return isTrailingNegTail(words[1:])
+	case "must", "should", "shall", "will", "can", "may":
+		if words[1] == "not" || words[1] == "never" {
+			return true
+		}
+		return len(words) >= 3 && words[1] == "be" && isTrailingNegTail(words[2:])
+	default:
+		return false
+	}
+}
+
+func isTrailingNegTail(tail []string) bool {
+	if len(tail) == 0 {
+		return false
+	}
+	if trailingForbiddenWords[tail[0]] {
+		return true
+	}
+	if tail[0] == "not" || tail[0] == "never" {
+		return len(tail) == 1 || trailingAllowedWords[tail[1]]
+	}
+	return false
+}
+
+func splitClauseTokens(s string) []string {
+	raw := strings.FieldsFunc(s, func(r rune) bool {
+		return !isVetWordRune(r) && r != '-' && r != '\''
+	})
+	out := make([]string, 0, len(raw))
+	for _, tok := range raw {
+		if tok = strings.Trim(tok, "-'"); tok != "" {
+			out = append(out, tok)
+		}
+	}
+	return out
+}
+
+const clauseBreakPunct = ",;.!?:()\n\r[]{}|"
+
+var negationWords = map[string]bool{
+	"no": true, "not": true, "never": true, "non": true, "without": true,
+	"forbid": true, "forbids": true, "forbidding": true, "forbidden": true,
+	"ban": true, "bans": true, "banning": true, "banned": true,
+	"prohibit": true, "prohibits": true, "prohibiting": true, "prohibited": true,
+	"disallow": true, "disallows": true, "disallowing": true, "disallowed": true,
+	"avoid": true, "avoids": true, "avoiding": true,
+	"prevent": true, "prevents": true, "preventing": true,
+	"don't": true, "dont": true, "doesn't": true, "doesnt": true,
+	"didn't": true, "didnt": true, "cannot": true, "can't": true, "cant": true,
+	"won't": true, "wont": true, "mustn't": true, "mustnt": true,
+	"shouldn't": true, "shouldnt": true,
+}
+
+var clauseBreakWords = map[string]bool{
+	"and": true, "but": true, "then": true, "also": true, "yet": true,
+	"however": true, "while": true, "whereas": true, "instead": true,
+	"because": true, "since": true, "although": true, "though": true,
+	"unless": true, "if": true, "so": true, "otherwise": true,
+}
+
+var trailingForbiddenWords = map[string]bool{
+	"forbidden": true, "prohibited": true, "banned": true,
+	"disallowed": true, "rejected": true,
+}
+
+var trailingAllowedWords = map[string]bool{
+	"allowed": true, "permitted": true, "used": true, "enabled": true,
+	"supported": true, "accepted": true, "needed": true, "wanted": true,
 }
 
 var adrConflictPrefixes = []struct {
@@ -313,8 +475,12 @@ var adrConflictPrefixes = []struct {
 }{
 	{"rejected:", 1},
 	{"forbid:", 1},
+	{"forbidden:", 1},
 	{"banned:", 1},
+	{"prohibited:", 1},
+	{"forbids ", 2},
 	{"do not use ", 2},
+	{"must not use ", 2},
 	{"never ", 2},
 }
 
@@ -348,6 +514,9 @@ func isConflictSep(r rune) bool {
 
 func cleanConflictCandidate(part string, minWords int) string {
 	w := strings.Fields(strings.Trim(part, "`*\"'. "))
+	if len(w) > 1 && (w[0] == "or" || w[0] == "and") {
+		w = w[1:]
+	}
 	if len(w) < minWords || len(w) > 4 {
 		return ""
 	}

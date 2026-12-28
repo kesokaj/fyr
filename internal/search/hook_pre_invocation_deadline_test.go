@@ -219,7 +219,8 @@ func TestPreInvocationLightweightSubagentFastPath(t *testing.T) {
 		})
 	}
 
-	// Safety conflict preservation on lightweight subagent fast path.
+	// Non-fyr workspace isolation on lightweight subagent fast path (skips BrainTurnContext,
+	// so no hardcoded fyr-only ADR-511 conflicts leak when active project ADRs are absent).
 	safetyPayload, _ := json.Marshal(map[string]any{
 		"conversationId": "conv-sub-safety",
 		"workspacePaths": []string{dir},
@@ -236,8 +237,8 @@ func TestPreInvocationLightweightSubagentFastPath(t *testing.T) {
 		t.Fatalf("unmarshal safety: %v", err)
 	}
 	parsedSafety := parseStructuredBanner(t, safetyResp.InjectSteps[0].SystemMessage.SystemMessage)
-	if parsedSafety.Gate != string(GateEnrichAndProceed) || len(parsedSafety.Conflicts) == 0 {
-		t.Errorf("subagent safety conflict = (gate=%s conflicts=%v), want ENRICH_AND_PROCEED with Conflicts[]", parsedSafety.Gate, parsedSafety.Conflicts)
+	if parsedSafety.Gate != string(GateEnrichAndProceed) || len(parsedSafety.Conflicts) != 0 {
+		t.Errorf("subagent non-fyr workspace = (gate=%s conflicts=%v), want ENRICH_AND_PROCEED with 0 conflicts", parsedSafety.Gate, parsedSafety.Conflicts)
 	}
 
 	// Watchdog budget preservation on lightweight subagent fast path.

@@ -687,7 +687,8 @@ func TestV910VetFirstCalibration(t *testing.T) {
 		}
 	}
 
-	// 2. True ADR/PRD conflicts still surface Conflicts[] while proceeding under ENRICH_AND_PROCEED (ADR-546).
+	// 2. Active project ADR/PRD conflicts still surface Conflicts[] while proceeding under ENRICH_AND_PROCEED (ADR-546),
+	// whereas workspaces without active matching ADRs never receive hardcoded fyr-only conflicts (SD8).
 	adrCtx := TurnBrainContext{
 		ADRs: []MatchedRecord{
 			{ID: "ADR-001", Kind: "adr", Status: "accepted", Title: "Stdlib only", Body: "Rejected: redis cache cluster, external cache."},
@@ -697,9 +698,18 @@ func TestV910VetFirstCalibration(t *testing.T) {
 	if redisRes.Gate != GateEnrichAndProceed || len(redisRes.Conflicts) == 0 {
 		t.Errorf("ADR conflict got gate=%s conflicts=%v, want ENRICH_AND_PROCEED with conflicts", redisRes.Gate, redisRes.Conflicts)
 	}
-	prdRes := VetPrompt("Implement a background daemon and mcp server for indexing", "", SliceResult{}, TurnBrainContext{})
+	noADRCtxRes := VetPrompt("Implement a background daemon and mcp server for indexing", "", SliceResult{}, TurnBrainContext{})
+	if noADRCtxRes.Gate != GateEnrichAndProceed || len(noADRCtxRes.Conflicts) != 0 {
+		t.Errorf("non-fyr workspace without ADRs got gate=%s conflicts=%v, want ENRICH_AND_PROCEED with 0 conflicts", noADRCtxRes.Gate, noADRCtxRes.Conflicts)
+	}
+	prdCtx := TurnBrainContext{
+		ADRs: []MatchedRecord{
+			{ID: "ADR-511", Kind: "adr", Status: "accepted", Title: "Zero-daemon CLI hooks", Body: "Rejected: background daemon, mcp server, http proxy."},
+		},
+	}
+	prdRes := VetPrompt("Implement a background daemon and mcp server for indexing", "", SliceResult{}, prdCtx)
 	if prdRes.Gate != GateEnrichAndProceed || len(prdRes.Conflicts) == 0 {
-		t.Errorf("PRD R3 conflict got gate=%s conflicts=%v, want ENRICH_AND_PROCEED with conflicts", prdRes.Gate, prdRes.Conflicts)
+		t.Errorf("active ADR conflict got gate=%s conflicts=%v, want ENRICH_AND_PROCEED with conflicts", prdRes.Gate, prdRes.Conflicts)
 	}
 
 	// 3. Underspecified zero-hit asks proceed without blocking VET_FIRST (ADR-546).
