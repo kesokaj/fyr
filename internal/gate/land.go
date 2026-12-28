@@ -1,17 +1,27 @@
 package gate
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/kesokaj/fyr/internal/check"
 	"github.com/kesokaj/fyr/internal/models"
 	"github.com/kesokaj/fyr/internal/search"
 	"github.com/kesokaj/fyr/internal/trail"
+)
+
+const (
+	landWorktreeDirName  = "land-wt"
+	landWorktreeLockName = "land-wt.lock"
 )
 
 // LandOptions configures deterministic squash-landing of a branch onto main.
@@ -54,11 +64,12 @@ type LandReport struct {
 }
 
 type landCtx struct {
-	root       string
-	mainBranch string
-	baseHead   string
-	msg        string
-	snap       checkoutSnapshot
+	root           string
+	mainBranch     string
+	baseHead       string
+	msg            string
+	snap           checkoutSnapshot
+	landStatusHash string
 }
 
 // Land runs deterministic Gate checks on opts.Branch, squash-merges into a
@@ -135,7 +146,7 @@ func validateLandState(ctx context.Context, root string, opts LandOptions) (land
 	if branch == opts.Branch {
 		return landCtx{}, refusef("cannot land current branch %s onto itself", branch)
 	}
-	dirty, err := checkoutDirty(ctx, root)
+	dirty, err := landCheckoutDirty(ctx, root)
 	if err != nil {
 		return landCtx{}, err
 	}
@@ -153,7 +164,11 @@ func validateLandState(ctx context.Context, root string, opts LandOptions) (land
 	if err != nil {
 		return landCtx{}, err
 	}
-	return landCtx{root: root, mainBranch: branch, baseHead: snap.head, msg: msg, snap: snap}, nil
+	statusHash, err := landFilteredStatusHash(ctx, root)
+	if err != nil {
+		return landCtx{}, err
+	}
+	return landCtx{root: root, mainBranch: branch, baseHead: snap.head, msg: msg, snap: snap, landStatusHash: statusHash}, nil
 }
 
 func checkBranchPreconditions(ctx context.Context, root, branch string) error {
@@ -200,18 +215,11 @@ func resolveLandMessage(opts LandOptions) (string, error) {
 }
 
 func verifyInScratchWorktree(ctx context.Context, lc landCtx, gatedHead string, opts LandOptions, judgeOpts GateOptions) (string, *VerifyReport, *GateReport, error) {
-	scratchDir := filepath.Join(lc.root, ".agents", "scratch")
-	if err := os.MkdirAll(scratchDir, 0o755); err != nil {
-		return "", nil, nil, err
-	}
-	wtDir, err := os.MkdirTemp(scratchDir, "land-wt-*")
+	wtDir, release, err := landWorktreeDir(ctx, lc.root, lc.baseHead)
 	if err != nil {
 		return "", nil, nil, err
 	}
-	defer func() {
-		_ = removeWorktree(context.Background(), lc.root, wtDir)
-		_ = os.RemoveAll(wtDir)
-	}()
+	defer release()
 	landCommit, err := commitSquashInWorktree(ctx, lc, wtDir, gatedHead)
 	if err != nil {
 		return "", nil, nil, err
@@ -233,10 +241,223 @@ func verifyInScratchWorktree(ctx context.Context, lc landCtx, gatedHead string, 
 	return landCommit, &vRep, &jRep, jErr
 }
 
-func commitSquashInWorktree(ctx context.Context, lc landCtx, wtDir, gatedHead string) (string, error) {
-	if _, err := gitBytes(ctx, lc.root, "worktree", "add", "--detach", wtDir, lc.baseHead); err != nil {
+func landWorktreeDir(ctx context.Context, root, commit string) (string, func(), error) {
+	if err := checkScratchNoSymlinks(root); err != nil {
+		return "", nil, err
+	}
+	scratchDir := filepath.Join(root, ".agents", "scratch")
+	if err := os.MkdirAll(scratchDir, 0o755); err != nil {
+		return "", nil, err
+	}
+	lockFile, locked, err := tryLockLandWorktree(scratchDir)
+	if err != nil {
+		return "", nil, err
+	}
+	if !locked {
+		return fallbackTempLandWorktree(ctx, root, scratchDir, commit)
+	}
+	wtDir := filepath.Join(scratchDir, landWorktreeDirName)
+	if err := ensureLandWorktreeNotSymlink(wtDir); err != nil {
+		releaseLandLock(lockFile)
+		return "", nil, err
+	}
+	if err := preparePersistentLandWorktree(ctx, root, wtDir, commit); err != nil {
+		releaseLandLock(lockFile)
+		return fallbackTempLandWorktree(ctx, root, scratchDir, commit)
+	}
+	var once sync.Once
+	release := func() { once.Do(func() { releaseLandLock(lockFile) }) }
+	return wtDir, release, nil
+}
+
+func tryLockLandWorktree(scratchDir string) (*os.File, bool, error) {
+	lockPath := filepath.Join(scratchDir, landWorktreeLockName)
+	if info, err := os.Lstat(lockPath); err == nil {
+		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+			return nil, false, refusef("land worktree lock %s is not a regular file", lockPath)
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, false, err
+	}
+	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, false, err
+	}
+	locked, err := lockVerifyFile(f)
+	if err != nil || !locked {
+		_ = f.Close()
+		return nil, false, err
+	}
+	return f, true, nil
+}
+
+func releaseLandLock(f *os.File) {
+	if f == nil {
+		return
+	}
+	unlockVerifyFile(f)
+	_ = f.Close()
+}
+
+func ensureLandWorktreeNotSymlink(wtDir string) error {
+	info, err := os.Lstat(wtDir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return refusef("land worktree path %s is a symlink", wtDir)
+	}
+	return nil
+}
+
+func preparePersistentLandWorktree(ctx context.Context, root, wtDir, commit string) error {
+	if isRegisteredLandWorktree(ctx, root, wtDir) {
+		if _, err := gitBytes(ctx, wtDir, "checkout", "-f", "--detach", commit); err != nil {
+			return err
+		}
+		_, err := gitBytes(ctx, wtDir, "clean", "-ffdx")
+		return err
+	}
+	if _, err := os.Lstat(wtDir); err == nil {
+		_ = removeWorktree(ctx, root, wtDir)
+		if err := os.RemoveAll(wtDir); err != nil {
+			return err
+		}
+	}
+	if _, err := gitBytes(ctx, root, "worktree", "prune"); err != nil {
+		return err
+	}
+	_, err := gitBytes(ctx, root, "worktree", "add", "--detach", wtDir, commit)
+	return err
+}
+
+func isRegisteredLandWorktree(ctx context.Context, root, wtDir string) bool {
+	if !hasLandWorktreeGitFile(wtDir) || !isLandWorktreeListed(ctx, root, wtDir) {
+		return false
+	}
+	inside, err := gitLine(ctx, wtDir, "rev-parse", "--is-inside-work-tree")
+	return err == nil && inside == "true"
+}
+
+func hasLandWorktreeGitFile(wtDir string) bool {
+	info, err := os.Lstat(wtDir)
+	if err != nil || !info.IsDir() {
+		return false
+	}
+	gitFile, err := os.Lstat(filepath.Join(wtDir, ".git"))
+	return err == nil && gitFile.Mode()&os.ModeSymlink == 0 && gitFile.Mode().IsRegular()
+}
+
+func isLandWorktreeListed(ctx context.Context, root, wtDir string) bool {
+	out, err := gitBytes(ctx, root, "worktree", "list", "--porcelain")
+	if err != nil {
+		return false
+	}
+	for _, line := range strings.Split(string(out), "\n") {
+		if p, ok := strings.CutPrefix(line, "worktree "); ok && trail.SameDir(p, wtDir) {
+			return true
+		}
+	}
+	return false
+}
+
+func fallbackTempLandWorktree(ctx context.Context, root, scratchDir, commit string) (string, func(), error) {
+	wtDir, err := os.MkdirTemp(scratchDir, landWorktreeDirName+"-*")
+	if err != nil {
+		return "", nil, err
+	}
+	if _, err := gitBytes(ctx, root, "worktree", "add", "--detach", wtDir, commit); err != nil {
+		_ = removeWorktree(context.Background(), root, wtDir)
+		_ = os.RemoveAll(wtDir)
+		return "", nil, err
+	}
+	var once sync.Once
+	release := func() {
+		once.Do(func() {
+			_ = removeWorktree(context.Background(), root, wtDir)
+			_ = os.RemoveAll(wtDir)
+		})
+	}
+	return wtDir, release, nil
+}
+
+func landCheckoutDirty(ctx context.Context, root string) (bool, error) {
+	dirty, err := checkoutDirty(ctx, root)
+	if err != nil || !dirty {
+		return dirty, err
+	}
+	if _, err := gitBytes(ctx, root, "diff", "--quiet"); err != nil {
+		return true, nil
+	}
+	if _, err := gitBytes(ctx, root, "diff", "--cached", "--quiet"); err != nil {
+		return true, nil
+	}
+	out, err := gitBytes(ctx, root, "status", "--porcelain=v1", "-z", "--untracked-files=all")
+	if err != nil {
+		return true, err
+	}
+	for _, entry := range bytes.Split(out, []byte{0}) {
+		if len(entry) > 0 && !isAllowedLandScratchEntry(string(entry)) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func isAllowedLandScratchEntry(entry string) bool {
+	return entry == "?? "+StampRelPath ||
+		entry == "?? .agents/scratch/stop-nudge.stamp" ||
+		isLandWorktreeStatusEntry(entry)
+}
+
+func isLandWorktreeStatusEntry(entry string) bool {
+	return entry == "?? .agents/scratch/"+landWorktreeLockName ||
+		entry == "?? .agents/scratch/"+landWorktreeDirName+"/" ||
+		strings.HasPrefix(entry, "?? .agents/scratch/"+landWorktreeDirName+"/")
+}
+
+func landFilteredStatusHash(ctx context.Context, root string) (string, error) {
+	out, err := gitBytes(ctx, root, "status", "--porcelain=v1", "-z", "--untracked-files=all")
+	if err != nil {
 		return "", err
 	}
+	h := sha256.New()
+	for _, entry := range bytes.Split(out, []byte{0}) {
+		if len(entry) == 0 || isLandWorktreeStatusEntry(string(entry)) {
+			continue
+		}
+		h.Write(entry)
+		h.Write([]byte{0})
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+func landCheckoutUnchanged(ctx context.Context, root string, snap checkoutSnapshot, beforeHash string) error {
+	err := checkoutUnchanged(ctx, root, snap)
+	if err == nil || !errors.Is(err, ErrRefused) {
+		return err
+	}
+	now, snapErr := takeSnapshot(ctx, root)
+	if snapErr != nil {
+		return snapErr
+	}
+	if now.raw.Head != snap.raw.Head || now.raw.Branch != snap.raw.Branch {
+		return err
+	}
+	afterHash, hashErr := landFilteredStatusHash(ctx, root)
+	if hashErr != nil {
+		return hashErr
+	}
+	if afterHash != beforeHash {
+		return err
+	}
+	return nil
+}
+
+func commitSquashInWorktree(ctx context.Context, lc landCtx, wtDir, gatedHead string) (string, error) {
 	if _, err := gitBytes(ctx, wtDir, "merge", "--squash", "--no-commit", "--", gatedHead); err != nil {
 		return "", failf("squash merge failed: %v", err)
 	}
@@ -266,7 +487,7 @@ func finishLand(ctx context.Context, lc landCtx, branch, gatedHead, landCommit s
 		rep.Detail = search.Printable(err.Error())
 		return *rep, err
 	}
-	if err := checkoutUnchanged(ctx, lc.root, lc.snap); err != nil {
+	if err := landCheckoutUnchanged(ctx, lc.root, lc.snap, lc.landStatusHash); err != nil {
 		return fail(err)
 	}
 	curHead, err := verifyCommitRef(ctx, lc.root, "refs/heads/"+branch)
