@@ -8,20 +8,16 @@
 
 ## Now
 
-Wave 1 (Phases 1-6) of `PLAN-2026-12-28-1512-plan-speed-audit-follow-through-faster-verify-la`: speed-audit follow-through, run via `/fyr-swarm` (`workflows/phase_loop.py`, 6 slices; Phase 1 lands first, D7).
+Wave 2 (Phases 7-10) of `PLAN-2026-12-28-1512-plan-speed-audit-follow-through-faster-verify-la`: workflows `--if-fresh` and release concurrency; `cmd/fyr` test speed (`workflows/phase_loop.py`, 4 slices).
 
-- [ ] Phase 11 pre-step: eval baseline `fyr metrics evals --json` -> `.agents/scratch/audit-speed/evals-before.json`
-- [ ] Phase 1 — Fix the SQLITE_BUSY flake in TestSlashCompactPromptDelimiter
-- [ ] Phase 2 — Stable land worktree path so the Go test cache hits
-- [ ] Phase 3 — `fyr verify --if-fresh` and concurrent vet/test
-- [ ] Phase 4 — GREP_GUARD identical-retry fix and fixed-string pass
-- [ ] Phase 5 — fyr-review: conditional references, settled findings, clean round, "not run" lenses
-- [ ] Phase 6 — fyr-feature and reviewer: risk-keyed cold-read rule, paraphrase-first
+- [ ] Phase 7 — Workflows: final verify `--if-fresh` and release concurrency
+- [ ] Phase 8 — cmd/fyr: speed up TestPlaceMatrix and the fleet scenario
+- [ ] Phase 9 — cmd/fyr: conversations and models tests without HOME/PATH Setenv
+- [ ] Phase 10 — cmd/fyr: shared install fixture for the status and install tests
 
 ## Next
 
-- Wave 2 (Phases 7-10): workflows `--if-fresh` and release concurrency; `cmd/fyr` test speed (TestPlaceMatrix, Setenv removal, shared install fixture) — `PLAN-2026-12-28-1512-plan-speed-audit-follow-through-faster-verify-la`
-- Phase 11 closeout: re-measure (full `-race` run <= 400 s), reviewer + security, `fyr eval` rows, docs, handoff — same plan
+- Phase 11 closeout: re-measure (full `-race` run <= 400 s), reviewer + security, `fyr eval` rows, docs, handoff — `PLAN-2026-12-28-1512-plan-speed-audit-follow-through-faster-verify-la`
 
 ## Backlog
 
