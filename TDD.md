@@ -300,7 +300,7 @@ Maps every component from `SDD.md` to its technical section and `2–5` primary 
 | M6 | T6 | `TestInstallStatusResyncUninstall`, `TestUninstallKeepsModelsPolicy`, `TestLintPermissionKeysByKind` |
 | M7 | T7 | `TestAddGetEditList`, `TestBrainSchemaV6ToV7AndActivityLog`, `TestSIMLedger` |
 | M8 | T8 | `TestSearchRanksARecordAboveAFile`, `TestRunHookPreToolUseAndStop`, `TestPreToolUseGrepGuard` |
-| M10 | T10 | `TestAgyIngestShape`, `TestSchemaV15ToV16`, `TestExportSanitizedStateTransactionalSnapshot` |
+| M10 | T10 | `TestAgyIngestShape`, `TestJudgeVerdictFailureCauseSplit`, `TestExportSanitizedStateTransactionalSnapshot` |
 | M11 | T11 | `TestRunIngestsMetricsFirst`, `TestTodoLogSyncCleanVsDirtyGitBehavior`, `TestDreamResolveModelHonorsPolicyAndDreamerRole` |
 | M12 | T12 | `TestRedactShapes`, `TestEveryNeedleHasAShapeAndANearMiss`, `TestFirstNeedleReturnsSafeClassNames` |
 | M13 | T13 | `TestSuiteHarness`, `TestSuiteChecks`, `TestEvalRefusesItsHome` |

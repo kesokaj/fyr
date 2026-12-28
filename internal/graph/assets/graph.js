@@ -131,18 +131,28 @@ function bindToolbarControls() {
   document.getElementById('clearFocusBtn').addEventListener('click', () => { state.focus = null; updateFocusBanner(); rebuildGraph(); });
   document.getElementById('physicsBtn').addEventListener('click', () => {
     state.physics = !state.physics;
-    document.getElementById('physicsBtn').textContent = state.physics ? 'Pause' : 'Resume';
+    const btn = document.getElementById('physicsBtn');
+    btn.textContent = state.physics ? 'Pause' : 'Resume';
+    btn.setAttribute('aria-pressed', String(!state.physics));
     if (state.physics) wakeSimulation(0.35); else scheduleRender();
   });
   document.getElementById('fitBtn').addEventListener('click', () => fitCamera());
   document.getElementById('themeBtn').addEventListener('click', () => {
     state.light = !state.light;
     document.documentElement.classList.toggle('light', state.light);
-    document.getElementById('themeBtn').textContent = state.light ? 'Dark' : 'Light';
+    const btn = document.getElementById('themeBtn');
+    btn.textContent = state.light ? 'Dark' : 'Light';
+    btn.setAttribute('aria-pressed', String(state.light));
     recolorNodes(); updateUILists(); scheduleRender();
   });
   document.getElementById('collapseLeftBtn').addEventListener('click', () => {
-    document.getElementById('leftPanel').classList.toggle('collapsed'); scheduleRender();
+    const collapsed = document.getElementById('leftPanel').classList.toggle('collapsed');
+    const btn = document.getElementById('collapseLeftBtn');
+    const label = collapsed ? 'Expand architecture panel' : 'Collapse architecture panel';
+    btn.setAttribute('aria-expanded', String(!collapsed));
+    btn.setAttribute('aria-label', label);
+    btn.title = label;
+    scheduleRender();
   });
   document.getElementById('closeRightBtn').addEventListener('click', () => closeInspector());
   document.getElementById('dotBtn').addEventListener('click', exportVisibleDOT);
@@ -173,7 +183,8 @@ function bindSearchAndKeys() {
       searchResults.appendChild(emptyRow);
     } else {
       for (const h of hits) {
-        const row = makeEl('div', 'sr-item');
+        const row = makeEl('button', 'sr-item');
+        row.type = 'button';
         row.appendChild(makeEl('span', 'sr-title', h.title));
         row.appendChild(makeEl('span', 'sr-meta', h.sub));
         row.addEventListener('click', () => {

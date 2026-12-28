@@ -250,7 +250,7 @@ A dashed line marks a manual step or single-machine gap. See [`SDD.md`](SDD.md) 
 
 ## Customizing for Your Stack
 
-Global defaults target Go, TypeScript/Tailwind, and Google Cloud, while project rules always win. Override per project in `AGENTS.md`, `.agents/rules/`, and `.agents/skills/`, or edit this checkout and run `fyr install`. `internal/harness/size_test.go` keeps global rules within `19,500` bytes (inside Antigravity's `24,000`-byte block) and pinned by `GANNET` ([Delivery & Customization](features/delivery-and-customization.md)).
+Global defaults target Go, TypeScript/Tailwind, and Google Cloud, while project rules always win. Override per project in `AGENTS.md`, `.agents/rules/`, and `.agents/skills/`, or edit this checkout and run `fyr install`. `internal/harness/size_test.go` enforces the `13,000`-byte context-plus-rules ratchet (`9,000` B always-on; `15,000` B with repo `AGENTS.md`, inside Antigravity's `24,000`-byte block) and pins `GANNET` ([Delivery & Customization](features/delivery-and-customization.md)).
 
 ## Deploy & Release
 

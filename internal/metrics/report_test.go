@@ -44,7 +44,10 @@ func TestReportSelfContainedAndConsistent(t *testing.T) {
 			t.Errorf("report contains %q", bad)
 		}
 	}
-	for _, want := range []string{"Tool calls per day", "Tool calls by tool", "Subagent tool calls by type", "Sandbox runs", "<title>Antigravity, ", "<title>Claude Code (historical), ", "prefers-color-scheme:dark", "n/a", "<code>fyr report</code>"} {
+	for _, want := range []string{
+		`<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:">`,
+		"Tool calls per day", "Tool calls by tool", "Subagent tool calls by type", "Sandbox runs", "<title>Antigravity, ", "<title>Claude Code (historical), ", "prefers-color-scheme:dark", "n/a", "<code>fyr report</code>",
+	} {
 		if !strings.Contains(html, want) {
 			t.Errorf("report lacks %q", want)
 		}

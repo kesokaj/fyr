@@ -6,7 +6,8 @@ function makeStatCard(label, val) {
 }
 
 function makeNeighborRow(targetNode, weightText) {
-  const row = makeEl('div', 'list-item');
+  const row = makeEl('button', 'list-item');
+  row.type = 'button';
   const sw = makeEl('span', 'dot-swatch');
   sw.style.background = targetNode.color;
   const lbl = makeEl('span', 'mono truncate', targetNode.label);
@@ -220,6 +221,7 @@ function renderSidebarComms() {
   for (const [c, cnt] of Array.from(commCounts.entries()).sort((a, b) => a[0] - b[0])) {
     const chip = makeEl('button', 'comm-chip' + (state.filterComm === c ? ' active' : ''));
     chip.type = 'button';
+    chip.setAttribute('aria-pressed', String(state.filterComm === c));
     const sw = makeEl('span', 'dot-swatch');
     sw.style.background = PALETTE[c % PALETTE.length];
     chip.appendChild(sw);
@@ -240,7 +242,8 @@ function renderSidebarCycles() {
     return;
   }
   PKG_CYCLES.forEach((comp) => {
-    const row = makeEl('div', 'list-item');
+    const row = makeEl('button', 'list-item');
+    row.type = 'button';
     const sw = makeEl('span', 'dot-swatch');
     sw.style.background = 'var(--cycle-color)';
     const lbl = makeEl('span', 'mono truncate', comp.map((idx) => (PACKAGES[idx] ? PACKAGES[idx].id : String(idx))).join(' ↔ '));
@@ -276,7 +279,9 @@ function setLevel(lvl, doRebuild = true) {
   updateFocusBanner();
   closeInspector();
   document.querySelectorAll('#levelSeg button').forEach((b) => {
-    b.classList.toggle('active', b.dataset.level === lvl);
+    const active = b.dataset.level === lvl;
+    b.classList.toggle('active', active);
+    b.setAttribute('aria-pressed', String(active));
   });
   document.getElementById('symCapWrap').style.display = lvl === 'sym' ? 'inline-flex' : 'none';
   if (doRebuild) rebuildGraph();

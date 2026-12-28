@@ -3,17 +3,23 @@ package main
 import (
 	"bytes"
 	"flag"
+	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"io"
 	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 	"unicode/utf8"
 
 	"github.com/kesokaj/fyr/internal/eval"
+	"github.com/kesokaj/fyr/internal/state"
 )
 
 // The help pages (plan ledger Phase 4b, D19-D21): the short page, one page
@@ -565,5 +571,80 @@ func TestHelpModelsDocumentsOfflineAndRankFeed(t *testing.T) {
 		if n := utf8.RuneCountInString(line); n > 79 {
 			t.Errorf("models help line %d: %d runes (>79): %q", i+1, n, line)
 		}
+	}
+}
+
+func TestHelpStateSchemaCapsAndGateLandSynopses(t *testing.T) {
+	t.Parallel()
+	wantCaps := fmt.Sprintf("<= %d / <= %d", state.MaxBrainSchema, state.MaxMetricsSchema)
+	if stateHelp := verbHelp("state"); !strings.Contains(stateHelp, wantCaps) {
+		t.Errorf("state help missing schema caps %q:\n%s", wantCaps, stateHelp)
+	}
+	for _, verb := range []string{"gate", "land"} {
+		p, ok := pageOf(verb)
+		if !ok {
+			t.Fatalf("missing help page for %s", verb)
+		}
+		syn := strings.Join(p.synopsis, " ")
+		for _, flagName := range []string{"--max-files", "--max-lines", "--judge-panel", "--panel-consensus", "--judge-models", "--json"} {
+			if !strings.Contains(syn, flagName) {
+				t.Errorf("%s synopsis missing %q:\n%s", verb, flagName, syn)
+			}
+		}
+	}
+	if !strings.Contains(strings.Join(pages["land"].synopsis, " "), "--timeout") {
+		t.Errorf("land synopsis missing --timeout")
+	}
+}
+
+func TestAutoSIMFlagsHaveUsageStrings(t *testing.T) {
+	t.Parallel()
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, "verb_auto_sim.go", nil, 0)
+	if err != nil {
+		t.Fatalf("parse verb_auto_sim.go: %v", err)
+	}
+	flagValueConstructors := map[string]bool{
+		"Bool": true, "Duration": true, "Float64": true,
+		"Int": true, "Int64": true, "String": true,
+		"Uint": true, "Uint64": true,
+	}
+	checked := 0
+	ast.Inspect(file, func(n ast.Node) bool {
+		call, ok := n.(*ast.CallExpr)
+		if !ok {
+			return true
+		}
+		sel, ok := call.Fun.(*ast.SelectorExpr)
+		if !ok {
+			return true
+		}
+		usageIdx := -1
+		switch {
+		case sel.Sel.Name == "Func" && len(call.Args) == 3:
+			usageIdx = 1
+		case sel.Sel.Name == "Var" && len(call.Args) == 3:
+			usageIdx = 2
+		case strings.HasSuffix(sel.Sel.Name, "Var") && len(call.Args) == 4:
+			usageIdx = 3
+		case flagValueConstructors[sel.Sel.Name] && len(call.Args) == 3:
+			usageIdx = 2
+		default:
+			return true
+		}
+		checked++
+		usageLit, ok := call.Args[usageIdx].(*ast.BasicLit)
+		if !ok || usageLit.Kind != token.STRING {
+			t.Errorf("%s: flag usage is not a string literal", fset.Position(call.Pos()))
+			return true
+		}
+		u, err := strconv.Unquote(usageLit.Value)
+		if err != nil || strings.TrimSpace(u) == "" {
+			t.Errorf("%s: empty flag usage string for %s", fset.Position(call.Pos()), sel.Sel.Name)
+		}
+		return true
+	})
+	if checked < 11 {
+		t.Errorf("checked %d FlagSet *Var calls in verb_auto_sim.go, want >= 11", checked)
 	}
 }

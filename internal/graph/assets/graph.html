@@ -13,14 +13,14 @@ __GRAPH_CSS__
 <div id="app">
   <header>
     <div class="brand"><span class="brand-dot"></span><span id="repoBrand">__GRAPH_TITLE__</span></div>
-    <div class="seg" id="levelSeg">
-      <button type="button" data-level="pkg" class="active">Packages</button>
-      <button type="button" data-level="file">Files</button>
-      <button type="button" data-level="sym">Symbols</button>
+    <div class="seg" id="levelSeg" role="group" aria-label="Graph granularity">
+      <button type="button" data-level="pkg" class="active" aria-pressed="true">Packages</button>
+      <button type="button" data-level="file" aria-pressed="false">Files</button>
+      <button type="button" data-level="sym" aria-pressed="false">Symbols</button>
     </div>
     <div class="ctrl search-wrap">
-      <span>/</span>
-      <input id="searchInput" type="text" placeholder="Search packages, files, symbols..." autocomplete="off" />
+      <span aria-hidden="true">/</span>
+      <input id="searchInput" type="text" placeholder="Search packages, files, symbols..." aria-label="Search packages, files, symbols" autocomplete="off" />
       <div id="searchResults"></div>
     </div>
     <label class="ctrl" title="Color nodes by">
@@ -72,11 +72,11 @@ __GRAPH_CSS__
       <button type="button" class="btn" id="clearFocusBtn" style="padding:2px 6px;">Reset</button>
     </div>
     <div class="toolbar-right">
-      <button type="button" class="btn" id="physicsBtn">Pause</button>
+      <button type="button" class="btn" id="physicsBtn" aria-label="Pause simulation" aria-pressed="false">Pause</button>
       <button type="button" class="btn" id="fitBtn">Fit</button>
       <button type="button" class="btn" id="dotBtn">Export .dot</button>
       <button type="button" class="btn" id="pngBtn">PNG</button>
-      <button type="button" class="btn" id="themeBtn">Light</button>
+      <button type="button" class="btn" id="themeBtn" aria-label="Light theme" aria-pressed="false">Light</button>
     </div>
   </header>
 
@@ -86,7 +86,7 @@ __GRAPH_CSS__
     <aside class="panel" id="leftPanel">
       <div class="panel-head">
         <span>Architecture Map</span>
-        <button type="button" class="btn" id="collapseLeftBtn" style="padding:2px 7px;">_</button>
+        <button type="button" class="btn" id="collapseLeftBtn" aria-label="Collapse architecture panel" title="Collapse architecture panel" aria-expanded="true" style="padding:2px 7px;">_</button>
       </div>
       <div class="panel-body">
         <div class="stats-grid">
@@ -107,7 +107,7 @@ __GRAPH_CSS__
     <aside class="panel" id="rightPanel">
       <div class="panel-head">
         <span id="inspKind">Inspector</span>
-        <button type="button" class="btn" id="closeRightBtn" style="padding:2px 7px;">x</button>
+        <button type="button" class="btn" id="closeRightBtn" aria-label="Close inspector panel" title="Close inspector panel" style="padding:2px 7px;">x</button>
       </div>
       <div class="panel-body" id="inspBody"></div>
     </aside>

@@ -5,7 +5,7 @@ import "html/template"
 // reportTmpl is the report's one page: every value is escaped by
 // html/template, and the only markup it takes as is is the SVG drawn here.
 var reportTmpl = template.Must(template.New("report").Parse(`<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<html lang="en"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>fyr metrics {{.Sum.Window.since}} – {{.Sum.Window.until}}</title>
 <style>
 :root{color-scheme:light;--surface:#fcfcfb;--card:#ffffff;--ink:#0b0b0b;--ink-2:#52514e;--ink-3:#8a8984;--rule:#e6e5e0;--series-1:#2a78d6;--series-2:#eb6834}

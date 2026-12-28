@@ -1,25 +1,17 @@
 package main
 
-// The text of fyr's help, as data (plan ledger D19, § Interfaces "Phase 4b"):
-// the short page, and per verb its synopsis and what it does. main.go builds
-// each page's Flags: list from the verb's FlagSet, so a flag is described
-// once, in its usage string. Every line is at most 79 runes, so an
-// 80-column terminal never wraps it; help_test.go pins that, the ten-line
-// cap on a description, and the verbs against the command table.
+// Help text as data (D19): short page plus per-verb synopsis and description.
+// main.go appends Flags: from each FlagSet; help_test.go pins <= 79 runes/line.
 
-// helpLast ends the short page and every verb page. Its third line is the
-// real-home guard (BUG-507, ADR-505, realhome_guard.go).
+// helpLast ends every page (real-home guard: BUG-507, ADR-505, realhome_guard.go).
 const helpLast = "Every command takes --home DIR, --repo DIR and -C/--dir DIR.\n" +
 	"Without --home, a build not at ~/.local/bin/fyr\n" +
 	"runs only install, update, version, list, render, diff."
 
-// helpSynopsis is help's own, for its usage errors; `fyr help help` prints
-// the short page, so help has no verb page.
+// helpSynopsis is help's own usage; `fyr help help` prints shortPage.
 const helpSynopsis = "usage: fyr help [<command>]"
 
-// shortPage is `fyr`, `fyr help`, `-h` and `--help`. Each verb line keeps the
-// shape "\n  <verb> ", which TestHarnessMap and TestUsageMatchesDocComment
-// read.
+// shortPage is `fyr`/`fyr help`/`-h`/`--help` (pinned by TestHarnessMap).
 const shortPage = `fyr — installs the agent harness and keeps its records
 
 Usage: fyr <command> [flags]       fyr help <command> for its flags
@@ -72,10 +64,7 @@ Background and measurement
 
 ` + helpLast + "\n"
 
-// verbPage is one verb's page before its flags: the synopsis, one line per
-// subverb or mode (the first beginning "usage: fyr <verb>", a line too wide
-// continued under its first argument), and at most ten lines of what the
-// verb does and never does. A usage error prints the synopsis too.
+// verbPage holds a verb's synopsis (also used in usage errors) and <= 10-line description.
 type verbPage struct {
 	synopsis []string
 	about    []string
@@ -224,7 +213,7 @@ var coreVerbPages = map[string]verbPage{
 			"stores using stdlib zip and SHA-256 verification. Default export writes",
 			"project trail records and sanitized metrics (0600, atomic); memory,",
 			"feedback, proposal and SIM ledger rows require --include-memory on both",
-			"export and import. import checks zip-slip safety, schema caps (<= 5 / <= 14)",
+			"export and import. import checks zip-slip safety, schema caps (<= 7 / <= 17)",
 			"and SHA-256 digests before opening SQLite, preserves operator provenance,",
 			"and supports --dry-run with zero writes.",
 			"Exit 0 ok, 1 archive or store error, 2 a usage error or refusal.",
@@ -580,8 +569,10 @@ var opsVerbPages = map[string]verbPage{
 	"gate": {
 		synopsis: []string{
 			"usage: fyr gate <worktree> [--base REF] [--lease GLOB] [--lease-file FILE]",
-			"                [--judge TEXT [--judge-model ID]] [--worker-model ID]",
-			"                [--worker-session ID]",
+			"                [--max-files N] [--max-lines N] [--judge TEXT",
+			"                [--judge-model ID] [--judge-panel [--panel-consensus P]",
+			"                [--judge-models IDS]]] [--worker-model ID]",
+			"                [--worker-session ID] [--json]",
 		},
 		about: []string{
 			"Checks a clean worktree or branch against base (default HEAD) across",
@@ -595,9 +586,11 @@ var opsVerbPages = map[string]verbPage{
 	},
 	"land": {
 		synopsis: []string{
-			"usage: fyr land <branch> [--message TEXT] [--lease GLOB] [--lease-file FILE]",
-			"                [--judge TEXT [--judge-model ID]] [--worker-model ID]",
-			"                [--worker-session ID] [--json]",
+			"usage: fyr land <branch> [--message TEXT] [--timeout D] [--lease GLOB]",
+			"                [--lease-file FILE] [--max-files N] [--max-lines N]",
+			"                [--judge TEXT [--judge-model ID] [--judge-panel",
+			"                [--panel-consensus P] [--judge-models IDS]]]",
+			"                [--worker-model ID] [--worker-session ID] [--json]",
 		},
 		about: []string{
 			"Runs gate on branch, squash-merges in a detached scratch worktree, runs",

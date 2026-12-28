@@ -144,6 +144,12 @@ button.btn.primary { border-color: var(--accent); color: var(--accent); }
   z-index: 40;
 }
 .sr-item {
+  width: 100%;
+  background: transparent;
+  border: 0;
+  color: inherit;
+  font: inherit;
+  text-align: left;
   padding: 7px 10px;
   cursor: pointer;
   border-bottom: 1px solid var(--border);
@@ -152,7 +158,7 @@ button.btn.primary { border-color: var(--accent); color: var(--accent); }
   align-items: center;
   gap: 8px;
 }
-.sr-item:hover { background: var(--hover); }
+.sr-item:hover, .sr-item:focus-visible { background: var(--hover); outline: 2px solid var(--accent); outline-offset: -2px; }
 .sr-title {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 12px;
@@ -207,6 +213,12 @@ canvas:active { cursor: grabbing; }
   font-weight: 600;
 }
 .list-item {
+  width: 100%;
+  background: transparent;
+  border: 0;
+  color: inherit;
+  font: inherit;
+  text-align: left;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -216,7 +228,7 @@ canvas:active { cursor: grabbing; }
   cursor: pointer;
   font-size: 12px;
 }
-.list-item:hover { background: var(--hover); }
+.list-item:hover, .list-item:focus-visible { background: var(--hover); outline: 2px solid var(--accent); outline-offset: -1px; }
 .dot-swatch { width: 9px; height: 9px; border-radius: 50%; flex-shrink: 0; }
 .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
 .truncate { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

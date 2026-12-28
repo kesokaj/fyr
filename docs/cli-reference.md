@@ -529,8 +529,10 @@ Run lease, numstat, secret and trailer checks on a diff.
 
 ```text
 usage: fyr gate <worktree> [--base REF] [--lease GLOB] [--lease-file FILE]
-                [--judge TEXT [--judge-model ID]] [--worker-model ID]
-                [--worker-session ID]
+                [--max-files N] [--max-lines N] [--judge TEXT
+                [--judge-model ID] [--judge-panel [--panel-consensus P]
+                [--judge-models IDS]]] [--worker-model ID]
+                [--worker-session ID] [--json]
 ```
 
 <details>
@@ -744,9 +746,11 @@ usage: fyr install [--dry-run] [--json]
 Gate, squash-verify in worktree, ff main and delete branch.
 
 ```text
-usage: fyr land <branch> [--message TEXT] [--lease GLOB] [--lease-file FILE]
-                [--judge TEXT [--judge-model ID]] [--worker-model ID]
-                [--worker-session ID] [--json]
+usage: fyr land <branch> [--message TEXT] [--timeout D] [--lease GLOB]
+                [--lease-file FILE] [--max-files N] [--max-lines N]
+                [--judge TEXT [--judge-model ID] [--judge-panel
+                [--panel-consensus P] [--judge-models IDS]]]
+                [--worker-model ID] [--worker-session ID] [--json]
 ```
 
 <details>

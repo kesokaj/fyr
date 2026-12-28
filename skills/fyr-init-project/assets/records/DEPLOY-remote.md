@@ -41,3 +41,11 @@ Record the remote host parameters confirmed by the operator; never guess hostnam
 | Logs | `ssh <host> 'journalctl -u <unit> -p err -n 100 --no-pager'` (`--since "1 hour ago"` or `-f` while triaging) |
 | Uptime & alerting | External HTTP health check on `/health` (or systemd `OnFailure=` unit alert) and notification target |
 | Incidents | Open `BUG-*` (`fyr record add bug`), fix with `/fyr-bug`, and mark `--status graduated` once covered by a regression test or probe/alert |
+
+## Archetype checklists (non-GCP; delete unused)
+
+Keep canonical release, publish, and rollback commands in `docs/deploy.md` or `README.md` (`## Deploy`); record host-specific target IDs, probe URLs, and verification notes below.
+
+- **Static SPA / CDN:** Confirm immutable hashed build output, CDN origin/distribution ID, cache-invalidation target, post-deploy HTTP 200 + asset-integrity probe, and rollback pointer to the prior immutable release prefix or deployment ID.
+- **Non-GCP DB / VM service:** Confirm pre-cutover DB backup snapshot and down-migration reversibility, target service unit or compose project name, `/health` + error-log inspection command, disk/memory headroom check, and rollback pointer in `docs/deploy.md`.
+- **Local timer / CLI script:** Confirm tagged binary or script checksum, non-interactive `systemd`/`launchd`/`cron` unit status and log tail command, dry-run smoke check, and previous-version binary/unit revert pointer in `docs/deploy.md`.

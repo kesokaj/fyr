@@ -163,7 +163,7 @@ func runAutoSIM(c *runtimeCtx, args []string) error {
 func runAutoSIMStatus(c *runtimeCtx, rest []string) error {
 	fs := newSIMFlagSet("auto sim status", c)
 	var asJSON bool
-	fs.BoolVar(&asJSON, "json", false, "")
+	fs.BoolVar(&asJSON, "json", false, "print SIM status as JSON")
 	if stop, err := parseSIMFlagSet(fs, rest, c); stop {
 		return err
 	}
@@ -182,11 +182,11 @@ func runAutoSIMList(c *runtimeCtx, rest []string) error {
 	var sig, pathPrefix, status string
 	var limit int
 	var asJSON bool
-	fs.StringVar(&sig, "signal", "", "")
-	fs.StringVar(&pathPrefix, "path", "", "")
-	fs.StringVar(&status, "status", "active", "")
-	fs.IntVar(&limit, "limit", 20, "")
-	fs.BoolVar(&asJSON, "json", false, "")
+	fs.StringVar(&sig, "signal", "", "filter by diagnostic signal `ID`")
+	fs.StringVar(&pathPrefix, "path", "", "filter by target path `PREFIX`")
+	fs.StringVar(&status, "status", "active", "filter by status (active, resolved, merged, obsolete, all)")
+	fs.IntVar(&limit, "limit", 20, "maximum problems to list `N`")
+	fs.BoolVar(&asJSON, "json", false, "print problems as JSON")
 	if stop, err := parseSIMFlagSet(fs, rest, c); stop {
 		return err
 	}
@@ -211,7 +211,7 @@ func runAutoSIMList(c *runtimeCtx, rest []string) error {
 func runAutoSIMShow(c *runtimeCtx, rest []string) error {
 	fs := newSIMFlagSet("auto sim show", c)
 	var asJSON bool
-	fs.BoolVar(&asJSON, "json", false, "")
+	fs.BoolVar(&asJSON, "json", false, "print problem detail as JSON")
 	if stop, err := parseSIMFlagSet(fs, rest, c); stop {
 		return err
 	}
@@ -244,8 +244,8 @@ func runAutoSIMRecord(c *runtimeCtx, rest []string) error {
 func parseAutoSIMRecordFlags(c *runtimeCtx, rest []string) (brain.SIMRecordInput, bool, bool, error) {
 	fs := newSIMFlagSet("auto sim record", c)
 	var jsonIn, asJSON bool
-	fs.BoolVar(&jsonIn, "json-in", false, "")
-	fs.BoolVar(&asJSON, "json", false, "")
+	fs.BoolVar(&jsonIn, "json-in", false, "read attempt JSON payload from stdin (required)")
+	fs.BoolVar(&asJSON, "json", false, "print recorded attempt as JSON")
 	if stop, err := parseSIMFlagSet(fs, rest, c); stop {
 		return brain.SIMRecordInput{}, false, true, err
 	}
@@ -268,8 +268,8 @@ func runAutoSIMMerge(c *runtimeCtx, rest []string) error {
 	fs := newSIMFlagSet("auto sim merge", c)
 	var prov string
 	var asJSON bool
-	fs.StringVar(&prov, "provenance", "operator", "")
-	fs.BoolVar(&asJSON, "json", false, "")
+	fs.StringVar(&prov, "provenance", "operator", "merge provenance (operator or derived)")
+	fs.BoolVar(&asJSON, "json", false, "print merge result as JSON")
 	if stop, err := parseSIMFlagSet(fs, rest, c); stop {
 		return err
 	}

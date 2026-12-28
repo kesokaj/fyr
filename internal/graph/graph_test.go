@@ -92,6 +92,22 @@ func TestGraphEscapingXSS(t *testing.T) {
 	if !strings.Contains(htmlStr, DefaultHTMLCSP) {
 		t.Fatal("rendered HTML missing DefaultHTMLCSP meta tag")
 	}
+	for _, wantARIA := range []string{
+		`id="collapseLeftBtn" aria-label="Collapse architecture panel" title="Collapse architecture panel" aria-expanded="true"`,
+		`id="closeRightBtn" aria-label="Close inspector panel" title="Close inspector panel"`,
+		`id="physicsBtn" aria-label="Pause simulation" aria-pressed="false"`,
+		`id="themeBtn" aria-label="Light theme" aria-pressed="false"`,
+		`id="searchInput" type="text" placeholder="Search packages, files, symbols..." aria-label="Search packages, files, symbols"`,
+		`makeEl('button', 'list-item')`,
+		`makeEl('button', 'sr-item')`,
+	} {
+		if !strings.Contains(htmlStr, wantARIA) {
+			t.Errorf("rendered HTML missing accessibility control %q", wantARIA)
+		}
+	}
+	if strings.Contains(htmlStr, `makeEl('div', 'list-item')`) {
+		t.Error("rendered HTML still creates non-semantic div.list-item interactive rows")
+	}
 	for _, cdn := range []string{"http://", "https://"} {
 		if strings.Contains(htmlStr, cdn) {
 			t.Fatalf("rendered HTML contains external URL prefix %q", cdn)
