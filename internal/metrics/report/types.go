@@ -271,6 +271,7 @@ type WorkSummary struct {
 	JudgeError          int `json:"judge_error,omitempty"`
 	JudgeDenied         int `json:"judge_denied,omitempty"`
 	JudgeSemantic       int `json:"judge_semantic,omitempty"`
+	JudgeUnclassified   int `json:"judge_unclassified,omitempty"`
 	JudgeCrossFamily    int `json:"judge_cross_family,omitempty"`
 	JudgeCrossSubfamily int `json:"judge_cross_subfamily,omitempty"`
 	JudgeSameModel      int `json:"judge_same_model,omitempty"`
@@ -328,6 +329,7 @@ type HealthSignals struct {
 	JudgeError           int                      `json:"judge_error,omitempty"`
 	JudgeDenied          int                      `json:"judge_denied,omitempty"`
 	JudgeSemantic        int                      `json:"judge_semantic,omitempty"`
+	JudgeUnclassified    int                      `json:"judge_unclassified,omitempty"`
 	AutoRunsPresent      bool                     `json:"auto_runs_present,omitempty"`
 	AutoModelRuns        int                      `json:"auto_model_runs"`
 	AutoOpenAsks         int                      `json:"auto_open_asks"`

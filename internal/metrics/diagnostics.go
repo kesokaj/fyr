@@ -266,6 +266,9 @@ func appendRunAndEvalSignals(out []DiagnosticSignal, sum Summary, evals []EvalRo
 			if causes := formatJudgeFailCauseDetail(sum.Health); causes != "" {
 				detail += " [" + causes + "]"
 			}
+			if sum.Health.JudgeError > 0 {
+				detail += fmt.Sprintf("; %d error verdict(s) excluded", sum.Health.JudgeError)
+			}
 			out = append(out, makeSignal(pfx, "judge_fail_rate", sev, "F.judge_failed",
 				failRate, 0, jTotal, detail))
 		}
@@ -290,8 +293,8 @@ func formatJudgeFailCauseDetail(h HealthSignals) string {
 	if h.JudgeDenied > 0 {
 		parts = append(parts, fmt.Sprintf("denied=%d", h.JudgeDenied))
 	}
-	if h.JudgeError > 0 {
-		parts = append(parts, fmt.Sprintf("error=%d", h.JudgeError))
+	if h.JudgeUnclassified > 0 {
+		parts = append(parts, fmt.Sprintf("unclassified=%d", h.JudgeUnclassified))
 	}
 	return strings.Join(parts, ", ")
 }

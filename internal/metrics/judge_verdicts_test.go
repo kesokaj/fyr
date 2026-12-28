@@ -3,6 +3,7 @@ package metrics
 import (
 	"bytes"
 	"database/sql"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -552,13 +553,13 @@ func TestJudgeVerdictFailureCauseSplit(t *testing.T) {
 	if err := tStore.populateJudgeVerdictsHealth(sum, ShowOptions{Project: "/proj/t"}, waves, now.Add(-2*time.Hour), now); err != nil {
 		t.Fatalf("populateJudgeVerdictsHealth: %v", err)
 	}
-	if sum.F.JudgePassed != 1 || sum.F.JudgeFailed != 3 || sum.F.JudgeSemantic != 2 || sum.F.JudgeDenied != 1 || sum.F.JudgeError != 1 {
-		t.Fatalf("sum.F = (pass=%d fail=%d sem=%d den=%d err=%d), want (1, 3, 2, 1, 1)",
-			sum.F.JudgePassed, sum.F.JudgeFailed, sum.F.JudgeSemantic, sum.F.JudgeDenied, sum.F.JudgeError)
+	if sum.F.JudgePassed != 1 || sum.F.JudgeFailed != 3 || sum.F.JudgeSemantic != 2 || sum.F.JudgeDenied != 1 || sum.F.JudgeUnclassified != 0 || sum.F.JudgeError != 1 {
+		t.Fatalf("sum.F = (pass=%d fail=%d sem=%d den=%d unclass=%d err=%d), want (1, 3, 2, 1, 0, 1)",
+			sum.F.JudgePassed, sum.F.JudgeFailed, sum.F.JudgeSemantic, sum.F.JudgeDenied, sum.F.JudgeUnclassified, sum.F.JudgeError)
 	}
-	if sum.Health.JudgePassed != 1 || sum.Health.JudgeFailed != 3 || sum.Health.JudgeSemantic != 2 || sum.Health.JudgeDenied != 1 || sum.Health.JudgeError != 1 {
-		t.Fatalf("sum.Health = (pass=%d fail=%d sem=%d den=%d err=%d), want (1, 3, 2, 1, 1)",
-			sum.Health.JudgePassed, sum.Health.JudgeFailed, sum.Health.JudgeSemantic, sum.Health.JudgeDenied, sum.Health.JudgeError)
+	if sum.Health.JudgePassed != 1 || sum.Health.JudgeFailed != 3 || sum.Health.JudgeSemantic != 2 || sum.Health.JudgeDenied != 1 || sum.Health.JudgeUnclassified != 0 || sum.Health.JudgeError != 1 {
+		t.Fatalf("sum.Health = (pass=%d fail=%d sem=%d den=%d unclass=%d err=%d), want (1, 3, 2, 1, 0, 1)",
+			sum.Health.JudgePassed, sum.Health.JudgeFailed, sum.Health.JudgeSemantic, sum.Health.JudgeDenied, sum.Health.JudgeUnclassified, sum.Health.JudgeError)
 	}
 
 	// Report rendering shows non-zero cause breakdown.
@@ -595,5 +596,111 @@ func TestJudgeVerdictV16ToV17ErrorDedup(t *testing.T) {
 	}
 	if rows, err := s17.JudgeVerdicts("", time.Time{}, time.Time{}); err != nil || len(rows) != 1 {
 		t.Fatalf("JudgeVerdicts after re-import = (%d rows, %v), want 1", len(rows), err)
+	}
+}
+
+func TestJudgeVerdictUnclassifiedAndWaveFailCauses(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	now := time.Date(2026, 12, 28, 0, 0, 0, 0, time.UTC)
+	since := now.Add(-2 * time.Hour)
+	ts := now.Add(-30 * time.Minute).UnixMilli()
+
+	// 1. Mixed matched/unmatched FAIL rows (classified + empty failure_cause), unmatched wave FAIL/PASS, ERROR, and panel_seat.
+	s := openT(t, filepath.Join(dir, "unclass.db"))
+	rows := []JudgeVerdictRow{
+		// Matched wave FAIL with empty cause -> JudgeUnclassified +1 ONCE (must NOT double-count with wave entry).
+		{TS: ts + 100, ProjectRoot: "/proj/u", Target: "2026-12-27-2300/w-unclass", Model: "claude-opus-5-5-high", WorkerModel: "gemini-4-neon-high", CriterionHash: "u1", Verdict: "FAIL"},
+		// Matched wave FAIL with semantic cause -> JudgeSemantic +1, JudgeUnclassified +0.
+		{TS: ts + 200, ProjectRoot: "/proj/u", Target: "2026-12-27-2300/w-sem", Model: "claude-opus-5-5-high", WorkerModel: "gemini-4-neon-high", CriterionHash: "u2", Verdict: "FAIL", FailureCause: "semantic"},
+		// Unmatched FAIL with empty cause -> JudgeFailed +1 and JudgeUnclassified +1.
+		{TS: ts + 300, ProjectRoot: "/proj/u", Target: "work/unmatched-empty", Model: "claude-opus-5-5-high", WorkerModel: "gemini-4-neon-high", CriterionHash: "u3", Verdict: "FAIL"},
+		// Unmatched ERROR -> JudgeError +1 ONLY (never JudgeUnclassified or JudgeFailed).
+		{TS: ts + 400, ProjectRoot: "/proj/u", Target: "work/unmatched-err", Model: "claude-opus-5-5-high", WorkerModel: "gemini-4-neon-high", CriterionHash: "u4", Verdict: "ERROR"},
+		// panel_seat FAIL with empty cause -> MUST be skipped.
+		{TS: ts + 500, ProjectRoot: "/proj/u", Target: "work/panel-u", Model: "claude-opus-5-5-high", CriterionHash: "u5", Verdict: "FAIL", PanelID: "pu1", PanelRound: 1, PanelSeat: 1, RowKind: "panel_seat"},
+	}
+	for _, r := range rows {
+		if err := s.RecordJudgeVerdict(r); err != nil {
+			t.Fatalf("seed %s: %v", r.Target, err)
+		}
+	}
+	waves := []waveRow{
+		{Stamp: "2026-12-27-2300", Worker: "w-unclass", ProjectRoot: "/proj/u", Model: "gemini-4-neon-high", JudgeModel: "claude-opus-5-5-high", JudgeVerdict: "FAIL"},
+		{Stamp: "2026-12-27-2300", Worker: "w-sem", ProjectRoot: "/proj/u", Model: "gemini-4-neon-high", JudgeModel: "claude-opus-5-5-high", JudgeVerdict: "FAIL"},
+		// Unmatched wave FAIL -> JudgeUnclassified +1.
+		{Stamp: "2026-12-27-2300", Worker: "w-only-fail", ProjectRoot: "/proj/u", Model: "gemini-4-neon-high", JudgeModel: "claude-opus-5-5-high", JudgeVerdict: "FAIL"},
+		// Unmatched wave PASS -> MUST NOT increment JudgeUnclassified.
+		{Stamp: "2026-12-27-2300", Worker: "w-only-pass", ProjectRoot: "/proj/u", Model: "gemini-4-neon-high", JudgeModel: "claude-opus-5-5-high", JudgeVerdict: "PASS"},
+	}
+	sum := newSummary(since, now)
+	sum.F.JudgePassed = 1 // w-only-pass
+	sum.F.JudgeFailed = 3 // w-unclass, w-sem, w-only-fail
+	if err := s.populateJudgeVerdictsHealth(sum, ShowOptions{Project: "/proj/u"}, waves, since, now); err != nil {
+		t.Fatalf("populateJudgeVerdictsHealth: %v", err)
+	}
+	// Expected: pass=1, fail=4 (3 waves + 1 unmatched), sem=1, den=0, unclass=3 (matched empty + unmatched empty + unmatched wave), err=1.
+	if sum.F.JudgePassed != 1 || sum.F.JudgeFailed != 4 || sum.F.JudgeSemantic != 1 || sum.F.JudgeDenied != 0 || sum.F.JudgeUnclassified != 3 || sum.F.JudgeError != 1 {
+		t.Fatalf("sum.F = (pass=%d fail=%d sem=%d den=%d unclass=%d err=%d), want (1, 4, 1, 0, 3, 1)",
+			sum.F.JudgePassed, sum.F.JudgeFailed, sum.F.JudgeSemantic, sum.F.JudgeDenied, sum.F.JudgeUnclassified, sum.F.JudgeError)
+	}
+	if sum.Health.JudgePassed != 1 || sum.Health.JudgeFailed != 4 || sum.Health.JudgeSemantic != 1 || sum.Health.JudgeDenied != 0 || sum.Health.JudgeUnclassified != 3 || sum.Health.JudgeError != 1 {
+		t.Fatalf("sum.Health = (pass=%d fail=%d sem=%d den=%d unclass=%d err=%d), want (1, 4, 1, 0, 3, 1)",
+			sum.Health.JudgePassed, sum.Health.JudgeFailed, sum.Health.JudgeSemantic, sum.Health.JudgeDenied, sum.Health.JudgeUnclassified, sum.Health.JudgeError)
+	}
+	// End-to-end diagnostics check: causes sum to JudgeFailed and excluded ERROR sits outside cause bracket.
+	rep := BuildDiagnosticReport(*sum, nil, "global", "")
+	sig, ok := findDiagSignal(rep.Signals, "judge_fail_rate")
+	if !ok {
+		t.Fatalf("expected judge_fail_rate signal, got %+v", rep.Signals)
+	}
+	wantDiag := "4 of 5 judge verdicts failed (80.0%) [semantic=1, unclassified=3]; 1 error verdict(s) excluded"
+	if !strings.HasPrefix(sig.Summary, wantDiag) || strings.Contains(sig.Summary, "error=") {
+		t.Errorf("end-to-end judge_fail_rate Summary = %q, want prefix %q without error=", sig.Summary, wantDiag)
+	}
+
+	// 2. JSON serialization: judge_unclassified present when non-zero, omitted when zero.
+	rawNonZero, err := json.Marshal(sum)
+	if err != nil {
+		t.Fatalf("marshal non-zero summary: %v", err)
+	}
+	if !strings.Contains(string(rawNonZero), `"judge_unclassified":3`) {
+		t.Errorf("JSON missing judge_unclassified:3: %s", rawNonZero)
+	}
+	zeroSum := newSummary(since, now)
+	rawZero, err := json.Marshal(zeroSum)
+	if err != nil {
+		t.Fatalf("marshal zero summary: %v", err)
+	}
+	if strings.Contains(string(rawZero), `"judge_unclassified"`) {
+		t.Errorf("zero summary JSON unexpectedly contains judge_unclassified: %s", rawZero)
+	}
+
+	// 3. o.Label != "" early-return path still counts unmatched wave FAILs as unclassified (and ignores wave PASS).
+	labeled := newSummary(since, now)
+	labeled.F.JudgePassed = 1
+	labeled.F.JudgeFailed = 3
+	if err := s.populateJudgeVerdictsHealth(labeled, ShowOptions{Label: "exp-a"}, waves, since, now); err != nil {
+		t.Fatalf("populateJudgeVerdictsHealth(Label): %v", err)
+	}
+	if labeled.F.JudgeUnclassified != 3 || labeled.Health.JudgeUnclassified != 3 {
+		t.Fatalf("labeled unclassified = (F=%d, H=%d), want (3, 3)", labeled.F.JudgeUnclassified, labeled.Health.JudgeUnclassified)
+	}
+
+	// 4. Legacy DB missing judge_verdicts table ("no such table") still counts unmatched wave FAILs as unclassified.
+	rawDB, err := sql.Open("sqlite", sqliteutil.DSN(filepath.Join(dir, "no_jv.db")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { rawDB.Close() })
+	legacyStore := &Store{db: rawDB}
+	noTable := newSummary(since, now)
+	noTable.F.JudgePassed = 1
+	noTable.F.JudgeFailed = 3
+	if err := legacyStore.populateJudgeVerdictsHealth(noTable, ShowOptions{Project: "/proj/u"}, waves, since, now); err != nil {
+		t.Fatalf("populateJudgeVerdictsHealth(no table): %v", err)
+	}
+	if noTable.F.JudgeUnclassified != 3 || noTable.Health.JudgeUnclassified != 3 {
+		t.Fatalf("no-table unclassified = (F=%d, H=%d), want (3, 3)", noTable.F.JudgeUnclassified, noTable.Health.JudgeUnclassified)
 	}
 }

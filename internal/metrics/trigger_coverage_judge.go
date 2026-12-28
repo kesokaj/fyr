@@ -75,13 +75,13 @@ func (s *Store) populateJudgeVerdictsHealth(sum *Summary, o ShowOptions, waves [
 		sum.F.JudgePassed, sum.F.JudgeFailed, sum.F.JudgeFallback
 	entries := buildWaveJudgeEntries(waves)
 	if o.Label != "" {
-		tallyUnmatchedWavePairings(&sum.F, entries)
+		tallyUnmatchedWaveEntries(sum, entries)
 		return nil
 	}
 	rows, err := s.JudgeVerdicts(o.Project, since, now)
 	if err != nil {
 		if strings.Contains(err.Error(), "no such table") {
-			tallyUnmatchedWavePairings(&sum.F, entries)
+			tallyUnmatchedWaveEntries(sum, entries)
 			return nil
 		}
 		return err
@@ -89,7 +89,7 @@ func (s *Store) populateJudgeVerdictsHealth(sum *Summary, o ShowOptions, waves [
 	for _, r := range rows {
 		applyJudgeVerdictRow(sum, entries, r)
 	}
-	tallyUnmatchedWavePairings(&sum.F, entries)
+	tallyUnmatchedWaveEntries(sum, entries)
 	return nil
 }
 
@@ -145,13 +145,21 @@ func tallyJudgeFailureCause(sum *Summary, rawVerdict, normVerdict, failureCause 
 	case FailureCauseSemantic:
 		sum.Health.JudgeSemantic++
 		sum.F.JudgeSemantic++
+	default:
+		sum.Health.JudgeUnclassified++
+		sum.F.JudgeUnclassified++
 	}
 }
 
-func tallyUnmatchedWavePairings(ws *WorkSummary, entries []waveJudgeEntry) {
+func tallyUnmatchedWaveEntries(sum *Summary, entries []waveJudgeEntry) {
 	for _, e := range entries {
-		if !e.matched {
-			tallyJudgePairing(ws, e.workerModel, e.judgeModel)
+		if e.matched {
+			continue
+		}
+		tallyJudgePairing(&sum.F, e.workerModel, e.judgeModel)
+		if e.verdict == "FAIL" {
+			sum.Health.JudgeUnclassified++
+			sum.F.JudgeUnclassified++
 		}
 	}
 }
