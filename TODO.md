@@ -8,9 +8,25 @@
 
 ## Now
 
+Wave 1 (Phases 1-6) of `PLAN-2026-12-28-1512-plan-speed-audit-follow-through-faster-verify-la`: speed-audit follow-through, run via `/fyr-swarm` (`workflows/phase_loop.py`, 6 slices; Phase 1 lands first, D7).
+
+- [ ] Phase 11 pre-step: eval baseline `fyr metrics evals --json` -> `.agents/scratch/audit-speed/evals-before.json`
+- [ ] Phase 1 — Fix the SQLITE_BUSY flake in TestSlashCompactPromptDelimiter
+- [ ] Phase 2 — Stable land worktree path so the Go test cache hits
+- [ ] Phase 3 — `fyr verify --if-fresh` and concurrent vet/test
+- [ ] Phase 4 — GREP_GUARD identical-retry fix and fixed-string pass
+- [ ] Phase 5 — fyr-review: conditional references, settled findings, clean round, "not run" lenses
+- [ ] Phase 6 — fyr-feature and reviewer: risk-keyed cold-read rule, paraphrase-first
+
 ## Next
 
+- Wave 2 (Phases 7-10): workflows `--if-fresh` and release concurrency; `cmd/fyr` test speed (TestPlaceMatrix, Setenv removal, shared install fixture) — `PLAN-2026-12-28-1512-plan-speed-audit-follow-through-faster-verify-la`
+- Phase 11 closeout: re-measure (full `-race` run <= 400 s), reviewer + security, `fyr eval` rows, docs, handoff — same plan
+
 ## Backlog
+
+- 2026-12-28 · [operator] Delete the 4.9 GB scratch copy of `~/.gemini` (holds credentials) made by the speed audit: `rm -rf .agents/scratch/audit-speed/home` (speed audit, conversation b83bde87)
+- 2026-12-28 · [operator] After Phase 11: install the updated harness and workflows to the real home from clean pushed `main`, then cut a minor release (`PLAN-2026-12-28-1512-plan-speed-audit-follow-through-faster-verify-la` Phase 11, `who: user`)
 
 - 2026-12-28 · Triage persistent high `judge_fail_rate` (`61.5%` 7d / `58.8%` 30d; 100% pre-`BUG-008` / pre-`v17` unclassified `FAIL`s) once `>= 10` post-`v17` classified verdicts accumulate (`BUG-012`, `PLAN-2026-12-27-2335-plan-audit-fix-2026-12-27` D5, `RETRO-2026-12-28-0429-retro-fyr-2026-12-28`)
 - 2026-12-28 · Fix `workflows/fyr_wf_redact.py` orphan-PEM edge cases: slice before `.upper()` in `_has_matching_non_private_pem_open` (avoid Unicode offset drift & `O(N*M)` copy) and handle escaped CRLF (`\\r\\n`), short tails after prefixed lines, and unquoted `=` padding in `_orphan_pem_escaped_nl_start` (`REVIEW-2026-12-28-1252-release-v11-18-0`)
