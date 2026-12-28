@@ -16,19 +16,27 @@ import (
 	"github.com/kesokaj/fyr/internal/trail"
 )
 
-// autoHome is a scratch home with a binary and recording service managers
-// first on PATH: the real user manager is never reached (R6).
-func autoHome(t *testing.T) (home, calls string) {
+// stubAutoManagers puts recording systemctl/launchctl shims first on PATH so
+// the real user service manager is never reached (R6).
+func stubAutoManagers(t *testing.T) string {
 	t.Helper()
-	home = t.TempDir()
 	bin := t.TempDir()
-	calls = filepath.Join(t.TempDir(), "calls")
+	calls := filepath.Join(t.TempDir(), "calls")
 	for _, m := range []string{"systemctl", "launchctl"} {
 		if err := os.WriteFile(filepath.Join(bin, m), []byte("#!/bin/sh\necho \"$*\" >> \""+calls+"\"\n"), 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return calls
+}
+
+// autoHome is a scratch home with a binary and recording service managers
+// first on PATH: the real user manager is never reached (R6).
+func autoHome(t *testing.T) (home, calls string) {
+	t.Helper()
+	home = t.TempDir()
+	calls = stubAutoManagers(t)
 	binPath := filepath.Join(home, harness.BinPath)
 	os.MkdirAll(filepath.Dir(binPath), 0o755)
 	os.WriteFile(binPath, []byte("#!/bin/sh\n"), 0o755)
@@ -216,13 +224,9 @@ func TestUninstallRemovesAutoTimerKeepsItsFiles(t *testing.T) {
 }
 
 func TestStatusAutoLine(t *testing.T) {
-	t.Setenv(harness.ChildEnv, "1")
-	home, _ := autoHome(t)
+	stubAutoManagers(t)
+	home := copyInstallFixture(t)
 	var out bytes.Buffer
-	if err := run([]string{"install", "--home", home}, &out); err != nil {
-		t.Fatal(err)
-	}
-	out.Reset()
 	run([]string{"status", "--home", home}, &out)
 	if !strings.Contains(out.String(), "\nauto       off\n") {
 		t.Errorf("off:\n%s", out.String())

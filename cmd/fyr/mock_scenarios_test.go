@@ -36,16 +36,21 @@ func fyrCLI(t *testing.T, inText string, args ...string) (string, string, int) {
 
 func materializeMockIn(t *testing.T, proj, bin, scenario string) string {
 	t.Helper()
+	home := t.TempDir()
+	materializeMockInto(t, proj, bin, home, scenario)
+	return home
+}
+
+func materializeMockInto(t *testing.T, proj, bin, home, scenario string) {
+	t.Helper()
 	if checkoutRootErr != nil {
 		t.Fatal(checkoutRootErr)
 	}
-	home := t.TempDir()
 	cmd := exec.Command("bash", filepath.Join(checkoutRoot, ".agents", "eval", "fixture.sh"), scenario)
 	cmd.Dir, cmd.Env = proj, append(os.Environ(), "FYR="+bin, "SB="+home)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("fixture.sh %s: %v\n%s", scenario, err, out)
 	}
-	return home
 }
 
 func buildMockFyr(t *testing.T) string {
@@ -112,9 +117,10 @@ func replaceInFile(t *testing.T, p, oldStr, newStr string) {
 
 func TestMockScenario1LedgerAPIZeroScaffoldLifecycle(t *testing.T) {
 	t.Chdir(t.TempDir())
-	bin, proj := buildMockFyr(t), t.TempDir()
-	home := materializeMockIn(t, proj, bin, "mock-ledger-api")
-	runCmd(t, proj, bin, "install", "--repo", checkoutRoot, "--home", home)
+	proj := t.TempDir()
+	home := copyInstallFixture(t)
+	bin := filepath.Join(home, harness.BinPath)
+	materializeMockInto(t, proj, bin, home, "mock-ledger-api")
 	for _, absent := range []string{".git", ".agents/scratch/search.db", "AGENTS.md", "PRD.md"} {
 		if _, err := os.Stat(filepath.Join(proj, absent)); err == nil {
 			t.Fatalf("expected %s absent before Turn 1", absent)

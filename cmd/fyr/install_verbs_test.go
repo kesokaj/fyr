@@ -12,16 +12,21 @@ import (
 	"github.com/kesokaj/fyr/internal/harness"
 )
 
-// TestRunInstallStatusUninstall drives the CLI end to end against this
-// checkout and a scratch home. ChildEnv is set so install takes the plain
-// path: under `go test` the running binary is the test binary, and a rebuild
-// here would be a real `go build` of the repo for nothing.
+// TestRunInstallStatusUninstall drives the CLI end to end against a plain-copy
+// repo and a fixture-seeded scratch home so install takes the plain path
+// without rebuilding or fsyncing every unchanged file.
 func TestRunInstallStatusUninstall(t *testing.T) {
-	t.Setenv(harness.ChildEnv, "1")
-	home := t.TempDir()
-	repo, err := filepath.Abs("../..")
-	if err != nil {
-		t.Fatal(err)
+	t.Parallel()
+	repo := fixturePlainRepo(t)
+	home := copyInstallFixture(t)
+	for _, rel := range []string{
+		harness.BinPath,
+		filepath.Join(harness.AgyRoot, "rules", "AGENTS.md"),
+		filepath.Join(harness.StateDir, "state.json"),
+	} {
+		if err := os.Remove(filepath.Join(home, rel)); err != nil {
+			t.Fatal(err)
+		}
 	}
 	var out bytes.Buffer
 	if err := run([]string{"install", "--repo", repo, "--home", home}, &out); err != nil {
@@ -70,12 +75,9 @@ func TestRunInstallStatusUninstall(t *testing.T) {
 // their bytes as they are, write nothing beside them, and print no line about
 // them (plan fyr Phase 2, D2).
 func TestInstallLeavesClaudeCodeAlone(t *testing.T) {
-	t.Setenv(harness.ChildEnv, "1")
-	home := t.TempDir()
-	repo, err := filepath.Abs("../..")
-	if err != nil {
-		t.Fatal(err)
-	}
+	t.Parallel()
+	repo := fixturePlainRepo(t)
+	home := copyInstallFixture(t)
 	dir := filepath.Join(home, ".claude")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
@@ -172,6 +174,10 @@ func TestRelativeHomeResolvesAgainstTheInvokingDirectory(t *testing.T) {
 	cwd := t.TempDir()
 	t.Chdir(cwd)
 	want := filepath.Join(cwd, "rel-home")
+	copyInstallFixtureInto(t, want)
+	if err := os.Remove(filepath.Join(want, harness.StateDir, "state.json")); err != nil {
+		t.Fatal(err)
+	}
 	var out bytes.Buffer
 	if err := run([]string{"install", "--repo", repo, "--home", "rel-home"}, &out); err != nil {
 		t.Fatalf("install: %v\n%s", err, out.String())
@@ -208,11 +214,8 @@ func TestInstallDryRunWithoutGoOnPath(t *testing.T) {
 }
 
 func TestInstallScratchLabel(t *testing.T) {
-	t.Setenv(harness.ChildEnv, "1")
-	repo, err := filepath.Abs("../..")
-	if err != nil {
-		t.Fatal(err)
-	}
+	t.Parallel()
+	repo := fixturePlainRepo(t)
 	ws := t.TempDir()
 	scratch := filepath.Join(ws, ".agents", "scratch")
 	scratchHome := filepath.Join(scratch, "test-home")
@@ -230,6 +233,7 @@ func TestInstallScratchLabel(t *testing.T) {
 	}
 
 	// Real install strictly inside .agents/scratch/ stamps 24h dir marker.
+	copyInstallFixtureInto(t, scratchHome)
 	out.Reset()
 	if err := run([]string{"install", "--repo", repo, "--home", scratchHome}, &out); err != nil {
 		t.Fatalf("install scratch home: %v\n%s", err, out.String())
@@ -243,7 +247,7 @@ func TestInstallScratchLabel(t *testing.T) {
 	}
 
 	// Non-scratch --home gets NO marker.
-	nonScratch := t.TempDir()
+	nonScratch := copyInstallFixture(t)
 	out.Reset()
 	if err := run([]string{"install", "--repo", repo, "--home", nonScratch}, &out); err != nil {
 		t.Fatalf("install non-scratch home: %v\n%s", err, out.String())
@@ -253,6 +257,7 @@ func TestInstallScratchLabel(t *testing.T) {
 	}
 
 	// Installing directly into .agents/scratch container itself never stamps .agents/scratch/.fyr-gc.json.
+	copyInstallFixtureInto(t, scratch)
 	out.Reset()
 	if err := run([]string{"install", "--repo", repo, "--home", scratch}, &out); err != nil {
 		t.Fatalf("install into scratch container: %v\n%s", err, out.String())
@@ -274,9 +279,7 @@ func TestInstallScratchLabel(t *testing.T) {
 
 	// Pinned scratch home (.fyr-keep) is never stamped with .fyr-gc.json.
 	pinnedHome := filepath.Join(scratch, "pinned-home")
-	if err := os.MkdirAll(pinnedHome, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	copyInstallFixtureInto(t, pinnedHome)
 	if err := gc.PinPath(pinnedHome); err != nil {
 		t.Fatal(err)
 	}

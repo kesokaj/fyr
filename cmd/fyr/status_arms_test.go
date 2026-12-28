@@ -16,16 +16,12 @@ import (
 // The arms of status that its split moves into helpers, pinned before the
 // split (PLAN-2026-10-27-funclen Phase 6, D13).
 
-// statusHome installs a plain copy of this checkout into a fresh home and
-// returns both.
+// statusHome returns the shared plain-copy repo and an isolated copy of the
+// once-built scratch install fixture. Callers that mutate repo must use
+// copyPlainRepo instead.
 func statusHome(t *testing.T) (repo, home string) {
 	t.Helper()
-	repo, home = plainCopy(t), t.TempDir()
-	var out bytes.Buffer
-	if err := run([]string{"install", "--repo", repo, "--home", home}, &out); err != nil {
-		t.Fatalf("install: %v\n%s", err, out.String())
-	}
-	return repo, home
+	return fixturePlainRepo(t), copyInstallFixture(t)
 }
 
 func statusOut(t *testing.T, repo, home string) (string, int) {
@@ -83,7 +79,8 @@ func TestStatusPlanAndReadErrors(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root reads a mode-0 file")
 	}
-	repo, home := statusHome(t)
+	repo := copyPlainRepo(t)
+	home := copyInstallFixtureForRepo(t, repo)
 	locked := filepath.Join(repo, "skills", "bash", "locked.txt")
 	writeTestFile(t, locked, "x\n")
 	if err := os.Chmod(locked, 0); err != nil {
@@ -114,6 +111,7 @@ func TestStatusPlanAndReadErrors(t *testing.T) {
 // The retro line: the brain store's global retro records alone, the old
 // retros.jsonl beside them never counting (ADR-087), and the 14-day hint.
 func TestStatusRetroLine(t *testing.T) {
+	t.Parallel()
 	repo, home := statusHome(t)
 	writeTestFile(t, filepath.Join(home, harness.StateDir, "retros.jsonl"), "{}\n")
 	writeTestFile(t, filepath.Join(home, harness.StateDir, "proposals", "2026-09-17-retro.md"), "# retro\n")
@@ -133,7 +131,10 @@ func TestStatusRetroLine(t *testing.T) {
 		t.Errorf("output lacks %q:\n%s", want, out)
 	}
 
-	if _, err := recordCmd(t, "a retro\n", "record", "add", "retro", "--global", "--title", "r", "--home", home); err != nil {
+	bodyPath := filepath.Join(t.TempDir(), "retro.md")
+	writeTestFile(t, bodyPath, "a retro\n")
+	var recOut bytes.Buffer
+	if err := run([]string{"record", "add", "retro", "--global", "--title", "r", "--body-file", bodyPath, "--home", home}, &recOut); err != nil {
 		t.Fatal(err)
 	}
 	out, _ = statusOut(t, repo, home)

@@ -8,8 +8,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"github.com/kesokaj/fyr/internal/harness"
 )
 
 // TestListHelpExitsZero: help is a successful ask; the FlagSet prints the
@@ -47,16 +45,12 @@ func TestUnknownCommandExits2OnTheWriter(t *testing.T) {
 // (F2), status names every sh-agent on PATH (F4 of plan
 // 2026-10-24-fyr-agy-only.md:33, TR9).
 func TestStatusNamesALeftoverShAgent(t *testing.T) {
-	t.Setenv(harness.ChildEnv, "1")
-	repo, err := filepath.Abs("../..")
-	if err != nil {
-		t.Fatal(err)
+	if checkoutRootErr != nil {
+		t.Fatal(checkoutRootErr)
 	}
-	home := t.TempDir()
+	repo := checkoutRoot
+	home := copyInstallFixtureForRepo(t, repo)
 	var out bytes.Buffer
-	if err := run([]string{"install", "--repo", repo, "--home", home}, &out); err != nil {
-		t.Fatalf("install: %v\n%s", err, out.String())
-	}
 	bin := t.TempDir()
 	old := filepath.Join(bin, "sh-agent")
 	if err := os.WriteFile(old, []byte("#!/bin/sh\n"), 0o755); err != nil {
