@@ -53,13 +53,21 @@ const (
 
 	llFileMask uint64 = llExecute | llWriteFile | llReadFile | llTruncate | llIoctlDev
 	llROMask   uint64 = llExecute | llReadFile | llReadDir
+
+	llScopeAbstractUnixSocket uint64 = 1 << 0
+	llScopeSignal             uint64 = 1 << 1
+	llScopeMask               uint64 = llScopeAbstractUnixSocket | llScopeSignal
+
+	llRulesetAttrSizeV1 = 8
+	llRulesetAttrSizeV6 = 24
 )
 
 var (
-	landlockSyscall  = syscall.Syscall
-	landlockSyscall6 = syscall.Syscall6
-	capGeteuid       = os.Geteuid
-	testSkipLandlock bool
+	landlockSyscall         = syscall.Syscall
+	landlockSyscall6        = syscall.Syscall6
+	landlockCreateRulesetFn = landlockCreateRuleset
+	capGeteuid              = os.Geteuid
+	testSkipLandlock        bool
 )
 
 func abiMask(abi int) uint64 {
@@ -114,9 +122,8 @@ func applyLandlock(p Policy) error {
 		return err
 	}
 	handled := abiMask(abi)
-	var attr [8]byte
-	binary.NativeEndian.PutUint64(attr[:], handled)
-	rsFD, errno := landlockCreateRuleset(&attr)
+	attr := landlockRulesetAttr(abi, handled)
+	rsFD, errno := landlockCreateRulesetFn(attr)
 	if errno != 0 {
 		return fmt.Errorf("landlock create ruleset: %w", errno)
 	}
@@ -138,7 +145,30 @@ func applyLandlock(p Policy) error {
 	return nil
 }
 
-func landlockCreateRuleset(attr *[8]byte) (uintptr, syscall.Errno) {
+// landlockRulesetAttr encodes struct landlock_ruleset_attr for the active ABI:
+// 8 bytes (handled_access_fs) on ABI < 6, or 24 bytes on ABI >= 6 with
+// scoped = LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET | LANDLOCK_SCOPE_SIGNAL (0x3)
+// to block host abstract Unix sockets and cross-sandbox signals.
+// handled_access_net stays 0 to preserve outbound HTTPS when Policy.Network is
+// true; because Landlock network rules filter only by TCP port (not destination
+// IP), host-loopback TCP services remain a documented residual reachability
+// tradeoff whenever Network: true omits CLONE_NEWNET.
+func landlockRulesetAttr(abi int, handled uint64) []byte {
+	if abi >= 6 {
+		attr := make([]byte, llRulesetAttrSizeV6)
+		binary.NativeEndian.PutUint64(attr[0:8], handled)
+		binary.NativeEndian.PutUint64(attr[16:24], llScopeMask)
+		return attr
+	}
+	attr := make([]byte, llRulesetAttrSizeV1)
+	binary.NativeEndian.PutUint64(attr[0:8], handled)
+	return attr
+}
+
+func landlockCreateRuleset(attr []byte) (uintptr, syscall.Errno) {
+	if len(attr) == 0 {
+		return 0, syscall.EINVAL
+	}
 	rsFD, _, errno := syscall.Syscall(sysLandlockCreateRuleset, uintptr(unsafe.Pointer(&attr[0])), uintptr(len(attr)), 0)
 	return rsFD, errno
 }

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"regexp"
 	"strings"
 )
@@ -99,18 +100,14 @@ func answer(stdout string) (string, error) {
 	return "", nil
 }
 
-// parse takes the first {...} in out that decodes as the response, falling back
-// to an empty valid JSON object {} with no error.
+// parse takes the first {...} in out that decodes as a populated response, or
+// accepts an empty JSON object {} only when it is the sole content of the
+// trimmed/unfenced output. An incidental {} in prose before a truncated or
+// malformed JSON payload fails closed (ok=false).
 func parse(out string) (response, bool) {
-	sawEmpty := false
 	for i := strings.IndexByte(out, '{'); i >= 0; {
-		if r, hasFields, emptyObj, ok := decodeCandidate(out[i:]); ok {
-			if hasFields {
-				return r, true
-			}
-			if emptyObj {
-				sawEmpty = true
-			}
+		if r, hasFields, ok := decodeCandidate(out[i:]); ok && hasFields {
+			return r, true
 		}
 		next := strings.IndexByte(out[i+1:], '{')
 		if next < 0 {
@@ -118,28 +115,65 @@ func parse(out string) (response, bool) {
 		}
 		i += next + 1
 	}
-	if sawEmpty {
+	if isSoleEmptyObject(out) {
 		return response{}, true
 	}
 	return response{}, false
 }
 
-func decodeCandidate(s string) (r response, hasFields, emptyObj, ok bool) {
+func isSoleEmptyObject(out string) bool {
+	s := unfenceSingleBlock(out)
+	if !strings.HasPrefix(s, "{") || !strings.HasSuffix(s, "}") {
+		return false
+	}
+	var raw map[string]json.RawMessage
+	dec := json.NewDecoder(strings.NewReader(s))
+	if err := dec.Decode(&raw); err != nil || raw == nil || len(raw) != 0 {
+		return false
+	}
+	var extra any
+	return errors.Is(dec.Decode(&extra), io.EOF)
+}
+
+func unfenceSingleBlock(s string) string {
+	s = strings.TrimSpace(s)
+	if !strings.HasPrefix(s, "```") {
+		return s
+	}
+	nl := strings.IndexByte(s, '\n')
+	if nl < 0 {
+		return s
+	}
+	if strings.ContainsAny(strings.TrimSpace(s[3:nl]), "` \t") {
+		return s
+	}
+	rest := s[nl+1:]
+	if !strings.HasSuffix(rest, "```") {
+		return s
+	}
+	body := rest[:len(rest)-3]
+	if line := strings.TrimRight(body, " \t"); line != "" && !strings.HasSuffix(line, "\n") {
+		return s
+	}
+	return strings.TrimSpace(body)
+}
+
+func decodeCandidate(s string) (r response, hasFields, ok bool) {
 	var raw map[string]json.RawMessage
 	if json.NewDecoder(strings.NewReader(s)).Decode(&raw) != nil || raw == nil {
-		return response{}, false, false, false
+		return response{}, false, false
 	}
 	if hasJSONError(raw) {
-		return response{}, false, false, false
+		return response{}, false, false
 	}
 	// Unknown keys are ignored: one extra key from a chatty model made
 	// the answer invalid and the project retried every run with the same
 	// prompt (audit 2026-09-30, SD5). The fields used are validated below.
 	if json.NewDecoder(strings.NewReader(s)).Decode(&r) != nil {
-		return response{}, false, false, false
+		return response{}, false, false
 	}
 	hasFields = r.Proposals != nil || r.Skills != nil || r.Ratings != nil
-	return r, hasFields, len(raw) == 0, true
+	return r, hasFields, true
 }
 
 func hasJSONError(raw map[string]json.RawMessage) bool {

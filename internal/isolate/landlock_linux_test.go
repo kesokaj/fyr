@@ -3,6 +3,7 @@
 package isolate
 
 import (
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -612,6 +613,96 @@ func TestFormatMountPrivateError(t *testing.T) {
 			if got := readAppArmorUserNSRestrictFrom(p); got != tc.want {
 				t.Errorf("readAppArmorUserNSRestrictFrom(%q=%q) = %v, want %v", tc.name, tc.body, got, tc.want)
 			}
+		}
+	})
+}
+
+func TestLandlockRulesetAttrABI(t *testing.T) {
+	cases := []struct {
+		name       string
+		abi        int
+		wantLen    int
+		wantScoped uint64
+	}{
+		{"abi_1", 1, 8, 0},
+		{"abi_3", 3, 8, 0},
+		{"abi_5", 5, 8, 0},
+		{"abi_6", 6, 24, 0x3},
+		{"abi_7", 7, 24, 0x3},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			prevSys := landlockSyscall
+			prevCreate := landlockCreateRulesetFn
+			prevAllSys := landlockAllThreadsSyscall
+			prevAllSys6 := landlockAllThreadsSyscall6
+			t.Cleanup(func() {
+				landlockSyscall = prevSys
+				landlockCreateRulesetFn = prevCreate
+				landlockAllThreadsSyscall = prevAllSys
+				landlockAllThreadsSyscall6 = prevAllSys6
+			})
+
+			var gotAttr []byte
+			landlockSyscall = func(trap, a1, a2, a3 uintptr) (uintptr, uintptr, syscall.Errno) {
+				if trap == sysLandlockCreateRuleset && a3 == llCreateRulesetVersion {
+					return uintptr(tc.abi), 0, 0
+				}
+				return 0, 0, syscall.ENOSYS
+			}
+			landlockCreateRulesetFn = func(attr []byte) (uintptr, syscall.Errno) {
+				gotAttr = slices.Clone(attr)
+				fd, err := syscall.Open(os.DevNull, syscall.O_RDONLY|syscall.O_CLOEXEC, 0)
+				if err != nil {
+					t.Fatalf("open %s: %v", os.DevNull, err)
+				}
+				return uintptr(fd), 0
+			}
+			landlockAllThreadsSyscall6 = func(trap, a1, a2, a3, a4, a5, a6 uintptr) (uintptr, uintptr, syscall.Errno) {
+				return 0, 0, 0
+			}
+			landlockAllThreadsSyscall = func(trap, a1, a2, a3 uintptr) (uintptr, uintptr, syscall.Errno) {
+				return 0, 0, 0
+			}
+
+			if err := applyLandlock(Policy{}); err != nil {
+				t.Fatalf("applyLandlock(abi=%d): %v", tc.abi, err)
+			}
+			if len(gotAttr) != tc.wantLen {
+				t.Fatalf("abi=%d attr len = %d, want %d", tc.abi, len(gotAttr), tc.wantLen)
+			}
+			if gotFS := binary.NativeEndian.Uint64(gotAttr[0:8]); gotFS != abiMask(tc.abi) {
+				t.Errorf("abi=%d handled_access_fs = %#x, want %#x", tc.abi, gotFS, abiMask(tc.abi))
+			}
+			if tc.wantLen == 24 {
+				if gotNet := binary.NativeEndian.Uint64(gotAttr[8:16]); gotNet != 0 {
+					t.Errorf("abi=%d handled_access_net = %#x, want 0", tc.abi, gotNet)
+				}
+				if gotScoped := binary.NativeEndian.Uint64(gotAttr[16:24]); gotScoped != tc.wantScoped {
+					t.Errorf("abi=%d scoped = %#x, want %#x", tc.abi, gotScoped, tc.wantScoped)
+				}
+			}
+		})
+	}
+
+	t.Run("create_ruleset_error_fails_closed", func(t *testing.T) {
+		prevSys := landlockSyscall
+		prevCreate := landlockCreateRulesetFn
+		t.Cleanup(func() {
+			landlockSyscall = prevSys
+			landlockCreateRulesetFn = prevCreate
+		})
+		landlockSyscall = func(trap, a1, a2, a3 uintptr) (uintptr, uintptr, syscall.Errno) {
+			if trap == sysLandlockCreateRuleset && a3 == llCreateRulesetVersion {
+				return 6, 0, 0
+			}
+			return 0, 0, syscall.ENOSYS
+		}
+		landlockCreateRulesetFn = func(attr []byte) (uintptr, syscall.Errno) {
+			return 0, syscall.EINVAL
+		}
+		if err := applyLandlock(Policy{}); err == nil || !errors.Is(err, syscall.EINVAL) {
+			t.Fatalf("applyLandlock error = %v, want EINVAL", err)
 		}
 	})
 }
