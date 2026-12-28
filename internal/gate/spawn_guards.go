@@ -35,11 +35,12 @@ var (
 		`(?i)(?:^|[^a-zA-Z0-9_/-])/fyr-release(?:\s|$|[^a-zA-Z0-9_/-])|\bgit` +
 			spawnGitFlagOpt + `\s+tag` + spawnGitFlagOpt + `(?:\s+--)?\s+["']?v(?:\d|[xX]\.)`,
 	)
-	spawnAsWorkerRe = regexp.MustCompile(`(?i)\bas\s+a\s+worker\b`)
-	spawnWhoUserRe  = regexp.MustCompile(`(?i)\bwho\s*:\s*user\b`)
-	spawnOpenRowRe  = regexp.MustCompile(`(?i)(?:^|[^a-z0-9_/-])(?:\*\*)?Open(?:\*\*)?\s*:`)
-	spawnPlanIDRe   = regexp.MustCompile(`\bPLAN-[0-9]{4}-[0-9]{2}-[0-9]{2}(?:-[0-9]{4})?-[A-Za-z0-9._-]+\b`)
-	spawnReadlink   = os.Readlink
+	spawnAsWorkerRe    = regexp.MustCompile(`(?i)\bas\s+a\s+worker\b`)
+	spawnWhoUserRe     = regexp.MustCompile(`(?i)\bwho\s*:\s*user\b`)
+	spawnOpenRowRe     = regexp.MustCompile(`(?i)(?:^|[^a-z0-9_/-])(?:\*\*)?Open(?:\*\*)?\s*:`)
+	spawnPlanIDRe      = regexp.MustCompile(`\bPLAN-[0-9]{4}-[0-9]{2}-[0-9]{2}(?:-[0-9]{4})?-[A-Za-z0-9._-]+\b`)
+	spawnReadlink      = os.Readlink
+	spawnCopyUntracked = io.Copy
 )
 
 func spawnValidateOptions(opts SpawnOptions) string {
@@ -493,7 +494,9 @@ func spawnHashOneUntracked(topRoot, rel string, h io.Writer) {
 		return
 	}
 	defer f.Close()
-	_, _ = io.Copy(h, io.LimitReader(f, spawnMaxUntrackedHashBytes))
+	if _, err := spawnCopyUntracked(h, io.LimitReader(f, spawnMaxUntrackedHashBytes)); err != nil {
+		_, _ = io.WriteString(h, "\x00read-err")
+	}
 }
 
 func spawnHasControlChar(s string) bool {

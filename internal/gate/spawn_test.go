@@ -868,6 +868,62 @@ func TestSpawnReadlinkError(t *testing.T) {
 	}
 }
 
+// TestSpawnUntrackedReadError mutates package-level spawnCopyUntracked, so it
+// intentionally omits t.Parallel() to run sequentially before parallel tests
+// under -race (IN3).
+func TestSpawnUntrackedReadError(t *testing.T) {
+	repo := initTestGoRepo(t)
+	writeFile(t, filepath.Join(repo, "untracked.txt"), "hello-world")
+
+	var goodBuf bytes.Buffer
+	spawnHashOneUntracked(repo, "untracked.txt", &goodBuf)
+	wantGood := "\x00untracked\x00untracked.txt\x00size\x0011\x00hello-world"
+	if goodBuf.String() != wantGood {
+		t.Fatalf("valid untracked hash input = %q, want %q", goodBuf.String(), wantGood)
+	}
+	shaGood, err := spawnComputeDirtyTreeSHA(context.Background(), repo)
+	if err != nil || shaGood == "" {
+		t.Fatalf("spawnComputeDirtyTreeSHA(good) = (%q, %v)", shaGood, err)
+	}
+
+	orig := spawnCopyUntracked
+	t.Cleanup(func() { spawnCopyUntracked = orig })
+
+	spawnCopyUntracked = func(dst io.Writer, _ io.Reader) (int64, error) {
+		n, _ := io.WriteString(dst, "hello")
+		return int64(n), errors.New("injected partial read error")
+	}
+	var partialErrBuf bytes.Buffer
+	spawnHashOneUntracked(repo, "untracked.txt", &partialErrBuf)
+	wantPartialErr := "\x00untracked\x00untracked.txt\x00size\x0011\x00hello\x00read-err"
+	if partialErrBuf.String() != wantPartialErr {
+		t.Fatalf("partial read error hash input = %q, want %q", partialErrBuf.String(), wantPartialErr)
+	}
+	shaErr, err := spawnComputeDirtyTreeSHA(context.Background(), repo)
+	if err != nil || shaErr == "" {
+		t.Fatalf("spawnComputeDirtyTreeSHA(read-err) = (%q, %v)", shaErr, err)
+	}
+	h := sha256.New()
+	_, _ = h.Write([]byte("diff-head\x00\x00diff-cached\x00"))
+	_, _ = h.Write([]byte(wantPartialErr))
+	if wantSHA := hex.EncodeToString(h.Sum(nil)); shaErr != wantSHA {
+		t.Fatalf("dirty tree SHA with read error = %s, want %s", shaErr, wantSHA)
+	}
+	if shaErr == shaGood {
+		t.Fatalf("dirty tree SHA with read error matched clean SHA %s", shaGood)
+	}
+
+	spawnCopyUntracked = func(io.Writer, io.Reader) (int64, error) {
+		return 0, errors.New("injected zero-byte read error")
+	}
+	var zeroErrBuf bytes.Buffer
+	spawnHashOneUntracked(repo, "untracked.txt", &zeroErrBuf)
+	wantZeroErr := "\x00untracked\x00untracked.txt\x00size\x0011\x00\x00read-err"
+	if zeroErrBuf.String() != wantZeroErr {
+		t.Fatalf("zero-byte read error hash input = %q, want %q", zeroErrBuf.String(), wantZeroErr)
+	}
+}
+
 func assertSpawnHeadFailsClosed(t *testing.T, ctx context.Context, repo string) {
 	t.Helper()
 	if gitIsUnbornHead(ctx, repo) {

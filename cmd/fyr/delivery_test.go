@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -13,20 +14,22 @@ import (
 	"github.com/kesokaj/fyr/internal/brain"
 )
 
-// trailRecords returns the records in this repository's trail
-// (.agents/trail.jsonl when present on disk, else the brain store).
+const (
+	deliverySpecID      = "SPEC-fyr-delivery"
+	deliverySpecFixture = "testdata/spec-fyr-delivery.md"
+)
+
+// trailRecords returns the records in this repository's .agents/trail.jsonl
+// when present on disk; it never reads ambient $HOME brain.db state.
 func trailRecords(t *testing.T) []brain.Record {
 	t.Helper()
 	root := filepath.Join("..", "..")
 	recs, ok, err := brain.ReadTrail(root)
-	if err == nil && !ok {
-		recs, ok, err = brain.ReadScope(os.Getenv("HOME"), root)
-	}
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !ok {
-		t.Skipf("no trail records in %s", root)
+		t.Skipf("no .agents/trail.jsonl in %s", root)
 	}
 	return recs
 }
@@ -49,8 +52,8 @@ func holdsTrail(recs []brain.Record) bool {
 	return false
 }
 
-// trailRecord is the body of the record id in this repository's trail
-// (.agents/trail.jsonl when present on disk, else the brain store).
+// trailRecord is the body of the record id in this repository's
+// .agents/trail.jsonl when present on disk.
 func trailRecord(t *testing.T, id string) string {
 	t.Helper()
 	recs := trailRecords(t)
@@ -60,19 +63,40 @@ func trailRecord(t *testing.T, id string) string {
 		}
 	}
 	if !holdsTrail(recs) {
-		t.Skipf("record %s: this machine's store never imported this repository's trail (no %s; item 4 of PLAN-2026-11-02-1806-fyr-speed replaces the read with a tracked fixture)", id, trailSentinel)
+		t.Skipf("record %s: trail in ../.. does not hold %s", id, trailSentinel)
 	}
 	t.Fatalf("no record %s in ../..", id)
 	return ""
 }
 
-// The delivery claim's one home (AGENTS.md rule 6), SPEC-fyr-delivery
-// § Where things stand, names the newest tag and every verb the binary ships.
-// It said v2.4.1 and left out `metrics` while the repository was at v2.6.2
-// (project review 2026-10-09, row 3, BUG-167).
-func TestDeliverySpecCurrent(t *testing.T) {
-	t.Parallel()
-	data := trailRecord(t, "SPEC-fyr-delivery")
+// loadDeliverySpec loads SPEC-fyr-delivery from root's .agents/trail.jsonl when
+// present and containing the record, otherwise falling back to the tracked
+// fixture at fixturePath. It never reads ambient $HOME brain.db state.
+func loadDeliverySpec(root, fixturePath string) (string, error) {
+	recs, ok, err := brain.ReadTrail(root)
+	if err != nil {
+		return "", err
+	}
+	if ok {
+		for _, r := range recs {
+			if r.ID == deliverySpecID {
+				return r.Body, nil
+			}
+		}
+	}
+	data, err := os.ReadFile(fixturePath)
+	if err != nil {
+		return "", err
+	}
+	return string(data), nil
+}
+
+func checkDeliverySpecCurrent(t *testing.T, root, fixturePath string) {
+	t.Helper()
+	data, err := loadDeliverySpec(root, fixturePath)
+	if err != nil {
+		t.Fatal(err)
+	}
 	_, para, ok := strings.Cut(data, "\n**Built and shipped**")
 	if !ok {
 		t.Fatal("SPEC-fyr-delivery has no **Built and shipped** paragraph")
@@ -83,33 +107,124 @@ func TestDeliverySpecCurrent(t *testing.T) {
 			t.Errorf("SPEC-fyr-delivery § Where things stand does not name the verb %q", name)
 		}
 	}
-	// The version to name is the newest of git's tags and the release change
-	// records: before the tag is cut, the release's change record and the
-	// updated SPEC-fyr-delivery are stored in the brain store (DEPLOY-remote §
-	// Releases, ADR-091), so at that point the record is ahead of the tag.
-	// Without tags (a tree with no history) the old release records the
-	// migration kept are not the whole history, so nothing can be checked.
-	out, err := exec.Command("git", "-C", filepath.Join("..", ".."), "tag", "--list", "v*").Output()
+	// The version to name is the newest of git's tags and any release change
+	// records in .agents/trail.jsonl when present on disk. Without tags (a
+	// shallow tree with no history), nothing can be compared.
+	out, err := exec.Command("git", "-C", root, "tag", "--list", "v*").Output()
 	versions := strings.Fields(string(out))
 	if err != nil || len(versions) == 0 {
 		t.Skipf("no vX.Y.Z tag to compare with (%v)", err)
 	}
-	trailData, err := os.ReadFile(filepath.Join("..", "..", ".agents", "trail.jsonl"))
-	if err != nil {
-		var sb strings.Builder
-		for _, r := range trailRecords(t) {
-			fmt.Fprintf(&sb, "{\"id\":%q}\n", r.ID)
-		}
-		trailData = []byte(sb.String())
+	trailData, err := os.ReadFile(filepath.Join(root, ".agents", "trail.jsonl"))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
 	}
 	newest, found := newestVersion(versions, trailData)
 	if !found {
 		t.Skip("no vX.Y.Z tag in this clone")
 	}
-	tag := newest
-	if !strings.Contains(para, "newest tag "+tag+",") {
-		t.Errorf("SPEC-fyr-delivery § Where things stand does not say \"newest tag %s\"; preflight updates it before tagging (DEPLOY-remote § Releases)", tag)
+	if !strings.Contains(para, "newest tag "+newest+",") {
+		t.Errorf("SPEC-fyr-delivery § Where things stand does not say \"newest tag %s\"; preflight updates it before tagging (DEPLOY-remote § Releases)", newest)
 	}
+}
+
+// The delivery claim's one home (AGENTS.md rule 6), SPEC-fyr-delivery
+// § Where things stand, names the newest tag and every verb the binary ships.
+// It said v2.4.1 and left out `metrics` while the repository was at v2.6.2
+// (project review 2026-10-09, row 3, BUG-167).
+func TestDeliverySpecCurrent(t *testing.T) {
+	t.Parallel()
+	checkDeliverySpecCurrent(t, filepath.Join("..", ".."), filepath.FromSlash(deliverySpecFixture))
+}
+
+// TestDeliverySpecCurrentEmptyHOME proves TestDeliverySpecCurrent runs
+// deterministically without ambient $HOME brain.db state (IN5, D4).
+// It omits t.Parallel() because it calls t.Setenv("HOME", "").
+func TestDeliverySpecCurrentEmptyHOME(t *testing.T) {
+	t.Setenv("HOME", "")
+	checkDeliverySpecCurrent(t, filepath.Join("..", ".."), filepath.FromSlash(deliverySpecFixture))
+}
+
+func TestDeliverySpecLoadPrecedence(t *testing.T) {
+	t.Parallel()
+	fixture := filepath.Join(t.TempDir(), "spec-fyr-delivery.md")
+	const fixtureBody = "# Spec — fyr: delivery\n\n**Built and shipped** from fixture\n"
+	if err := os.WriteFile(fixture, []byte(fixtureBody), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("falls back to tracked fixture when trail absent", func(t *testing.T) {
+		t.Parallel()
+		got, err := loadDeliverySpec(t.TempDir(), fixture)
+		if err != nil {
+			t.Fatalf("loadDeliverySpec fallback: %v", err)
+		}
+		if got != fixtureBody {
+			t.Fatalf("got %q, want %q", got, fixtureBody)
+		}
+	})
+
+	t.Run("trail.jsonl takes precedence when present", func(t *testing.T) {
+		t.Parallel()
+		root := t.TempDir()
+		agentsDir := filepath.Join(root, ".agents")
+		if err := os.MkdirAll(agentsDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		line := `{"id":"SPEC-fyr-delivery","kind":"spec","status":"current","date":"2026-12-27","updated":"2026-12-27T00:00:00Z","title":"Spec","body":"# Spec\n\n**Built and shipped** from trail\n"}` + "\n"
+		if err := os.WriteFile(filepath.Join(agentsDir, "trail.jsonl"), []byte(line), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		got, err := loadDeliverySpec(root, fixture)
+		if err != nil {
+			t.Fatalf("loadDeliverySpec trail precedence: %v", err)
+		}
+		if !strings.Contains(got, "from trail") {
+			t.Fatalf("got %q, want trail body to take precedence over fixture", got)
+		}
+	})
+
+	t.Run("trail.jsonl without SPEC-fyr-delivery falls back to fixture", func(t *testing.T) {
+		t.Parallel()
+		root := t.TempDir()
+		agentsDir := filepath.Join(root, ".agents")
+		if err := os.MkdirAll(agentsDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		line := `{"id":"ADR-001","kind":"adr","status":"accepted","date":"2026-12-27","updated":"2026-12-27T00:00:00Z","title":"ADR","body":"body"}` + "\n"
+		if err := os.WriteFile(filepath.Join(agentsDir, "trail.jsonl"), []byte(line), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		got, err := loadDeliverySpec(root, fixture)
+		if err != nil {
+			t.Fatalf("loadDeliverySpec partial trail fallback: %v", err)
+		}
+		if got != fixtureBody {
+			t.Fatalf("got %q, want %q", got, fixtureBody)
+		}
+	})
+
+	t.Run("missing fixture fails closed", func(t *testing.T) {
+		t.Parallel()
+		if _, err := loadDeliverySpec(t.TempDir(), filepath.Join(t.TempDir(), "missing.md")); err == nil {
+			t.Fatal("loadDeliverySpec with missing fixture returned nil error, want error")
+		}
+	})
+
+	t.Run("malformed trail.jsonl fails closed", func(t *testing.T) {
+		t.Parallel()
+		root := t.TempDir()
+		agentsDir := filepath.Join(root, ".agents")
+		if err := os.MkdirAll(agentsDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(agentsDir, "trail.jsonl"), []byte("{not-json\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := loadDeliverySpec(root, fixture); err == nil {
+			t.Fatal("loadDeliverySpec with malformed trail.jsonl returned nil error, want error")
+		}
+	})
 }
 
 // newestVersion is the newest vX.Y.Z among the tags and the release change
@@ -175,8 +290,11 @@ func checkSpecBodyCeiling(id, body string, maxBytes int) error {
 
 func TestDeliverySpecBounded(t *testing.T) {
 	t.Parallel()
-	data := trailRecord(t, "SPEC-fyr-delivery")
-	if err := checkSpecBodyCeiling("SPEC-fyr-delivery", data, deliverySpecMaxBytes); err != nil {
+	data, err := loadDeliverySpec(filepath.Join("..", ".."), filepath.FromSlash(deliverySpecFixture))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := checkSpecBodyCeiling(deliverySpecID, data, deliverySpecMaxBytes); err != nil {
 		t.Fatal(err)
 	}
 }
