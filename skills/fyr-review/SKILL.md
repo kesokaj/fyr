@@ -10,7 +10,7 @@ argument-hint: "[target] [--code|--security|--simplify|--docs|--prompts|--tests|
 - **Cross-family & policy-checked routing:** `PreToolUse` keeps allowed concrete/orchestrator `invoke_subagent` lenses (`reviewer`, `security`, `verifier`) on omitted/`"inherit"` (denying policy-blocked `flash`/`flash_lite` aliases with `[MODEL_POLICY]`); `review_parallel.py` routes concrete cross-family/cross-subfamily models via `fyr models --pick judge --json` (validating overrides via `fyr models policy check` and falling back to `"inherit"` when headless is unavailable); `--code` and `--docs` share one bundled dispatch (DoD requires bundled review on `200+` LOC, `8+` files, or `/fyr-bug`; self-review smaller diffs in `handoff`).
 - **Fix loop (`--fix`):** Main agent applies edits (capped at 2 rounds); security medium+ findings require Round 2 resume; every acted report gets `## Outcome`.
 - **Routing:** Use `/fyr-review` for diffs, PRs, named paths, `--fix`, `--judge`, and `--resume`; use `/fyr-audit` for whole-repo deep audits with adaptive depth, Harness Pack, and cross-family Disprover.
-- **References:** Load `references/lens-briefs.md` (verbatim `--docs`, `--prompts`, `--resume` briefs & `review_parallel.py` args), `references/branch-diff-review.md` (auditing `HEAD...work/<branch>` from a `main` checkout via `git show`), `references/security-checklist.md` (untrusted-repo `git`, JSON/PEM redaction, Python boundary & shell-guard checks for `--security`), and `references/fix-and-record.md` (rounds, rebuttals, `## Outcome`, `--fix` loop).
+- **References (conditional load):** Always load `references/lens-briefs.md` (`--docs`/`--prompts`/`--resume` briefs, `review_parallel.py`). Load others only when triggered: `references/security-checklist.md` only on `--security`; `references/branch-diff-review.md` only on branch reviews (`HEAD...work/<branch>` from `main`); `references/fix-and-record.md` only on `--fix` or Round 2.
 
 ```
 /fyr-review                          # working tree, code lens
@@ -37,7 +37,7 @@ Non-flag tokens define the scope: `#<digits>` = PR (requires `gh` on PATH), `..`
 
 Pass this text verbatim to every agent (which echoes it on `Range reviewed:`):
 - **Working tree:** `Scope: working tree — changed files: <git diff HEAD --name-only>; untracked, not ignored: <untracked from git status --porcelain, minus .agents/scratch/>; read the diff with git diff HEAD -- <files> and read each untracked file whole.` (Empty lists -> `"nothing to review"`, stop.)
-- **Range:** `Scope: commits <a>..<b> (git log <a>..<b>); the diff is git diff <a>...<b>.` Query exact SHAs via `git rev-parse` or pass verified short SHAs verbatim (never manually expand short SHAs to 40 chars); if a target range fails to resolve or `git diff` is unexpectedly empty on a clean/detached `HEAD`, fail closed (`BLOCKED`, `blocking: true`) rather than guessing `HEAD~1..HEAD` or issuing `APPROVE`. For unmerged `work/<branch>` ranges audited from `main`, follow `references/branch-diff-review.md`.
+- **Range:** `Scope: commits <a>..<b> (git log <a>..<b>); the diff is git diff <a>...<b>.` Query exact SHAs via `git rev-parse` or pass verified short SHAs verbatim (never manually expand short SHAs to 40 chars); if a target range fails to resolve or `git diff` is unexpectedly empty on a clean/detached `HEAD`, fail closed (`BLOCKED`, `blocking: true`) rather than guessing `HEAD~1..HEAD` or issuing `APPROVE`. For unmerged `work/<branch>` ranges audited from `main`, load and follow `references/branch-diff-review.md`.
 - **PR:** `Scope: PR #<n> — files: <gh pr diff <n> --name-only>; the diff is gh pr diff <n>.` (`--fix` requires the PR branch checked out.)
 - **Paths:** `Scope: the named files as they are in the working tree, read whole — not a diff: <paths>.`
 - **`--project`:** `Scope: the whole repository at HEAD (<git rev-parse --short HEAD>), no diff.`
@@ -54,6 +54,7 @@ Every dispatch gets: verbatim scope text, today's date, slug, lens brief, `"Writ
 - **Tool-call budget & `finish` headroom:** Direct lenses to track their call count, write their artifact by call 12–15, stop opening new files by call 32 (keeping headroom before the 40-call ceiling), list any unread assigned files under `## Not examined` (`not_examined`), and call `finish` cleanly before hitting the cap.
 - **Pre-flight budget hygiene:** Direct sharded review/security subagents to follow `references/lens-briefs.md` (`### Sharded Review Pre-Flight Budget Hygiene`): short-circuit zero-match bug-trail queries, dereference annotated tags with `git rev-parse <tag>^{commit}` (or pre-resolved commit SHAs), and run independent pre-flight commands without `&&` chaining.
 - **Pre-commit Go diffs:** Run `fyr verify` before dispatching pre-commit review subagents on uncommitted Go changes so `.agents/scratch/verify.stamp` is current and the parent coordinator can end its turn cleanly to await reactive wakeups without a `Stop`-hook block.
+- **Lens errors and timeouts:** Retry a lens that errors or times out once; if the retry fails, report it as `not run` (never 0 findings).
 - `--high`: Route `reviewer` cross-family via `fyr models --pick judge` (concrete role-only routing with cross-subfamily fallback when Anthropic quota is below floor, checked against `models-policy.json`); `security` inherits the session model.
 
 | Lens | Agent | Slug | Brief |
@@ -72,12 +73,12 @@ Store each agent's `.agents/scratch/agents/<agent>-<stamp>.md` draft (`review` f
 
 ## Step 4: The record
 
-Store single-lens (`--code --docs` or `--judge` alone, no `--fix`) drafts directly as the `review` record; for multi-lens or `--fix`, write a merged `review` record (FAIL-first, verdict per lens, severity + confidence, collapsed duplicate `file:line` hits, artifact links, `Not checked`). Append `## Outcome` (`fixed`, `rebutted`, or `left` per finding) when findings are acted on. Full rules for rounds, security Round 2 requirement, and rebuttals: `references/fix-and-record.md`.
+Store single-lens (`--code --docs` or `--judge` alone, no `--fix`) drafts directly as the `review` record; for multi-lens or `--fix`, write a merged `review` record (FAIL-first, verdict per lens including `not run`, severity + confidence, collapsed duplicate `file:line` hits, artifact links, `Not checked`). Append `## Outcome` (`fixed`, `rebutted`, or `left` per finding) when findings are acted on. On `--fix` or Round 2, load `references/fix-and-record.md` (rounds, settled findings, clean round, churn stop, rebuttals).
 
 ## Step 5: `--fix`
 
-Without `--fix`, report only. With `--fix`, the main agent applies edits per lens, runs project checks bare, logs `## Round N`, and resumes lens agents in Round 2 (cap: 2 rounds) via `send_message` with the fix verification prompt in `references/fix-and-record.md`.
+Without `--fix`, report only. With `--fix`, load `references/fix-and-record.md`: apply edits per lens, run project checks bare, log `## Round N`, and resume lens agents in Round 2 (cap: 2 rounds, carrying settled findings unless clean) via `send_message`.
 
 ## Step 6: Report
 
-Reply concisely with one verdict per lens and the record path, the recommended next step, and a worst-first numbered table of findings (with what `--fix` fixed or rebutted). A review fulfills DoD step 2; remaining DoD steps follow normally.
+Reply concisely with one verdict per lens (`not run` for failed/timed-out lenses, never 0 findings), the record path, the recommended next step, and a worst-first numbered table of findings (with what `--fix` fixed or rebutted). A review fulfills DoD step 2; remaining DoD steps follow normally.
