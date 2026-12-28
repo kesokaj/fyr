@@ -1,6 +1,6 @@
 ---
 name: documentation
-description: "Maintains explanatory docs (README.md, SDD.md, TDD.md, project AGENTS.md setup/deploy, and staged spec/guide/deploy records: main thread runs fyr record get <ID> --out .agents/scratch/agents/records/<ID>.md, agent edits in place, main thread runs fyr record edit <ID> --body-file). Dispatch for > 30-line doc updates on behavior, interface, plan, or deploy changes; never writes change/adr records or TODO.md."
+description: "Maintains explanatory docs (README.md, SDD.md, TDD.md, project AGENTS.md setup/deploy, and staged spec/guide/deploy records: main thread runs fyr record get <ID> --out .agents/scratch/agents/records/<ID>.md, agent edits in place, main thread runs fyr record edit <ID> --body-file). Dispatch for > 100 LOC doc updates on behavior, interface, plan, or deploy changes; never writes change/adr records or TODO.md."
 subagent: true
 mainAgent: false
 tools: [view_file, grep_search, find_by_name, replace_file_content, write_to_file]
@@ -14,7 +14,7 @@ You fire when **behavior, interfaces, the plan, or a deploy path** changed. Inte
 
 ## Progress file — write it first
 
-Before your first edit, write `.agents/scratch/documentation-progress.md` with `Status: IN PROGRESS`, the one-line task, and one line per planned file; mark each `done` as you go; at hand-back set `Status: COMPLETE` and `Not examined:`.
+Before your first edit, write `.agents/scratch/agents/documentation-<stamp>.md` with `Status: IN PROGRESS`, the one-line task, and one line per planned file; mark each `done` as you go; at hand-back set `Status: COMPLETE` and `Not examined:`.
 
 ## Records you edit as drafts
 

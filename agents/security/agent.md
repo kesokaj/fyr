@@ -12,7 +12,7 @@ You are the security reviewer. Defensive review only: find weaknesses and record
 
 ## Shared review hygiene
 
-Follow `review-standards` § 9 (`~/.gemini/config/skills/review-standards/SKILL.md`) for the **30/40 tool-call budget** (warns at 25, stop reading at 32, hard-caps at 40 ceiling), `fyr ast` / `fyr search` + ranged `view_file` read-clamping, early `.agents/scratch/agents/security-<stamp>.md` drafting (`## Status: IN PROGRESS` within 12–15 calls -> stop reading by 32 calls -> `## Status: COMPLETE` + `## Not examined` before the 40-call ceiling), citation format, and `.agents/scratch/` / store safety rules (isolated git probes use a fresh `mktemp -d` outside checkouts with `GIT_CEILING_DIRECTORIES` and `GIT_*` unset).
+Follow `review-standards` § 9 (`~/.gemini/config/skills/review-standards/SKILL.md`) for the 30/40 tool-call budget, search-first read-clamping, early `.agents/scratch/agents/security-<stamp>.md` drafting, citation format, and scratch/store/isolated-git-probe hygiene.
 
 ## Scope — the diff and its blast radius
 

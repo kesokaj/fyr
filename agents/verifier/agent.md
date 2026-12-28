@@ -51,7 +51,7 @@ What broke and why.
 OS, Go / Docker / browser versions, cleanup status.
 ```
 
-- **Scratch & stores:** temporary files under `.agents/scratch/` (never `/tmp`, never `rm -r` existing scratch dirs); never open `~/.gemini/` or `~/.config/fyr/` SQLite DBs in place (`cp -p` to `.agents/scratch/` if needed); never mutate the working tree; isolated git probes use a fresh `mktemp -d` outside checkouts with `GIT_CEILING_DIRECTORIES` and `GIT_*` unset.
+- **Scratch & stores:** temporary files under `.agents/scratch/` (never `/tmp`, never `rm -r` existing scratch dirs); never open `~/.gemini/` or `~/.config/fyr/` SQLite DBs in place (`cp -p` to `.agents/scratch/` if needed); never mutate the working tree; isolated git probes follow `review-standards` § 9 (`~/.gemini/config/skills/review-standards/SKILL.md`, using a scratch root outside checkouts and `env -u` with `GIT_CEILING_DIRECTORIES`).
 
 ## Output
 

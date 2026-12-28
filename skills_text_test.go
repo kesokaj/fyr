@@ -613,3 +613,117 @@ func assertDreamerCandidatesSafe(t *testing.T) {
 		t.Errorf("agents/dreamer/agent.md Candidates sample violation: %s", msg)
 	}
 }
+
+// TestDispatchThresholdRestatementParity pins AG1 (PLAN-2026-12-27-2335 D2):
+// routine reviewer (200+ LOC / 8+ files) and documentation (> 100 LOC)
+// thresholds match context/AGENTS.md, while fyr-release labels its 50+ lines /
+// 5+ files threshold explicitly as a stricter release-gate threshold.
+func TestDispatchThresholdRestatementParity(t *testing.T) {
+	t.Parallel()
+	assertSkillTextCases(t, []skillTextCase{
+		{
+			name: "context-agents-dod-thresholds",
+			path: "context/AGENTS.md",
+			sec:  "## Definition of Done",
+			want: []string{"200+ LOC/8+ files", "Docs `<= 100` LOC self, else `documentation`"},
+		},
+		{
+			name: "fyr-release-stricter-threshold-labeled",
+			path: "skills/fyr-release/SKILL.md",
+			sec:  "## Step 2",
+			want: []string{"50+ lines or 5+ files", "stricter release-gate threshold", "200+ LOC / 8+ files"},
+		},
+	})
+	revDesc := parseSkillFrontmatterDescription(t, "agents/reviewer/agent.md")
+	if !strings.Contains(revDesc, "200+ LOC / 8+ files") {
+		t.Errorf("agents/reviewer/agent.md description missing %q: %q", "200+ LOC / 8+ files", revDesc)
+	}
+	for _, bad := range []string{"50+ line", "5+ file"} {
+		if strings.Contains(revDesc, bad) {
+			t.Errorf("agents/reviewer/agent.md description retains stale threshold %q: %q", bad, revDesc)
+		}
+	}
+	docDesc := parseSkillFrontmatterDescription(t, "agents/documentation/agent.md")
+	if !strings.Contains(docDesc, "> 100 LOC") {
+		t.Errorf("agents/documentation/agent.md description missing %q: %q", "> 100 LOC", docDesc)
+	}
+	if strings.Contains(docDesc, "30-line") {
+		t.Errorf("agents/documentation/agent.md description retains stale threshold %q: %q", "30-line", docDesc)
+	}
+}
+
+func agentHasOwnScratchArtifactPath(name, text string) bool {
+	return strings.Contains(text, ".agents/scratch/agents/"+name+"-")
+}
+
+// TestAllAgentsDeclareScratchAgentsArtifactPath pins AG2: every
+// agents/*/agent.md declares its own scratch artifact under
+// .agents/scratch/agents/<name>- (never an unstamped root scratch file).
+func TestAllAgentsDeclareScratchAgentsArtifactPath(t *testing.T) {
+	t.Parallel()
+	if !agentHasOwnScratchArtifactPath("documentation", "write `.agents/scratch/agents/documentation-<stamp>.md`") {
+		t.Fatal("self-check rejected valid .agents/scratch/agents/documentation-<stamp>.md path")
+	}
+	for _, bad := range []string{
+		"write `.agents/scratch/documentation-progress.md`",
+		"stage `.agents/scratch/agents/records/<ID>.md` only",
+	} {
+		if agentHasOwnScratchArtifactPath("documentation", bad) {
+			t.Fatalf("self-check accepted non-artifact text %q", bad)
+		}
+	}
+	paths, err := filepath.Glob("agents/*/agent.md")
+	if err != nil || len(paths) == 0 {
+		t.Fatalf("glob agents/*/agent.md: err=%v n=%d", err, len(paths))
+	}
+	for _, p := range paths {
+		name := filepath.Base(filepath.Dir(p))
+		text := readSkill(t, p)
+		if !agentHasOwnScratchArtifactPath(name, text) {
+			t.Errorf("%s missing artifact path under .agents/scratch/agents/%s-", p, name)
+		}
+		if strings.Contains(text, ".agents/scratch/documentation-progress.md") {
+			t.Errorf("%s still references legacy .agents/scratch/documentation-progress.md", p)
+		}
+	}
+}
+
+// TestSubagentShellHygieneSingleSource pins AG3: one canonical isolated-git-
+// probe shell hygiene pattern in skills/review-standards/SKILL.md § 9 (scratch
+// root outside checkouts + env -u, not bare mktemp -d / unset), referenced
+// concisely from agents/{reviewer,security,verifier}/agent.md.
+func TestSubagentShellHygieneSingleSource(t *testing.T) {
+	t.Parallel()
+	assertSkillTextCases(t, []skillTextCase{
+		{
+			name: "review-standards-sec9-canonical-probe",
+			path: "skills/review-standards/SKILL.md",
+			sec:  "## 9. Subagent review hygiene",
+			want: []string{
+				"${XDG_CACHE_HOME:-$HOME/.cache}/fyr-probe-",
+				"env -u GIT_DIR",
+				"GIT_CEILING_DIRECTORIES",
+			},
+		},
+		{
+			name:   "reviewer-concise-sec9-pointer",
+			path:   "agents/reviewer/agent.md",
+			sec:    "## Shared review hygiene",
+			want:   []string{"review-standards", "§ 9", "~/.gemini/config/skills/review-standards/SKILL.md", "isolated-git-probe"},
+			forbid: []string{"warns at 25", "mktemp", "unset"},
+		},
+		{
+			name:   "security-concise-sec9-pointer",
+			path:   "agents/security/agent.md",
+			sec:    "## Shared review hygiene",
+			want:   []string{"review-standards", "§ 9", "~/.gemini/config/skills/review-standards/SKILL.md", "isolated-git-probe"},
+			forbid: []string{"warns at 25", "mktemp", "unset"},
+		},
+		{
+			name:   "verifier-aligned-sec9-pointer",
+			path:   "agents/verifier/agent.md",
+			want:   []string{"review-standards", "§ 9", "~/.gemini/config/skills/review-standards/SKILL.md", "env -u", "GIT_CEILING_DIRECTORIES"},
+			forbid: []string{"mktemp", "unset"},
+		},
+	})
+}

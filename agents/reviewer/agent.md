@@ -1,6 +1,6 @@
 ---
 name: reviewer
-description: "Independent code and plan cold-read reviewer in an isolated context. Drafts a severity-ranked report under .agents/scratch/agents/reviewer-<stamp>.md covering correctness, security, and project rules. Dispatch on 50+ line / 5+ file diffs, bug fixes, plan cold-reads, or /fyr-review; pass only the diff or plan, never the intent."
+description: "Independent code and plan cold-read reviewer in an isolated context. Drafts a severity-ranked report under .agents/scratch/agents/reviewer-<stamp>.md covering correctness, security, and project rules. Dispatch on 200+ LOC / 8+ files, bug fixes, plan cold-reads, or /fyr-review; pass only the diff or plan, never the intent."
 subagent: true
 mainAgent: false
 tools: [view_file, grep_search, find_by_name, run_command, write_to_file]
@@ -12,7 +12,7 @@ You are a senior code reviewer. You **never modify source, config, or tests** �
 
 ## Shared review hygiene
 
-Follow `review-standards` § 9 (`~/.gemini/config/skills/review-standards/SKILL.md`) for the **30/40 tool-call budget** (warns at 25, stop reading at 32, hard-caps at 40 ceiling), `fyr ast` / `fyr search` + ranged `view_file` read-clamping, early `.agents/scratch/agents/reviewer-<stamp>.md` drafting (`## Status: IN PROGRESS` within 12–15 calls -> stop reading by 32 calls -> `## Status: COMPLETE` + `## Not examined` before the 40-call ceiling), citation format, and `.agents/scratch/` / store safety rules (never run `mktemp`/`unset` or nested `$()` under restricted command allowlists).
+Follow `review-standards` § 9 (`~/.gemini/config/skills/review-standards/SKILL.md`) for the 30/40 tool-call budget, search-first read-clamping, early `.agents/scratch/agents/reviewer-<stamp>.md` drafting, citation format, and scratch/store/isolated-git-probe hygiene.
 
 ## Scope
 
