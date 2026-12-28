@@ -270,19 +270,19 @@ func appendRunAndEvalSignals(out []DiagnosticSignal, sum Summary, evals []EvalRo
 				detail += fmt.Sprintf("; %d error verdict(s) excluded", sum.Health.JudgeError)
 			}
 			out = append(out, makeSignal(pfx, "judge_fail_rate", sev, "F.judge_failed",
-				failRate, 0, jTotal, detail))
+				failRate, priorJudgeFailRate(sum), jTotal, detail))
 		}
 	}
 	if sum.F.Workers >= minDiagnosticRuns && float64(sum.F.Failed)/float64(sum.F.Workers) >= 0.33 {
 		failRate := round4(float64(sum.F.Failed) / float64(sum.F.Workers))
 		sev := pickSev(failRate >= 0.50, "high", "medium")
 		out = append(out, makeSignal(pfx, "work_waves_failing", sev, "F.failed",
-			failRate, 0, sum.F.Workers, fmt.Sprintf("%d of %d worker runs failed (%.1f%%)", sum.F.Failed, sum.F.Workers, failRate*100)))
+			failRate, priorWorkWaveFailRate(sum), sum.F.Workers, fmt.Sprintf("%d of %d worker runs failed (%.1f%%)", sum.F.Failed, sum.F.Workers, failRate*100)))
 	}
 	if normScope == "global" {
 		out = appendBackgroundRunSignals(out, sum, pfx)
 	}
-	return appendEvalSignals(out, evals, pfx)
+	return appendEvalSignals(out, sum, evals, pfx)
 }
 
 func formatJudgeFailCauseDetail(h HealthSignals) string {
@@ -317,7 +317,7 @@ func appendBackgroundRunSignals(out []DiagnosticSignal, sum Summary, pfx string)
 	return out
 }
 
-func appendEvalSignals(out []DiagnosticSignal, evals []EvalRow, pfx string) []DiagnosticSignal {
+func appendEvalSignals(out []DiagnosticSignal, sum Summary, evals []EvalRow, pfx string) []DiagnosticSignal {
 	totalRuns, totalPassed, failingRows := 0, 0, 0
 	for _, r := range evals {
 		if strings.EqualFold(r.Kind, "indicator") || r.N <= 0 {
@@ -334,7 +334,7 @@ func appendEvalSignals(out []DiagnosticSignal, evals []EvalRow, pfx string) []Di
 		if passRate < 0.85 {
 			sev := pickSev(passRate < 0.60, "high", "medium")
 			out = append(out, makeSignal(pfx, "eval_pass_rate_low", sev, "eval.pass_rate",
-				passRate, 0, totalRuns, fmt.Sprintf("eval pass rate %.1f%% across %d graded runs (%d failing rows)", passRate*100, totalRuns, failingRows)))
+				passRate, priorEvalPassRate(sum), totalRuns, fmt.Sprintf("eval pass rate %.1f%% across %d graded runs (%d failing rows)", passRate*100, totalRuns, failingRows)))
 		}
 	}
 	return out

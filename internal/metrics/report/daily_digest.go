@@ -3,6 +3,7 @@ package report
 import (
 	"fmt"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/kesokaj/fyr/internal/search"
@@ -18,11 +19,15 @@ const (
 	StatusStillRegressing = "still_regressing"
 
 	MinRecoverySessions = 2
+
+	// RuleStructuralRegressionDelta identifies day-over-day AST structural diff regressions.
+	RuleStructuralRegressionDelta = "structural_regression_delta"
 )
 
 // DailyDigest holds one strictly shape-only daily quality digest snapshot.
 type DailyDigest struct {
 	Day               string                   `json:"day"`
+	PreviousDay       string                   `json:"previous_day,omitempty"`
 	Verdict           string                   `json:"verdict"`
 	CreatedAt         int64                    `json:"created_at"`
 	Rolling7d         RollingKPIDeltas         `json:"rolling_7d"`
@@ -39,6 +44,8 @@ type DailyDigest struct {
 
 // RollingKPIDeltas holds 7-day vs prior-7-day behavioral KPI deltas.
 type RollingKPIDeltas struct {
+	Window               string       `json:"window,omitempty"`
+	BaselineWindow       string       `json:"baseline_window,omitempty"`
 	Sessions             MetricDelta  `json:"sessions"`
 	SearchGrepRatio      *MetricDelta `json:"search_grep_ratio,omitempty"`
 	BashReadSkips        MetricDelta  `json:"bash_read_skips"`
@@ -56,6 +63,8 @@ type RollingKPIDeltas struct {
 // ASTStructuralDiff compares today's AST snapshot against the prior digest day.
 type ASTStructuralDiff struct {
 	HasPrevious             bool    `json:"has_previous"`
+	BaselineDay             string  `json:"baseline_day,omitempty"`
+	BaselineWindow          string  `json:"baseline_window,omitempty"`
 	HiddenCouplingEditPairs int     `json:"hidden_coupling_edit_pairs"`
 	HiddenCouplingReadPairs int     `json:"hidden_coupling_read_pairs"`
 	ProdPkgCycles           int     `json:"prod_pkg_cycles"`
@@ -76,6 +85,8 @@ type PreInvocationSnapshot struct {
 // PreInvocationDiff compares today's PreInvocation snapshot against the prior day.
 type PreInvocationDiff struct {
 	HasPrevious            bool     `json:"has_previous"`
+	BaselineDay            string   `json:"baseline_day,omitempty"`
+	BaselineWindow         string   `json:"baseline_window,omitempty"`
 	TurnVetsDelta          int      `json:"turn_vets_delta"`
 	TimedOutTurnsDelta     int      `json:"timed_out_turns_delta"`
 	TimeoutRatePctDelta    *float64 `json:"timeout_rate_pct_delta,omitempty"`
@@ -138,8 +149,12 @@ func AssembleDailyDigest(in DigestInput) DailyDigest {
 	signals = append(signals, in.ExtraSignals...)
 	actions := collectDigestActions(in.Home, in.RepoRoot, in.Day, in.CurSum, in.PrevDigest, in.TodayDigest, signals)
 	newReg, resolved, persistHigh := ComputeSignalTransitions(signals, in.PrevDigest)
+	prevDay := ""
+	if in.PrevDigest != nil {
+		prevDay = search.Printable(in.PrevDigest.Day)
+	}
 	d := DailyDigest{
-		Day: in.Day, CreatedAt: in.NowUTC.UnixMilli(),
+		Day: in.Day, PreviousDay: prevDay, CreatedAt: in.NowUTC.UnixMilli(),
 		Rolling7d:   buildRolling7d(in.CurSum, in.PrevSum),
 		ASTSnapshot: astSnap, ASTDiff: astDiff,
 		PreInvocation: preSnap, PreInvocationDiff: preDiff,
@@ -189,6 +204,8 @@ func nonInfoSignalMap(signals []DigestAction) map[string]DigestAction {
 
 func buildRolling7d(cur, prev *Summary) RollingKPIDeltas {
 	r := RollingKPIDeltas{
+		Window:               formatDigestWindowRange(cur.Window),
+		BaselineWindow:       formatDigestWindowRange(prev.Window),
 		Sessions:             NewMetricDelta(float64(cur.Sessions["agy"]), float64(prev.Sessions["agy"])),
 		SearchGrepRatio:      PtrOptionalDelta(cur.C.SearchGrepRatio["agy"], prev.C.SearchGrepRatio["agy"], 1),
 		BashReadSkips:        NewMetricDelta(float64(cur.C.BashReadSkips["agy"]), float64(prev.C.BashReadSkips["agy"])),
@@ -207,6 +224,17 @@ func buildRolling7d(cur, prev *Summary) RollingKPIDeltas {
 		r.RedundantReadRatePct = PtrMetricDelta(curRR, prevRR)
 	}
 	return r
+}
+
+func formatDigestWindowRange(win map[string]string) string {
+	if len(win) == 0 {
+		return ""
+	}
+	since, until := search.Printable(win["since"]), search.Printable(win["until"])
+	if since == "" || until == "" {
+		return ""
+	}
+	return since + ".." + until
 }
 
 func ptrNonZeroCountDelta(cur, prev int) *MetricDelta {
@@ -230,7 +258,8 @@ func buildASTDiff(cur search.StructuralSignals, prev *DailyDigest) ASTStructural
 	}
 	p := prev.ASTSnapshot
 	return ASTStructuralDiff{
-		HasPrevious: true, HiddenCouplingEditPairs: cur.HiddenCouplingEditPairs - p.HiddenCouplingEditPairs,
+		HasPrevious: true, BaselineDay: search.Printable(prev.Day), BaselineWindow: "day_over_day",
+		HiddenCouplingEditPairs: cur.HiddenCouplingEditPairs - p.HiddenCouplingEditPairs,
 		HiddenCouplingReadPairs: cur.HiddenCouplingReadPairs - p.HiddenCouplingReadPairs,
 		ProdPkgCycles:           cur.ProdPkgCycles - p.ProdPkgCycles,
 		LargeFilesOver350:       cur.LargeFilesOver350 - p.LargeFilesOver350,
@@ -244,7 +273,8 @@ func buildPreInvDiff(cur PreInvocationSnapshot, prev *DailyDigest) PreInvocation
 	}
 	p := prev.PreInvocation
 	return PreInvocationDiff{
-		HasPrevious: true, TurnVetsDelta: cur.TurnVets - p.TurnVets, TimedOutTurnsDelta: cur.TimedOutTurns - p.TimedOutTurns,
+		HasPrevious: true, BaselineDay: search.Printable(prev.Day), BaselineWindow: "day_over_day",
+		TurnVetsDelta: cur.TurnVets - p.TurnVets, TimedOutTurnsDelta: cur.TimedOutTurns - p.TimedOutTurns,
 		TimeoutRatePctDelta:    optFloatDiff(cur.TimeoutRatePct, p.TimeoutRatePct),
 		P50DurationMSDelta:     optFloatDiff(cur.P50DurationMS, p.P50DurationMS),
 		P95DurationMSDelta:     optFloatDiff(cur.P95DurationMS, p.P95DurationMS),
@@ -269,7 +299,14 @@ func collectDigestSignals(curSum *Summary, astSnap search.StructuralSignals, ast
 		sev := PickSev(astDiff.ProdPkgCycles > 0 || astDiff.HiddenCouplingEditPairs > 0, "high", "medium")
 		msg := fmt.Sprintf("day-over-day structural regression (cycles %+d, co_edit %+d, large_files %+d)",
 			astDiff.ProdPkgCycles, astDiff.HiddenCouplingEditPairs, astDiff.LargeFilesOver350)
-		raw = append(raw, hooks.MakeStructuralSignal(astSnap, astDiff, repoRoot, msg, sev))
+		sig := hooks.MakeStructuralSignal(astSnap, astDiff, repoRoot, msg, sev)
+		if sig.Rule == "" || sig.Rule == "structural_regression" {
+			sig.Rule = RuleStructuralRegressionDelta
+			if strings.HasSuffix(sig.SignalID, ":structural_regression") {
+				sig.SignalID = strings.TrimSuffix(sig.SignalID, ":structural_regression") + ":" + RuleStructuralRegressionDelta
+			}
+		}
+		raw = append(raw, sig)
 	}
 	if hooks.FinalizeSignals != nil {
 		raw = hooks.FinalizeSignals(raw)
@@ -310,10 +347,11 @@ func hasDigestRegression(d DailyDigest) bool {
 }
 
 func hasPreInvRegression(d DailyDigest) bool {
-	if d.PreInvocationDiff.TimeoutRatePctDelta != nil && *d.PreInvocationDiff.TimeoutRatePctDelta > 0 {
+	aboveMinTimeout := d.PreInvocation.TimeoutRatePct != nil && *d.PreInvocation.TimeoutRatePct >= MinTimeoutRatePct
+	if aboveMinTimeout && d.PreInvocationDiff.TimeoutRatePctDelta != nil && *d.PreInvocationDiff.TimeoutRatePctDelta > 0 {
 		return true
 	}
-	if d.Rolling7d.PreInvTimeoutRatePct != nil && d.Rolling7d.PreInvTimeoutRatePct.Delta > 0 && d.PreInvocation.TimeoutRatePct != nil && *d.PreInvocation.TimeoutRatePct >= MinTimeoutRatePct {
+	if aboveMinTimeout && d.Rolling7d.PreInvTimeoutRatePct != nil && d.Rolling7d.PreInvTimeoutRatePct.Delta > 0 {
 		return true
 	}
 	return d.PreInvocationDiff.P95DurationMSDelta != nil && *d.PreInvocationDiff.P95DurationMSDelta >= 20 && d.PreInvocation.P95DurationMS != nil && *d.PreInvocation.P95DurationMS >= 100

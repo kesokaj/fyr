@@ -303,11 +303,16 @@ func loadPriorDigests(store *Store, repoRoot, day string) (*DailyDigest, *DailyD
 
 func digestSignalHooks() report.DigestSignalHooks {
 	return report.DigestSignalHooks{
-		MakeStructuralSignal: func(astSnap search.StructuralSignals, _ ASTStructuralDiff, repoRoot, msg, sev string) DiagnosticSignal {
+		MakeStructuralSignal: func(astSnap search.StructuralSignals, astDiff ASTStructuralDiff, repoRoot, msg, sev string) DiagnosticSignal {
 			scope := pickSev(strings.TrimSpace(repoRoot) != "", "project", "global")
 			_, pfx := resolveDiagnosticScope(scope, repoRoot)
-			return makeSignal(pfx, "structural_regression", sev, "H.structural.regression",
-				float64(astSnap.ProdPkgCycles+astSnap.HiddenCouplingEditPairs+astSnap.LargeFilesOver350), 0, max(1, astSnap.TotalCodeFiles), msg)
+			cur := float64(astSnap.ProdPkgCycles + astSnap.HiddenCouplingEditPairs + astSnap.LargeFilesOver350)
+			prev := 0.0
+			if astDiff.HasPrevious {
+				prev = max(0.0, cur-float64(astDiff.ProdPkgCycles+astDiff.HiddenCouplingEditPairs+astDiff.LargeFilesOver350))
+			}
+			return makeSignal(pfx, ruleStructuralRegressionDelta, sev, "H.structural.regression_delta",
+				cur, prev, max(1, astSnap.TotalCodeFiles), msg)
 		},
 		FinalizeSignals: func(raw []DiagnosticSignal) []DiagnosticSignal {
 			dedup := dedupAndSortSignals(raw)

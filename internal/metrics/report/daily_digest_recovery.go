@@ -376,10 +376,11 @@ func isMetricImprovingForRule(rule string, cur *Summary, prev *DailyDigest) bool
 			(prev.PreInvocation.TimeoutRatePct != nil && *cur.E.TimeoutRatePct < *prev.PreInvocation.TimeoutRatePct)
 	case RuleDirectShellRead:
 		return cur.C.BashReadSkips["agy"] == 0 || float64(cur.C.BashReadSkips["agy"]) < prev.Rolling7d.BashReadSkips.Current
-	case "structural_regression", "prod_pkg_cycles", "hidden_coupling":
+	case "structural_regression", RuleStructuralRegressionDelta, "prod_pkg_cycles", "hidden_coupling":
 		st, p := cur.Health.Structural, prev.ASTSnapshot
 		return (st.ProdPkgCycles == 0 && st.HiddenCouplingEditPairs < MinHiddenCouplingPairs) ||
-			st.ProdPkgCycles < p.ProdPkgCycles || st.HiddenCouplingEditPairs < p.HiddenCouplingEditPairs
+			st.ProdPkgCycles < p.ProdPkgCycles || st.HiddenCouplingEditPairs < p.HiddenCouplingEditPairs ||
+			(rule == RuleStructuralRegressionDelta && st.LargeFilesOver350 < p.LargeFilesOver350)
 	case "search_grep_low":
 		r := cur.C.SearchGrepRatio["agy"]
 		return r == nil || *r >= 1.0 || (prev.Rolling7d.SearchGrepRatio != nil && *r > prev.Rolling7d.SearchGrepRatio.Current)

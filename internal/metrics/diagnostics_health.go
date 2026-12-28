@@ -3,16 +3,17 @@ package metrics
 import "fmt"
 
 const (
-	ruleDirectShellRead     = "bash_read_bypass"
-	scopeAutoSkill          = "auto_skill"
-	scopeProposeOnly        = "propose_only"
-	minDirectShellReads     = 3
-	directShellReadMedRate  = 0.25
-	directShellReadHighRate = 1.00
-	minTimeoutRatePct       = 5.0
-	highTimeoutRatePct      = 15.0
-	largeFileSpikeRatio     = 0.25
-	minLargeFileSpikeCnt    = 3
+	ruleDirectShellRead           = "bash_read_bypass"
+	ruleStructuralRegressionDelta = "structural_regression_delta"
+	scopeAutoSkill                = "auto_skill"
+	scopeProposeOnly              = "propose_only"
+	minDirectShellReads           = 3
+	directShellReadMedRate        = 0.25
+	directShellReadHighRate       = 1.00
+	minTimeoutRatePct             = 5.0
+	highTimeoutRatePct            = 15.0
+	largeFileSpikeRatio           = 0.25
+	minLargeFileSpikeCnt          = 3
 )
 
 func appendHealthRegressionSignals(out []DiagnosticSignal, sum Summary, pfx string) []DiagnosticSignal {
@@ -59,7 +60,7 @@ func appendStructuralRegressionSignal(out []DiagnosticSignal, sum Summary, pfx s
 		float64(st.LargeFilesOver350)/float64(st.TotalCodeFiles) >= largeFileSpikeRatio
 	activeRisks := countTrue(cycleRisk, couplingRisk, largeRisk)
 	worsened := structuralDeltaCount(sum)
-	if activeRisks < 2 && (worsened <= 0 || (!cycleRisk && !couplingRisk && !largeRisk)) {
+	if activeRisks == 0 || (worsened <= 0 && !(cycleRisk && activeRisks >= 2)) {
 		return out
 	}
 	score := max(activeRisks, worsened)
@@ -67,7 +68,7 @@ func appendStructuralRegressionSignal(out []DiagnosticSignal, sum Summary, pfx s
 	msg := fmt.Sprintf("structural regression across %d risk(s) (cycles=%d, co_edit=%d, large_files=%d/%d)",
 		score, st.ProdPkgCycles, st.HiddenCouplingEditPairs, st.LargeFilesOver350, st.TotalCodeFiles)
 	return append(out, makeSignal(pfx, "structural_regression", sev, "H.structural.regression",
-		float64(score), 0, max(st.TotalCodeFiles, st.TotalProdPkgs), msg))
+		float64(score), priorStructuralRiskCount(sum), max(st.TotalCodeFiles, st.TotalProdPkgs), msg))
 }
 
 func structuralDeltaCount(sum Summary) int {
@@ -118,10 +119,10 @@ func classifyDiagnosticAction(rule string) (string, string) {
 	case "eval_pass_rate_low":
 		return scopeAutoSkill, "Update failing skill instructions under skills/ and re-run fyr eval."
 	case "pre_invocation_timeouts":
-		return scopeProposeOnly, "Propose Go hook fast-path optimization in internal/search/ (propose_only)."
+		return scopeProposeOnly, "Propose Go hook fast-path optimization in internal/hooks/ (propose_only)."
 	case ruleDirectShellRead:
-		return scopeProposeOnly, "Propose PreToolUse bash guard tightening in internal/search/ (propose_only)."
-	case "structural_regression", "prod_pkg_cycles", "hidden_coupling", "large_files_concentration", "god_node_churn":
+		return scopeProposeOnly, "Propose PreToolUse bash guard tightening in internal/hooks/guard/ and internal/readledger/ (propose_only)."
+	case "structural_regression", ruleStructuralRegressionDelta, "prod_pkg_cycles", "hidden_coupling", "large_files_concentration", "god_node_churn":
 		return scopeProposeOnly, "Propose modularization or dependency decoupling refactor (propose_only)."
 	default:
 		return scopeProposeOnly, "Open proposal or bug record for operator review (propose_only)."
@@ -162,6 +163,64 @@ func priorKneeRate(sum Summary) float64 {
 		return round4(sum.Deltas.KneeRatePct.Previous / 100.0)
 	}
 	return 0
+}
+
+func priorJudgeFailRate(sum Summary) float64 {
+	if sum.Deltas == nil || len(sum.Deltas.Metrics) == 0 {
+		return 0
+	}
+	passed := sum.Deltas.Metrics["F.judge_passed"].Previous
+	failed := sum.Deltas.Metrics["F.judge_failed"].Previous
+	tot := passed + failed
+	if passed < 0 || failed < 0 || tot < minDiagnosticRuns {
+		return 0
+	}
+	return round4(failed / tot)
+}
+
+func priorWorkWaveFailRate(sum Summary) float64 {
+	if sum.Deltas == nil || len(sum.Deltas.Metrics) == 0 {
+		return 0
+	}
+	workers := sum.Deltas.Metrics["F.workers"].Previous
+	failed := sum.Deltas.Metrics["F.failed"].Previous
+	if workers < minDiagnosticRuns || failed < 0 {
+		return 0
+	}
+	return round4(failed / workers)
+}
+
+func priorEvalPassRate(sum Summary) float64 {
+	if sum.Deltas == nil || len(sum.Deltas.Metrics) == 0 {
+		return 0
+	}
+	md, ok := sum.Deltas.Metrics["eval.pass_rate"]
+	if !ok {
+		return 0
+	}
+	if runs, hasRuns := sum.Deltas.Metrics["eval.graded_runs"]; hasRuns && runs.Previous < minDiagnosticRuns {
+		return 0
+	}
+	return round4(md.Previous)
+}
+
+func priorStructuralRiskCount(sum Summary) float64 {
+	if sum.Deltas == nil || len(sum.Deltas.Metrics) == 0 {
+		return 0
+	}
+	m := sum.Deltas.Metrics
+	prevCycles, hasCycles := m["H.structural.prod_pkg_cycles"]
+	prevCoupling, hasCoupling := m["H.structural.hidden_coupling_edit_pairs"]
+	prevLarge, hasLarge := m["H.structural.large_files_over_350"]
+	prevFiles, hasFiles := m["H.structural.total_code_files"]
+	if !hasCycles && !hasCoupling && !hasLarge {
+		return 0
+	}
+	cycleRisk := hasCycles && prevCycles.Previous >= minProdPkgCycles
+	couplingRisk := hasCoupling && prevCoupling.Previous >= minHiddenCouplingPairs
+	largeRisk := hasLarge && hasFiles && prevFiles.Previous >= minDiagnosticSessions &&
+		prevLarge.Previous >= minLargeFileSpikeCnt && prevLarge.Previous/prevFiles.Previous >= largeFileSpikeRatio
+	return float64(countTrue(cycleRisk, couplingRisk, largeRisk))
 }
 
 func applyPersistenceHysteresis(signals []DiagnosticSignal, sum Summary, prevDigest *DailyDigest) {

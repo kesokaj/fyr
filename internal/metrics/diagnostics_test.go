@@ -3,10 +3,12 @@ package metrics
 import (
 	"encoding/json"
 	"fmt"
+	"os"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/kesokaj/fyr/internal/redact"
 	"github.com/kesokaj/fyr/internal/search"
 )
 
@@ -194,7 +196,8 @@ func TestDiagnosticsHealthRegressionRulesAndActionScopes(t *testing.T) {
 		repMed := BuildDiagnosticReport(*med, nil, "global", "")
 		if len(repMed.Signals) != 1 || repMed.Signals[0].Rule != "pre_invocation_timeouts" ||
 			repMed.Signals[0].Severity != "medium" || repMed.Signals[0].ActionScope != scopeProposeOnly ||
-			!strings.Contains(repMed.Signals[0].RecommendedAction, "internal/search/") {
+			!strings.Contains(repMed.Signals[0].RecommendedAction, "internal/hooks/") ||
+			strings.Contains(repMed.Signals[0].RecommendedAction, "internal/search/") {
 			t.Fatalf("medium timeout signal = %+v", repMed.Signals)
 		}
 
@@ -239,7 +242,9 @@ func TestDiagnosticsHealthRegressionRulesAndActionScopes(t *testing.T) {
 		repMed := BuildDiagnosticReport(*med, nil, "global", "")
 		if len(repMed.Signals) != 1 || repMed.Signals[0].Rule != "bash_read_bypass" ||
 			repMed.Signals[0].Severity != "medium" || repMed.Signals[0].ActionScope != scopeProposeOnly ||
-			!strings.Contains(repMed.Signals[0].RecommendedAction, "PreToolUse") {
+			!strings.Contains(repMed.Signals[0].RecommendedAction, "internal/hooks/guard/") ||
+			!strings.Contains(repMed.Signals[0].RecommendedAction, "internal/readledger/") ||
+			strings.Contains(repMed.Signals[0].RecommendedAction, "internal/search/") {
 			t.Fatalf("medium bash_read_bypass signal = %+v", repMed.Signals)
 		}
 
@@ -434,5 +439,99 @@ func TestJudgeFailRateCauseAnnotation(t *testing.T) {
 	}
 	if strings.Contains(sigLegacy.Summary, "[") || strings.Contains(sigLegacy.Summary, "error") {
 		t.Errorf("legacy zero-cause Summary unexpectedly annotated: %q", sigLegacy.Summary)
+	}
+}
+
+func TestStructuralRegressionStaticThresholdsAndDeltaRule(t *testing.T) {
+	t.Parallel()
+	// Static coupling + large files with zero cycles and zero worsening delta must NOT fire structural_regression.
+	staticSum := newSummary(time.Unix(0, 0), time.Unix(86400, 0))
+	staticSum.Health.Structural = search.StructuralSignals{
+		HiddenCouplingEditPairs: 5, LargeFilesOver350: 10, TotalCodeFiles: 20,
+	}
+	if rep := BuildDiagnosticReport(*staticSum, nil, "global", ""); hasDiagRule(rep.Signals, "structural_regression") {
+		t.Fatalf("static thresholds without worsening delta fired structural_regression: %+v", rep.Signals)
+	}
+	// Improving (negative) deltas with static thresholds must NOT fire structural_regression.
+	staticSum.Deltas = &WindowDeltas{Metrics: map[string]MetricDelta{
+		"H.structural.hidden_coupling_edit_pairs": {Current: 5, Previous: 7, Delta: -2},
+		"H.structural.large_files_over_350":       {Current: 10, Previous: 12, Delta: -2},
+		"H.structural.total_code_files":           {Current: 20, Previous: 20, Delta: 0},
+	}}
+	if rep := BuildDiagnosticReport(*staticSum, nil, "global", ""); hasDiagRule(rep.Signals, "structural_regression") {
+		t.Fatalf("improving structural deltas fired structural_regression: %+v", rep.Signals)
+	}
+	// Positive worsening delta on static thresholds fires structural_regression with real prior risk count (2 -> 2, delta 0).
+	staticSum.Deltas.Metrics["H.structural.hidden_coupling_edit_pairs"] = MetricDelta{Current: 5, Previous: 4, Delta: 1}
+	staticSum.Deltas.Metrics["H.structural.large_files_over_350"] = MetricDelta{Current: 10, Previous: 10, Delta: 0}
+	repWorse := BuildDiagnosticReport(*staticSum, nil, "global", "")
+	sig, ok := findDiagSignal(repWorse.Signals, "structural_regression")
+	if !ok || sig.Current != 2 || sig.Previous != 2 || sig.Delta != 0 {
+		t.Fatalf("worsening structural_regression = (%+v, %v), want cur=2 prev=2 delta=0", sig, ok)
+	}
+	// Distinct day-over-day rule classifies as propose_only modularization refactor.
+	if sc, act := classifyDiagnosticAction("structural_regression_delta"); sc != scopeProposeOnly || !strings.Contains(act, "modularization") {
+		t.Fatalf("classifyDiagnosticAction(structural_regression_delta) = (%q, %q)", sc, act)
+	}
+}
+
+func TestDiagnosticRunAndEvalPriorWindowBaselines(t *testing.T) {
+	t.Parallel()
+	sum := newSummary(time.Unix(0, 0), time.Unix(86400, 0))
+	sum.Health.JudgePassed, sum.Health.JudgeFailed = 1, 4
+	sum.F = WorkSummary{Workers: 4, Failed: 2}
+	m := map[string]MetricDelta{}
+	m["F.judge_passed"] = MetricDelta{Current: 1, Previous: 2}
+	m["F.judge_failed"] = MetricDelta{Current: 4, Previous: 3}
+	m["F.workers"] = MetricDelta{Current: 4, Previous: 4}
+	m["F.failed"] = MetricDelta{Current: 2, Previous: 1}
+	m["eval.pass_rate"] = MetricDelta{Current: 0.5, Previous: 0.75}
+	m["eval.graded_runs"] = MetricDelta{Current: 4, Previous: 4}
+	sum.Deltas = &WindowDeltas{Metrics: m}
+	evals := []EvalRow{{Kind: "capability", N: 4, C: 2}}
+	rep := BuildDiagnosticReport(*sum, evals, "global", "")
+	for _, tc := range []struct {
+		rule             string
+		cur, prev, delta float64
+	}{
+		{"judge_fail_rate", 0.8, 0.6, 0.2},
+		{"work_waves_failing", 0.5, 0.25, 0.25},
+		{"eval_pass_rate_low", 0.5, 0.75, -0.25},
+	} {
+		sig, ok := findDiagSignal(rep.Signals, tc.rule)
+		if !ok || sig.Current != tc.cur || sig.Previous != tc.prev || sig.Delta != tc.delta {
+			t.Errorf("%s = (%+v, %v), want cur=%v prev=%v delta=%v", tc.rule, sig, ok, tc.cur, tc.prev, tc.delta)
+		}
+	}
+	// Below-min-run prior denominators must stay guarded at previous=0.
+	m["F.judge_passed"] = MetricDelta{Current: 1, Previous: 1}
+	m["F.judge_failed"] = MetricDelta{Current: 4, Previous: 1}
+	m["F.workers"] = MetricDelta{Current: 4, Previous: 2}
+	m["eval.graded_runs"] = MetricDelta{Current: 4, Previous: 2}
+	repLow := BuildDiagnosticReport(*sum, evals, "global", "")
+	for _, rule := range []string{"judge_fail_rate", "work_waves_failing", "eval_pass_rate_low"} {
+		sig, ok := findDiagSignal(repLow.Signals, rule)
+		if !ok || sig.Previous != 0 {
+			t.Errorf("below-min-runs %s = (%+v, %v), want prev=0", rule, sig, ok)
+		}
+	}
+}
+
+func TestDiagnosticsFilesNoSecretPatterns(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{
+		"diagnostics.go", "diagnostics_health.go", "report.go",
+		"diagnostics_test.go", "daily_digest_test.go",
+		"report/daily_digest.go", "report/daily_digest_recovery.go", "report/daily_digest_test.go",
+	} {
+		raw, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatalf("read %s: %v", name, err)
+		}
+		for i, line := range strings.Split(string(raw), "\n") {
+			if cls, ok := redact.FirstNeedle(line); ok {
+				t.Errorf("%s:%d matched secret needle %q (would trip fyr gate [secrets])", name, i+1, cls)
+			}
+		}
 	}
 }

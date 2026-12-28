@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/kesokaj/fyr/internal/harness"
+	"github.com/kesokaj/fyr/internal/metrics/report"
 	"github.com/kesokaj/fyr/internal/search"
 )
 
@@ -431,4 +432,58 @@ func TestDailyDigestRolling7dASTAndGrepDeltas(t *testing.T) {
 			t.Errorf("empty Rolling7d JSON unexpectedly contains %s: %s", k, raw)
 		}
 	}
+}
+
+func TestDailyDigestStructuralDeltaPreservedAndBaselineLabels(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+	curSum := newSummary(now.AddDate(0, 0, -7), now)
+	prevSum := newSummary(now.AddDate(0, 0, -14), now.AddDate(0, 0, -7))
+	curSum.Health.Structural = search.StructuralSignals{
+		ProdPkgCycles: 1, HiddenCouplingEditPairs: 5, LargeFilesOver350: 10, TotalCodeFiles: 20, TotalProdPkgs: 8,
+	}
+	curSum.Deltas = &WindowDeltas{Metrics: map[string]MetricDelta{
+		"H.structural.hidden_coupling_edit_pairs": {Current: 5, Previous: 3, Delta: 2},
+		"H.structural.total_code_files":           {Current: 20, Previous: 20, Delta: 0},
+	}}
+	rep := BuildDiagnosticReport(*curSum, nil, "global", "")
+	curSum.Diagnostics = &rep
+	prevDigest := &DailyDigest{
+		Day: "2026-12-27",
+		ASTSnapshot: search.StructuralSignals{
+			ProdPkgCycles: 1, HiddenCouplingEditPairs: 3, LargeFilesOver350: 8, TotalCodeFiles: 20, TotalProdPkgs: 8,
+		},
+		PreInvocation: PreInvocationSnapshot{TurnVets: 10, TimedOutTurns: 0, TimeoutRatePct: ptrF(0.0)},
+	}
+	curSum.E = SecondBrain{TurnVets: 20, TimedOutTurns: 1, TimeoutRatePct: ptrF(1.0)}
+	d := assembleDailyDigestForTest(now, curSum, prevSum, prevDigest)
+	if !hasDigestRule(d.Signals, "structural_regression") || !hasDigestRule(d.Signals, "structural_regression_delta") {
+		t.Fatalf("expected both structural_regression and structural_regression_delta in %+v", d.Signals)
+	}
+	if d.PreviousDay != "2026-12-27" || d.ASTDiff.BaselineDay != "2026-12-27" || d.PreInvocationDiff.BaselineDay != "2026-12-27" ||
+		d.PreInvocationDiff.BaselineWindow != "day_over_day" || d.Rolling7d.Window == "" || d.Rolling7d.BaselineWindow == "" {
+		t.Fatalf("missing baseline metadata: prevDay=%q astDiff=%+v preDiff=%+v r7=%+v", d.PreviousDay, d.ASTDiff, d.PreInvocationDiff, d.Rolling7d)
+	}
+	// MakeStructuralSignal sets real previous sum (1+3+8=12) rather than hardcoded 0.
+	sig := digestSignalHooks().MakeStructuralSignal(curSum.Health.Structural, d.ASTDiff, "", "day-over-day", "high")
+	if sig.Rule != "structural_regression_delta" || sig.Current != 16 || sig.Previous != 12 || sig.Delta != 4 {
+		t.Fatalf("MakeStructuralSignal = %+v, want rule=structural_regression_delta cur=16 prev=12 delta=4", sig)
+	}
+}
+
+func assembleDailyDigestForTest(now time.Time, curSum, prevSum *Summary, prevDigest *DailyDigest) DailyDigest {
+	return report.AssembleDailyDigest(report.DigestInput{
+		Day: now.UTC().Format("2006-01-02"), NowUTC: now.UTC(),
+		CurSum: toReportSummary(curSum), PrevSum: toReportSummary(prevSum),
+		PrevDigest: prevDigest, Hooks: digestSignalHooks(),
+	})
+}
+
+func hasDigestRule(sigs []DigestAction, rule string) bool {
+	for _, s := range sigs {
+		if s.Rule == rule {
+			return true
+		}
+	}
+	return false
 }
