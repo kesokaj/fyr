@@ -8,16 +8,19 @@
 
 ## Now
 
-Wave 2 (Phases 7-10) of `PLAN-2026-12-28-1512-plan-speed-audit-follow-through-faster-verify-la`: workflows `--if-fresh` and release concurrency; `cmd/fyr` test speed (`workflows/phase_loop.py`, 4 slices).
+Phase 11 — Closeout of `PLAN-2026-12-28-1512-plan-speed-audit-follow-through-faster-verify-la`: measure, review, eval, docs, handoff (coordinator-only, S3 session on `main`).
 
-- [ ] Phase 7 — Workflows: final verify `--if-fresh` and release concurrency
-- [ ] Phase 8 — cmd/fyr: speed up TestPlaceMatrix and the fleet scenario
-- [ ] Phase 9 — cmd/fyr: conversations and models tests without HOME/PATH Setenv
-- [ ] Phase 10 — cmd/fyr: shared install fixture for the status and install tests
+- [ ] Coordinator-only: `fyr verify --if-fresh` on `main` after Wave 2
+- [ ] Measure `go test -race -count=1 ./...` on the idle machine (`.agents/scratch/audit-speed/gotest-race-after.txt`; target wall <= 400 s, `cmd/fyr` <= 330 s)
+- [ ] Record Wave 2 land cache evidence (20/32 `internal/*` `(cached)` in `.agents/scratch/audit-speed/land-phase-10-cache.log`; `internal/harness` root cause in D21)
+- [ ] `reviewer` (diff since plan commit, `--code --docs`) and `security` (Phase 4 guard parsing)
+- [ ] `fyr eval review reviewer reviewer-cold feature feature-recon` in sequence vs `.agents/scratch/audit-speed/evals-before.json`
+- [ ] Docs: `SPEC-fyr-pre-hook-coordinator` grep-guard rule, `TDD.md` test notes if tiers changed, and `BUG` record for Phase 1 flake
+- [ ] Close plan, sync `TODO.md` Backlog (always-on routing dedupe, `internal/dream`/`internal/auto` next floor, judge-panel early cancel after `BUG-012`, `internal/harness` scratch-dir cache-buster), then `/fyr-handoff`
 
 ## Next
 
-- Phase 11 closeout: re-measure (full `-race` run <= 400 s), reviewer + security, `fyr eval` rows, docs, handoff — `PLAN-2026-12-28-1512-plan-speed-audit-follow-through-faster-verify-la`
+(none — Phase 11 is the final AI phase; operator real-home install and minor release are tracked in Backlog)
 
 ## Backlog
 
