@@ -6,6 +6,10 @@
 ## Auto / Proposals
 
 <!-- fyr:auto-proposals:start -->
+- 2026-12-28 · [project/proposal] Replace HOME brain.db fallback in cmd/fyr/delivery_test.go with tracked spec fixture (PROPOSAL-2026-12-28-0507-auto-project-replace-home-brain-db-fallback-in-c)
+- 2026-12-28 · [project/proposal] Redact string-encoded PEM key blocks with escaped newlines in internal/redact (PROPOSAL-2026-12-28-0507-auto-project-redact-string-encoded-pem-key-block)
+- 2026-12-28 · [project/proposal] Close PreToolUse small-file shell-read exemption bypassing read_file hash ledger (PROPOSAL-2026-12-28-0507-auto-project-close-pretooluse-small-file-shell-r)
+- 2026-12-28 · [harness/proposal] Fix twin preflight_scan.py summary defects and verify vendored skill reference links (PROPOSAL-2026-12-28-0507-auto-harness-fix-twin-preflight-scan-py-summary)
 - 2026-12-28 · [project/proposal] Decouple co-edited policy and worktree root helpers driving high hidden-coupling signal (PROPOSAL-2026-12-28-0316-auto-project-decouple-co-edited-policy-and-workt)
 - 2026-12-28 · [project/proposal] Audit 60 percent judge fail rate and codify judge envelope and doc-diff gate contracts (PROPOSAL-2026-12-28-0316-auto-project-audit-60-percent-judge-fail-rate-an)
 - 2026-12-28 · [harness/proposal] Graduate pre-cold-read plan symbol checks, swarm TODO staging, and exit-4 handoffs into skills (PROPOSAL-2026-12-28-0316-auto-harness-graduate-pre-cold-read-plan-symbol)
