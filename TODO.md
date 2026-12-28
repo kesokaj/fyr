@@ -8,14 +8,15 @@
 
 ## Now
 
-- Active plan: `PLAN-2026-12-27-2335-plan-audit-fix-2026-12-27` (approved 2026-12-28 with defaults D1–D5)
-- [ ] Phase 1 — Security & AI-Runtime Hardening (`SD11`, `SD8`, `SD9`, `SD12`, `SD13`)
-- [ ] Phase 2 — Metrics & Daily-Digest Provenance (`SD1`, `SD2`, `SD3`, `SD4`, `SD5`, `SD6`, `SD7`, `SD10`)
-- [ ] Phase 3 — Harness Rules, Audit Scripts & Test Hygiene (`AG1`, `WS1`, `IN5`, `TR1`, `TS1`, `IN3`, `AG2`, `AG3`, `TR3`)
+- Active plan: `PLAN-2026-12-27-2335-plan-audit-fix-2026-12-27` — Phase 4 (Phases 1–3 complete & verified)
+- [ ] **4.1 (`C1..C4`, P2):** Fix `features/metrics-and-reports.md`, `features/workflows-and-build-control.md`, `README.md:253`, and `TDD.md:303`; clear `TODO.md` backlog items
+- [ ] **4.2 (`IN1`, `IN2`, P2):** Refresh stale schema ceilings in `cmd/fyr/help_text.go` and `docs/cli-reference.md`; add missing `gate`/`land` synopsis flags and `auto sim` usage strings
+- [ ] **4.3 (`F-03`, `F-04`, P2):** Add ARIA labels/keyboard controls to `internal/graph/assets/graph.html` and offline CSP parity to `internal/metrics/report/report_template.go`
+- [ ] **4.4 (`G1`, `G2`, P2):** Add `features/*.md` schema/check-rule coupling check and non-GCP/SPA/script checklists in `DEPLOY-remote.md`
+- [ ] **4.5 (`TR2`, P1, D5):** Run `/fyr-retro` to graduate recurring prose-only prevention rules and triage live `judge_fail_rate`
+- [ ] **4.V:** Run `GOMAXPROCS=8 fyr verify`
 
 ## Next
-
-- Phase 4 — Docs, CLI Help, Web UI & Learning Loop (`C1..C4`, `G1..G2`, `IN1..IN2`, `F-03`, `F-04`, `TR2`) (`PLAN-2026-12-27-2335-plan-audit-fix-2026-12-27`)
 
 ## Backlog
 

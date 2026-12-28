@@ -551,7 +551,7 @@ func launchParallelScopeReconcile(sliceCtx context.Context, d Deps, sc *Scope) c
 		ch <- parallelSliceOutcome{}
 		return ch
 	}
-	root, st := sc.Projects[0], sc.St
+	root, st := sc.Projects[0], &Store{Path: sc.St.Path}
 	var release func()
 	if ref := hookTimeoutStoreRefFromCtx(sliceCtx); ref != nil {
 		if acquired, ok := ref.acquire(root); ok {

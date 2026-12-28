@@ -2,7 +2,6 @@ package search
 
 import (
 	"database/sql"
-	"math"
 	"os"
 	"path/filepath"
 	"sort"
@@ -175,7 +174,7 @@ func computeGodNodeFilesAndHubShare(g *symGraph) (map[string]bool, float64) {
 		files = append(files, godNodeFileScore{path: p, score: sc})
 	}
 	sort.Slice(files, func(i, j int) bool {
-		if math.Abs(files[i].score-files[j].score) > 1e-12 {
+		if files[i].score != files[j].score {
 			return files[i].score > files[j].score
 		}
 		return files[i].path < files[j].path

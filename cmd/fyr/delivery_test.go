@@ -124,7 +124,7 @@ func checkDeliverySpecCurrent(t *testing.T, root, fixturePath string) {
 		t.Skip("no vX.Y.Z tag in this clone")
 	}
 	if !strings.Contains(para, "newest tag "+newest+",") {
-		t.Errorf("SPEC-fyr-delivery § Where things stand does not say \"newest tag %s\"; preflight updates it before tagging (DEPLOY-remote § Releases)", newest)
+		t.Errorf("SPEC-fyr-delivery (or fallback fixture %s) § Where things stand does not say \"newest tag %s\"; preflight updates it before tagging (DEPLOY-remote § Releases)", fixturePath, newest)
 	}
 }
 

@@ -145,8 +145,11 @@ func autonomySection(s *Summary, series []Serie) reportSection {
 	}
 	addSeriesRow(&t, series, "Cross-family Judge (PASS / FAIL / fallback)", agyCol(fmt.Sprintf("%d / %d / %d",
 		s.F.JudgePassed, s.F.JudgeFailed, s.F.JudgeFallback)))
-	if causeVal := formatJudgeCauses(s.F.JudgeSemantic, s.F.JudgeDenied, s.F.JudgeError); causeVal != "" {
-		addSeriesRow(&t, series, "Judge failure causes (semantic / denied / error)", agyCol(causeVal))
+	if causeVal := formatJudgeCauses(s.F.JudgeSemantic, s.F.JudgeDenied, s.F.JudgeUnclassified); causeVal != "" {
+		addSeriesRow(&t, series, "Judge failure causes (semantic / denied / unclassified)", agyCol(causeVal))
+	}
+	if s.F.JudgeError > 0 {
+		addSeriesRow(&t, series, "Judge error verdicts (excluded)", agyCol(fmt.Sprintf("%d", s.F.JudgeError)))
 	}
 	if pairVal := formatJudgePairings(s.F); pairVal != "" {
 		addSeriesRow(&t, series, "Judge pairings (cross-family / cross-subfamily / same-model)", agyCol(pairVal))
@@ -156,11 +159,11 @@ func autonomySection(s *Summary, series []Serie) reportSection {
 	return reportSection{Title: "4. Autonomy & Model Routing", Table: t}
 }
 
-func formatJudgeCauses(semantic, denied, errCnt int) string {
-	if semantic == 0 && denied == 0 && errCnt == 0 {
+func formatJudgeCauses(semantic, denied, unclassified int) string {
+	if semantic == 0 && denied == 0 && unclassified == 0 {
 		return ""
 	}
-	return fmt.Sprintf("%d / %d / %d", semantic, denied, errCnt)
+	return fmt.Sprintf("%d / %d / %d", semantic, denied, unclassified)
 }
 
 func formatJudgePairings(f WorkSummary) string {

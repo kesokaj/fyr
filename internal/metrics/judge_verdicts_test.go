@@ -567,8 +567,11 @@ func TestJudgeVerdictFailureCauseSplit(t *testing.T) {
 	if err := RenderMarkdownReport(&mdBuf, sum, nil, now); err != nil {
 		t.Fatalf("RenderMarkdownReport: %v", err)
 	}
-	if !strings.Contains(mdBuf.String(), "Judge failure causes (semantic / denied / error)") || !strings.Contains(mdBuf.String(), "2 / 1 / 1") {
-		t.Errorf("markdown report missing cause breakdown:\n%s", mdBuf.String())
+	if !strings.Contains(mdBuf.String(), "Judge failure causes (semantic / denied / unclassified)") || !strings.Contains(mdBuf.String(), "2 / 1 / 0") {
+		t.Errorf("markdown report missing FAIL cause breakdown:\n%s", mdBuf.String())
+	}
+	if !strings.Contains(mdBuf.String(), "Judge error verdicts (excluded)") {
+		t.Errorf("markdown report missing excluded ERROR verdicts row:\n%s", mdBuf.String())
 	}
 }
 

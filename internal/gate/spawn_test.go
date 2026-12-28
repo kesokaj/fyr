@@ -877,9 +877,20 @@ func TestSpawnUntrackedReadError(t *testing.T) {
 
 	var goodBuf bytes.Buffer
 	spawnHashOneUntracked(repo, "untracked.txt", &goodBuf)
-	wantGood := "\x00untracked\x00untracked.txt\x00size\x0011\x00hello-world"
+	wantGood := "\x00untracked\x00untracked.txt\x00size\x0011\x00hello-world\x00ok"
 	if goodBuf.String() != wantGood {
 		t.Fatalf("valid untracked hash input = %q, want %q", goodBuf.String(), wantGood)
+	}
+	// Clean file whose body literally ends with "\x00read-err" must not collide
+	// with a partial read error because clean reads end with "\x00ok".
+	writeFile(t, filepath.Join(repo, "tricky.txt"), "hello\x00read-err")
+	var trickyBuf bytes.Buffer
+	spawnHashOneUntracked(repo, "tricky.txt", &trickyBuf)
+	if !strings.HasSuffix(trickyBuf.String(), "\x00read-err\x00ok") {
+		t.Fatalf("clean tricky file hash input = %q, want trailing \\x00ok terminator", trickyBuf.String())
+	}
+	if err := os.Remove(filepath.Join(repo, "tricky.txt")); err != nil {
+		t.Fatal(err)
 	}
 	shaGood, err := spawnComputeDirtyTreeSHA(context.Background(), repo)
 	if err != nil || shaGood == "" {

@@ -108,7 +108,7 @@ func bugTrailExtractTests(body string) []bugTestRef {
 			if m[0] > 0 && clean[m[0]-1] == '/' {
 				continue
 			}
-			if m[1] < len(clean) && clean[m[1]] == '*' {
+			if m[1] < len(clean) && clean[m[1]] == '*' && (m[0] == 0 || clean[m[0]-1] != '*') {
 				continue
 			}
 			name, _, _ := strings.Cut(clean[m[0]:m[1]], "/")

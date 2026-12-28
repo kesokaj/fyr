@@ -36,7 +36,7 @@ _REDACT_PATTERNS = (
     re.compile(_TOK_BOUNDARY + r"gh" + r"[pousr]_[A-Za-z0-9_]{20,}\b"),
     re.compile(_TOK_BOUNDARY + r"github_" + r"pat_[A-Za-z0-9_]{20,}\b"),
     re.compile(_TOK_BOUNDARY + r"gl" + r"(?:pat|dt|rt|ptt)-[A-Za-z0-9_\-]{12,}\b"),
-    re.compile(_TOK_BOUNDARY + r"xo" + r"x[baprs]-[A-Za-z0-9\-]{10,}\b"),
+    re.compile(_TOK_BOUNDARY + r"(?:xo" + r"x(?:[baprs]|e-[0-9])|xap" + r"p-[0-9])-[A-Za-z0-9\-]{10,}"),
     re.compile(_TOK_BOUNDARY + r"sk" + r"-(?:ant|proj|svcacct|admin|None)-[A-Za-z0-9_\-]{8,}\b"),
     re.compile(_TOK_BOUNDARY + r"sk" + r"-[A-Za-z0-9\-_]{20,}\b"),
     re.compile(_TOK_BOUNDARY + r"[sr]k" + r"_(?:live|test)_[A-Za-z0-9]{16,}\b"),
@@ -338,6 +338,48 @@ def _scan_orphan_pem_tail_idx(prev_lines):
     return start
 
 
+def _has_matching_non_private_pem_open(s, c_start, c_end, min_offset):
+    close_tok = s[c_start:c_end]
+    if _PEM_CLOSE_RE.fullmatch(close_tok):
+        return False
+    up = close_tok.upper()
+    if not up.startswith(_PEM_END.upper()) or not up.endswith(_PEM_DASHES):
+        return False
+    label = up[len(_PEM_END):-len(_PEM_DASHES)].strip()
+    if not label or _PRIV_KEY_LABEL in label:
+        return False
+    open_marker = _PEM_BEG + " " + label + _PEM_DASHES
+    return s.upper().find(open_marker.upper(), min_offset, c_start) >= 0
+
+
+def _orphan_pem_escaped_nl_start(s, m_start, min_offset):
+    parts = s[min_offset:m_start].split("\\n")
+    if len(parts) <= 1:
+        return m_start
+    prev_lines = []
+    off = min_offset
+    for seg in parts[:-1]:
+        prev_lines.append((off, seg))
+        off += len(seg) + 2
+    if len(prev_lines) > _MAX_ORPHAN_PEM_LOOKBACK_LINES:
+        prev_lines = prev_lines[-_MAX_ORPHAN_PEM_LOOKBACK_LINES:]
+    tail_idx = _scan_orphan_pem_tail_idx(prev_lines)
+    start_off = prev_lines[tail_idx][0] if tail_idx < len(prev_lines) else m_start
+    if tail_idx > 0:
+        b_off, b_seg = prev_lines[tail_idx - 1]
+        for delim in ('"', "'", ":", "="):
+            idx = b_seg.rfind(delim)
+            if idx >= 0 and _classify_pem_line(b_seg[idx + 1:]) == _PEM_BASE64:
+                start_off = b_off + idx + 1
+                break
+    if start_off < m_start:
+        return start_off
+    if _classify_pem_line(parts[-1]) == _PEM_BASE64:
+        stripped = parts[-1].lstrip(" \t\r\x00")
+        return m_start - len(stripped) if stripped else off
+    return m_start
+
+
 def _orphan_pem_span_start(s, m_start, min_offset):
     nl = s.rfind("\n", min_offset, m_start)
     line_start = min_offset if nl < 0 else nl + 1
@@ -345,6 +387,9 @@ def _orphan_pem_span_start(s, m_start, min_offset):
     tail_idx = _scan_orphan_pem_tail_idx(prev_lines)
     if tail_idx < len(prev_lines):
         return prev_lines[tail_idx][0]
+    esc_start = _orphan_pem_escaped_nl_start(s, m_start, line_start)
+    if esc_start < m_start:
+        return esc_start
     prefix = s[line_start:m_start]
     if _classify_pem_line(prefix) == _PEM_BASE64:
         stripped = prefix.lstrip(" \t\r\x00")
@@ -362,6 +407,9 @@ def _find_pem_spans(s):
         region_end = m_open.start() if m_open is not None else n
         orphan_min = pos
         for c_start, c_end in _find_orphan_close_matches(s, pos, region_end):
+            if _has_matching_non_private_pem_open(s, c_start, c_end, orphan_min):
+                orphan_min = c_end
+                continue
             span_start = _orphan_pem_span_start(s, c_start, orphan_min)
             spans.append((span_start, c_end))
             orphan_min = c_end

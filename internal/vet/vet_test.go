@@ -552,6 +552,10 @@ func TestDetectTurnConflictsProximityNegation(t *testing.T) {
 		{"flag with no prefix", "run --no-verify enable cgo", "enable cgo"},
 		{"trailing negation in next clause", "enable cgo and do not run tests", "enable cgo"},
 		{"plural prompt matches singular phrase", "spawn background daemons for workers", "background daemon"},
+		{"modal requirement verb does not negate", "background daemon will not crash under load", "background daemon"},
+		{"modal must not verb does not negate", "mcp server must not drop requests", "mcp server"},
+		{"slash separator breaks negation", "no tests / enable cgo", "enable cgo"},
+		{"dash separator breaks negation", "no tests - enable cgo", "enable cgo"},
 	} {
 		t.Run("conflict/"+tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -571,6 +575,7 @@ func TestDetectTurnConflictsProximityNegation(t *testing.T) {
 		{"avoid using phrase", "avoid using tree-sitter bindings"},
 		{"trailing is forbidden", "confirm background daemon is forbidden"},
 		{"trailing is not allowed", "verify tree-sitter is not allowed"},
+		{"trailing modal must not be used", "background daemon must not be used"},
 		{"word boundary prevents partial match", "redistribute traffic across workers"},
 		{"all repeated occurrences negated", "never add redis, keep no redis in tests"},
 	} {

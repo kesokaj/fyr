@@ -186,8 +186,8 @@ var keywordNeedles = []struct {
 	//   terraform/cli/config/config-file, gives `xxxxxx.atlasv1.zzzzzzzzzzzzz`).
 	{"docker access token", regexp.MustCompile(`dckr_(?:pat|oat)_[A-Za-z0-9_-]{8,}`), nil},
 	{"terraform api token", regexp.MustCompile(`[A-Za-z0-9]{6,}\.atlasv1\.[A-Za-z0-9_=-]{13,}`), nil},
-	// Slack bot, app, user, refresh, and config tokens (SD12 of the 2026-12-27 audit).
-	{"slack token", regexp.MustCompile(`xox[baprs]-[A-Za-z0-9-]{10,}`), nil},
+	// Slack bot, app, user, refresh, config, and app-level tokens (SD12 of the 2026-12-27 audit).
+	{"slack token", regexp.MustCompile(`(?:xox(?:[baprs]|e-[0-9])|xapp-[0-9])-[A-Za-z0-9-]{10,}`), nil},
 	// Three kinds the project review of 2026-10-09 named (security row 9,
 	// each approved by the operator), one rule per kind and nothing anchored
 	// in front (a quote, a backtick, a path or a literal `\n` may precede

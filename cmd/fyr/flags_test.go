@@ -233,17 +233,8 @@ func TestOneRepositoryName(t *testing.T) {
 	t.Parallel()
 	_, name, _ := strings.Cut(harness.ReleaseRepo, "/")
 	want := "git@github.com:" + name + ".git"
-	for _, rel := range []string{"README.md", "docs/deploy.md", "DEPLOY-remote", "cmd/fyr/verb_install.go", "internal/harness/repo_git.go"} {
-		var data []byte
-		if rel == "DEPLOY-remote" {
-			// The deploy guide is a record since the trail's migration.
-			data = []byte(trailRecord(t, rel))
-		} else {
-			var err error
-			if data, err = os.ReadFile(filepath.Join("..", "..", rel)); err != nil {
-				t.Fatal(err)
-			}
-		}
+	checkContent := func(t *testing.T, rel string, data []byte) {
+		t.Helper()
 		if strings.Contains(string(data), "kesokaj/styrman-harness") {
 			t.Errorf("%s names kesokaj/styrman-harness, the repository before the rename", rel)
 		}
@@ -251,6 +242,18 @@ func TestOneRepositoryName(t *testing.T) {
 			t.Errorf("%s does not give the clone URL %s", rel, want)
 		}
 	}
+	for _, rel := range []string{"README.md", "docs/deploy.md", "cmd/fyr/verb_install.go", "internal/harness/repo_git.go"} {
+		data, err := os.ReadFile(filepath.Join("..", "..", rel))
+		if err != nil {
+			t.Fatal(err)
+		}
+		checkContent(t, rel, data)
+	}
+	t.Run("DEPLOY-remote", func(t *testing.T) {
+		// The deploy guide is a record since the trail's migration; isolate in a
+		// subtest so missing .agents/trail.jsonl never skips tracked-file checks.
+		checkContent(t, "DEPLOY-remote", []byte(trailRecord(t, "DEPLOY-remote")))
+	})
 }
 
 func TestSearchGraphModesCLI(t *testing.T) {

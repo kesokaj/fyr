@@ -372,11 +372,32 @@ func isPhraseNegated(lowPrompt string, pos, end int) bool {
 	return hasPrecedingNegation(lowPrompt[:pos]) || hasTrailingNegation(lowPrompt[end:])
 }
 
-func hasPrecedingNegation(before string) bool {
+func trimBeforeClauseBreak(before string) string {
 	if idx := strings.LastIndexAny(before, clauseBreakPunct); idx >= 0 {
 		before = before[idx+1:]
 	}
-	words := splitClauseTokens(before)
+	for _, sep := range []string{" - ", "--", "->"} {
+		if idx := strings.LastIndex(before, sep); idx >= 0 {
+			before = before[idx+len(sep):]
+		}
+	}
+	return before
+}
+
+func trimAfterClauseBreak(after string) string {
+	if idx := strings.IndexAny(after, clauseBreakPunct); idx >= 0 {
+		after = after[:idx]
+	}
+	for _, sep := range []string{" - ", "--", "->"} {
+		if idx := strings.Index(after, sep); idx >= 0 {
+			after = after[:idx]
+		}
+	}
+	return after
+}
+
+func hasPrecedingNegation(before string) bool {
+	words := splitClauseTokens(trimBeforeClauseBreak(before))
 	const maxWindow = 3
 	for i, checked := len(words)-1, 0; i >= 0 && checked < maxWindow; i, checked = i-1, checked+1 {
 		if clauseBreakWords[words[i]] {
@@ -390,10 +411,7 @@ func hasPrecedingNegation(before string) bool {
 }
 
 func hasTrailingNegation(after string) bool {
-	if idx := strings.IndexAny(after, clauseBreakPunct); idx >= 0 {
-		after = after[:idx]
-	}
-	words := splitClauseTokens(after)
+	words := splitClauseTokens(trimAfterClauseBreak(after))
 	if len(words) < 2 {
 		return false
 	}
@@ -402,12 +420,22 @@ func hasTrailingNegation(after string) bool {
 		return isTrailingNegTail(words[1:])
 	case "must", "should", "shall", "will", "can", "may":
 		if words[1] == "not" || words[1] == "never" {
-			return true
+			return isTrailingModalNegTail(words[2:])
 		}
 		return len(words) >= 3 && words[1] == "be" && isTrailingNegTail(words[2:])
 	default:
 		return false
 	}
+}
+
+func isTrailingModalNegTail(tail []string) bool {
+	if len(tail) == 0 {
+		return true
+	}
+	if tail[0] == "be" {
+		return len(tail) == 1 || trailingAllowedWords[tail[1]]
+	}
+	return trailingAllowedWords[tail[0]]
 }
 
 func isTrailingNegTail(tail []string) bool {
@@ -436,7 +464,7 @@ func splitClauseTokens(s string) []string {
 	return out
 }
 
-const clauseBreakPunct = ",;.!?:()\n\r[]{}|"
+const clauseBreakPunct = ",;.!?:()\n\r[]{}|/"
 
 var negationWords = map[string]bool{
 	"no": true, "not": true, "never": true, "non": true, "without": true,

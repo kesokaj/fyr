@@ -1104,6 +1104,7 @@ def _strip_md_comments_and_code(
 ) -> tuple[str, bool]:
   """Strip HTML comments and inline code spans in one linear pass."""
   out: list[str] = []
+  failed_ticks: set[int] = set()
   i = 0
   n = len(line)
   while i < n:
@@ -1133,11 +1134,12 @@ def _strip_md_comments_and_code(
       while end < n and line[end] == "`":
         end += 1
       tick_len = end - i
-      close = _find_closing_backticks(line, end, tick_len)
+      close = -1 if tick_len in failed_ticks else _find_closing_backticks(line, end, tick_len)
       if close != -1:
         out.append(" ")
         i = close + tick_len
       else:
+        failed_ticks.add(tick_len)
         out.append(line[i:end])
         i = end
       continue
@@ -1149,7 +1151,8 @@ def _strip_md_comments_and_code(
 def _is_placeholder_md_target(target: str) -> bool:
   if "\x00" in target or "%00" in target.lower():
     return False
-  return bool(PLACEHOLDER_ANGLE_RE.search(target))
+  stem = target.split("#", 1)[0].split("?", 1)[0]
+  return bool(PLACEHOLDER_ANGLE_RE.search(stem))
 
 
 def extract_inline_md_targets(line: str) -> list[str]:
@@ -1249,7 +1252,7 @@ def check_markdown_links(root: Path, path: Path, text: str) -> list[dict[str, An
       if "\x00" in clean:
         broken.append({"doc": rel, "line": lineno, "target": target, "reason": "invalid_target"})
         continue
-      if _is_placeholder_md_target(target) or _is_placeholder_md_target(clean):
+      if _is_placeholder_md_target(clean):
         continue
       root_resolved = root.resolve()
       if clean.startswith("/"):

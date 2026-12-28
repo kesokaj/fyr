@@ -496,7 +496,9 @@ func spawnHashOneUntracked(topRoot, rel string, h io.Writer) {
 	defer f.Close()
 	if _, err := spawnCopyUntracked(h, io.LimitReader(f, spawnMaxUntrackedHashBytes)); err != nil {
 		_, _ = io.WriteString(h, "\x00read-err")
+		return
 	}
+	_, _ = io.WriteString(h, "\x00ok")
 }
 
 func spawnHasControlChar(s string) bool {

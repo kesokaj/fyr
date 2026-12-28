@@ -130,6 +130,24 @@ func TestBugTrailMissingOrRenamedCitedTestFails(t *testing.T) {
 	}
 }
 
+func TestBugTrailMarkdownEmphasisCitations(t *testing.T) {
+	t.Parallel()
+	trail := strings.Join([]string{
+		trailLine(t, "BUG-014", "bug", "graduated",
+			"# Bold existing test\n\n## Fix\nFixed.\n\n## Prevention Rule\nPinned by **TestExistingFix** and *TestSecondValid*.\n"),
+		trailLine(t, "BUG-015", "bug", "graduated",
+			"# Bold missing test\n\n## Fix\nFixed.\n\n## Prevention Rule\nPinned by **TestMissingBold**.\n"),
+		trailLine(t, "BUG-016", "bug", "graduated",
+			"# Glob wildcard still skipped\n\n## Fix\nFixed.\n\n## Prevention Rule\nRuns TestExistingFix and TestFoo*.\n"),
+	}, "")
+	dir := repo(t, bugTrailFixtureFiles(trail, true))
+	rep := run(t, dir)
+	got := bugTrailFilterFindings(rep.Findings)
+	if len(got) != 1 || got[0].Where != "BUG-015" || !strings.Contains(got[0].Text, "TestMissingBold") {
+		t.Fatalf("expected only BUG-015 missing TestMissingBold finding, got %+v", got)
+	}
+}
+
 func TestBugTrailNonGraduatedBugsIgnored(t *testing.T) {
 	t.Parallel()
 	trail := strings.Join([]string{

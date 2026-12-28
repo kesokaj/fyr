@@ -174,15 +174,51 @@ func TestHandleParallelHookTurnReusesOpenStoreForReconcile(t *testing.T) {
 		}
 		in := HookInput{ConversationID: "conv-reuse-st"}
 		state := readledger.SessionState{ConversationID: "conv-reuse-st", GenerationID: 1, TurnCount: 1}
-		sysMsg, _ := HandleParallelHookTurn(context.Background(), deps, Options{Home: home}, sc, dir, in, state, "Fix service.go", "Fix service.go", time.Now())
+		ref := &hookTimeoutStoreRef{}
+		ref.attach(st, dir)
+		ctx := withHookTimeoutStoreRef(context.Background(), ref)
+		sysMsg, _ := HandleParallelHookTurn(ctx, deps, Options{Home: home}, sc, dir, in, state, "Fix service.go", "Fix service.go", time.Now())
 		if sysMsg == "" {
 			t.Fatal("HandleParallelHookTurn returned empty sysMsg")
 		}
 		if got := secondOpens.Load(); got != 0 {
-			t.Fatalf("OpenShortTimeoutStoreCtx called %d times, want 0 when sc.St.SQLDB is open", got)
+			t.Fatalf("OpenShortTimeoutStoreCtx called %d times, want 0 when sc.St.SQLDB is open and ref-counted", got)
 		}
 		if gotSt := seenStore.Load(); gotSt != st {
 			t.Fatalf("MatchesGitWarmSig got store %p, want reused sc.St %p", gotSt, st)
+		}
+	})
+
+	t.Run("does_not_share_unrefcounted_store_across_goroutine", func(t *testing.T) {
+		t.Parallel()
+		home := t.TempDir()
+		dir := t.TempDir()
+		db, _ := newPreInvFastTestDB(t, 1, nil)
+		st := &Store{SQLDB: db, Path: filepath.Join(dir, ".agents", "scratch", "search.db")}
+		sc := &Scope{St: st, Projects: []string{dir}}
+
+		var fallbackOpens atomic.Int32
+		var seenStore atomic.Pointer[Store]
+		fallbackSt := &Store{SQLDB: db, Path: st.Path}
+		deps := Deps{
+			OpenShortTimeoutStoreCtx: func(ctx context.Context, path string) *Store {
+				fallbackOpens.Add(1)
+				return fallbackSt
+			},
+			MatchesGitWarmSig: func(ctx context.Context, gotSt *Store, root string) bool {
+				seenStore.Store(gotSt)
+				return true
+			},
+		}
+		in := HookInput{ConversationID: "conv-unref-st"}
+		state := readledger.SessionState{ConversationID: "conv-unref-st", GenerationID: 1, TurnCount: 1}
+		// No hookTimeoutStoreRef attached (mirrors degradedBusyPreInvocationScope).
+		_, _ = HandleParallelHookTurn(context.Background(), deps, Options{Home: home}, sc, dir, in, state, "Fix service.go", "Fix service.go", time.Now())
+		if got := fallbackOpens.Load(); got != 1 {
+			t.Fatalf("OpenShortTimeoutStoreCtx called %d times, want 1 when store is unref-counted", got)
+		}
+		if gotSt := seenStore.Load(); gotSt == st {
+			t.Fatalf("MatchesGitWarmSig reused unref-counted sc.St %p; must open short-timeout fallback handle", gotSt)
 		}
 	})
 

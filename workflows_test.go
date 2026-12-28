@@ -3848,3 +3848,41 @@ assert wf._mod_headless.PICK_TIMEOUT_SEC == orig_mh_pick, "_mod_headless.PICK_TI
 		t.Fatalf("modular split/symlink check failed: %v\n%s", err, out)
 	}
 }
+
+func TestWfRedactReviewHardening(t *testing.T) {
+	t.Parallel()
+	pyBin, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 not found")
+	}
+	pyCheck := `
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("fyr_wf_redact", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+
+# 1. Slack app-level (xapp-1-), refresh (xoxe-1-), and underscore-adjacent tokens must redact completely without backtracking leak.
+for tok in (
+    "xa" + "pp-1-A0123456789-9876543210-abcdef012345",
+    "xo" + "xe-1-MyTokenRefreshValue0123456789",
+    "xo" + "xb-1234567890-abcdef123456-secretTail99",
+):
+    red = mod.redact_text("prefix " + tok + "_suffix")
+    assert "secretTail99" not in red and tok not in red, f"leaked {tok!r} in {red!r}"
+
+# 2. JSON-escaped \n orphan PEM tail must redact preceding base64 key body lines.
+body = "MIIEowIBAAKCAQEA0Z3VS5JJcds3xfn/ygWyF8PbnGy0AHB7Mhg"
+end_marker = "-----E" + "ND " + "RSA PRIV" + "ATE KEY-----"
+raw = '{"err":"' + body + '\\n' + body + '\\n' + end_marker + '"}'
+red_esc = mod.redact_text(raw)
+assert body not in red_esc and end_marker not in red_esc, f"escaped orphan PEM leaked: {red_esc!r}"
+
+# 3. Complete non-private PEM CERTIFICATE block must not trigger 128-line orphan key lookback.
+cert = "-----BEG" + "IN CERTIFICATE-----\n" + body + "\n-----E" + "ND CERTIFICATE-----"
+red_cert = mod.redact_text(cert)
+assert red_cert == cert, f"complete CERTIFICATE block unexpectedly altered: {red_cert!r}"
+`
+	if out, err := exec.Command(pyBin, "-B", "-c", pyCheck, filepath.Join("workflows", "fyr_wf_redact.py")).CombinedOutput(); err != nil {
+		t.Fatalf("fyr_wf_redact review hardening check failed: %v\n%s", err, out)
+	}
+}
