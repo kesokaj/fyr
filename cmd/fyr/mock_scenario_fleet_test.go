@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -64,11 +65,33 @@ func fleetHookMsg(t *testing.T, r *fleetRig, prompt string) string {
 	return out.InjectSteps[0].SystemMessage.SystemMessage
 }
 
+var (
+	fleetGoCacheOnce sync.Once
+	fleetGoCacheDir  string
+)
+
+// hostGoCache resolves GOCACHE once before a test overrides HOME, so nested
+// `go vet`/`go test -race` calls in mock-fleet-ops hit the warm stdlib build
+// cache instead of recompiling the Go standard library from scratch.
+func hostGoCache() string {
+	fleetGoCacheOnce.Do(func() {
+		if v := strings.TrimSpace(os.Getenv("GOCACHE")); v != "" {
+			fleetGoCacheDir = v
+			return
+		}
+		if out, err := exec.Command("go", "env", "GOCACHE").Output(); err == nil {
+			fleetGoCacheDir = strings.TrimSpace(string(out))
+		}
+	})
+	return fleetGoCacheDir
+}
+
 func newFleetRig(t *testing.T) *fleetRig {
 	t.Helper()
 	if checkoutRootErr != nil {
 		t.Fatal(checkoutRootErr)
 	}
+	goCache := hostGoCache()
 	tmp := t.TempDir()
 	if resolved, err := filepath.EvalSymlinks(tmp); err == nil {
 		tmp = resolved
@@ -76,18 +99,19 @@ func newFleetRig(t *testing.T) *fleetRig {
 	if out, err := exec.Command("git", "-C", tmp, "rev-parse", "--git-dir").CombinedOutput(); err == nil {
 		t.Skipf("tempdir inside git checkout (%s)", strings.TrimSpace(string(out)))
 	}
-	fyrBin, binDir, self := buildMockFyr(t), filepath.Join(tmp, "bin"), filepath.Join(tmp, "self")
+	binDir := filepath.Join(tmp, "bin")
 	r := &fleetRig{proj: filepath.Join(tmp, "mock-fleet-ops"), home: filepath.Join(tmp, "fyr-home"), real: filepath.Join(tmp, "real"), src: checkoutRoot, tmp: tmp}
 	for _, d := range []string{r.proj, r.home, r.real, binDir} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
-	materializeMockIn(t, r.proj, fyrBin, "mock-fleet-ops")
+	homeBin := filepath.Join(r.home, harness.BinPath)
+	materializeMockIn(t, r.proj, homeBin, "mock-fleet-ops")
 	writeTestFile(t, filepath.Join(r.real, fyrisolate.TokenRel), "token")
-	selfBody := "#!/bin/bash\nset -euo pipefail\ncase \"${1:-}\" in\ninstall) mkdir -p \"$3/.local/bin\" && cp " + fyrisolate.ShellQuote(fyrBin) + " \"$3/.local/bin/fyr\" && chmod +x \"$3/.local/bin/fyr\" ;;\n*) exec " + fyrisolate.ShellQuote(fyrBin) + " \"$@\" ;;\nesac\n"
+	selfBody := "#!/bin/sh\necho \"unexpected mock fyr exec: $*\" >&2\nexit 99\n"
 	agyBody := "#!/bin/sh\ncase \"$*\" in *--mode*plan*) printf '%s\\n' '{\"event\":\"result\",\"result\":{\"status\":\"SUCCESS\",\"response\":\"{\\\"proposals\\\":[],\\\"skills\\\":[]}\"}}' ;; esac\nexit 0\n"
-	for p, body := range map[string]string{filepath.Join(binDir, "agy"): agyBody, filepath.Join(binDir, "systemctl"): "#!/bin/sh\nexit 0\n", filepath.Join(binDir, "launchctl"): "#!/bin/sh\nexit 0\n", self: selfBody, filepath.Join(r.home, harness.BinPath): selfBody} {
+	for p, body := range map[string]string{filepath.Join(binDir, "agy"): agyBody, filepath.Join(binDir, "systemctl"): "#!/bin/sh\nexit 0\n", filepath.Join(binDir, "launchctl"): "#!/bin/sh\nexit 0\n", homeBin: selfBody} {
 		writeTestFile(t, p, body)
 		if err := os.Chmod(p, 0o755); err != nil {
 			t.Fatal(err)
@@ -96,7 +120,11 @@ func newFleetRig(t *testing.T) *fleetRig {
 	oldAuto := autoEnv
 	autoEnv = fleetEnv{home: r.home}
 	t.Cleanup(func() { autoEnv = oldAuto })
-	for _, kv := range [][2]string{{"PATH", binDir + string(os.PathListSeparator) + os.Getenv("PATH")}, {"HOME", r.real}, {"TZ", "UTC"}, {"FYR_REPO", ""}} {
+	env := [][2]string{{"PATH", binDir + string(os.PathListSeparator) + os.Getenv("PATH")}, {"HOME", r.real}, {"TZ", "UTC"}, {"FYR_REPO", ""}}
+	if goCache != "" {
+		env = append(env, [2]string{"GOCACHE", goCache})
+	}
+	for _, kv := range env {
 		t.Setenv(kv[0], kv[1])
 	}
 	return r

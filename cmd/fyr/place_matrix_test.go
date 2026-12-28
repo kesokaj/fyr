@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"errors"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -26,9 +27,13 @@ const (
 
 // matrixRig is what every cell shares: a harness checkout with an upstream,
 // a zip of the harness, and a PATH holding only git, so a release update
-// stops at its missing gh and a development update never builds.
+// stops at its missing gh and a development update never builds. Built place
+// templates (one per kind) are cached under base and cloned into each caller's
+// TempDir so repeated cells skip redundant full installs.
 type matrixRig struct {
 	checkout, zip string
+	base          string
+	templates     map[string]string
 }
 
 func newMatrixRig(t *testing.T) matrixRig {
@@ -88,7 +93,7 @@ func newMatrixRig(t *testing.T) matrixRig {
 			t.Fatalf("git %v: %v\n%s", args, err, out)
 		}
 	}
-	return matrixRig{checkout: repo, zip: markedZip(t)}
+	return matrixRig{checkout: repo, zip: markedZip(t), base: base, templates: map[string]string{}}
 }
 
 // gitCleanEnvStrip names the GIT_* variables that would point a fixture's git
@@ -97,12 +102,27 @@ func gitCleanEnvStrip() []string {
 	return []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_COMMON_DIR"}
 }
 
-// place makes a fresh home of the named kind, installed the way such a place
-// is: a development build's install --repo, a release binary's install, a
-// release binary's update --from-zip.
+// place makes a fresh home of the named kind, cloned from a per-rig template
+// installed the way such a place is: a development build's install --repo, a
+// release binary's install, or a release binary's update --from-zip.
 func (r matrixRig) place(t *testing.T, kind string) string {
 	t.Helper()
+	tpl, ok := r.templates[kind]
+	if !ok {
+		tpl = r.buildPlaceTemplate(t, kind)
+		r.templates[kind] = tpl
+	}
 	home := t.TempDir()
+	clonePlaceTree(t, tpl, home)
+	return home
+}
+
+func (r matrixRig) buildPlaceTemplate(t *testing.T, kind string) string {
+	t.Helper()
+	tpl := filepath.Join(r.base, "tpl-"+kind)
+	if err := os.MkdirAll(tpl, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	args := map[string][]string{
 		"checkout": {"install", "--repo", r.checkout},
 		"binary":   {"install"},
@@ -112,10 +132,60 @@ func (r matrixRig) place(t *testing.T, kind string) string {
 	if kind == "checkout" {
 		build = matrixDevel
 	}
-	if out, code := runAs(t, build, append(args, "--home", home)...); code != 0 {
+	if out, code := runAs(t, build, append(args, "--home", tpl)...); code != 0 {
 		t.Fatalf("making the %s place: exit %d\n%s", kind, code, out)
 	}
-	return home
+	return tpl
+}
+
+// clonePlaceTree clones a cached template home into dst preserving exact file
+// and directory permissions (notably 0700 on ~/.config/fyr and 0755 on the
+// installed binary). The installed test binary is hard-linked because
+// harness.Install always replaces files via WriteAtomic (temp+rename) and
+// never mutates an existing binary inode in place.
+func clonePlaceTree(t *testing.T, src, dst string) {
+	t.Helper()
+	binRel := filepath.FromSlash(harness.BinPath)
+	err := filepath.WalkDir(src, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(src, p)
+		if err != nil || rel == "." {
+			return err
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		target := filepath.Join(dst, rel)
+		if d.IsDir() {
+			if err := os.MkdirAll(target, info.Mode().Perm()); err != nil {
+				return err
+			}
+			return os.Chmod(target, info.Mode().Perm())
+		}
+		if rel == binRel {
+			if err := os.Link(p, target); err == nil {
+				return nil
+			}
+		}
+		return copyPlaceFile(p, target, info.Mode().Perm())
+	})
+	if err != nil {
+		t.Fatalf("cloning template %s: %v", src, err)
+	}
+}
+
+func copyPlaceFile(src, dst string, perm fs.FileMode) error {
+	b, err := os.ReadFile(src)
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(dst, b, perm); err != nil {
+		return err
+	}
+	return os.Chmod(dst, perm)
 }
 
 // runAs runs fyr as the named build and returns what a terminal shows (the
