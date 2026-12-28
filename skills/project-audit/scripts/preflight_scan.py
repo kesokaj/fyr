@@ -70,7 +70,7 @@ BINARY_MAGICS = (
 )
 
 TODO_RE = re.compile(r"\b(TODO|FIXME|HACK|XXX|NotImplementedError)\b")
-INLINE_CODE_RE = re.compile(r"`[^`]*`")
+PLACEHOLDER_ANGLE_RE = re.compile(r"<[^<>\s\x00]+>")
 MD_REF_DEF_RE = re.compile(r"^\s*\[([^\]]+)\]:\s*(\S+)")
 SHA_RE = re.compile(r"^[0-9a-fA-F]{7,64}\Z")
 SAFE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\Z")
@@ -998,10 +998,12 @@ def collect_context_tax(root: Path, files: list[Path]) -> dict[str, Any]:
 
   always_on_candidates: list[Path] = []
   nested_candidates: list[Path] = []
-  on_demand_candidates: list[Path] = []
+  on_demand_seen: set[Path] = set()
 
   for path in files:
-    rel = path.relative_to(root).as_posix()
+    rel_path = path.relative_to(root)
+    rel = rel_path.as_posix()
+    parts = rel_path.parts
     if rel in root_always_on_paths:
       always_on_candidates.append(path)
     elif (
@@ -1012,8 +1014,11 @@ def collect_context_tax(root: Path, files: list[Path]) -> dict[str, Any]:
     elif (
         rel.startswith((".agents/skills/", "_agents/skills/", ".claude/skills/"))
         and path.suffix == ".md"
-    ):
-      on_demand_candidates.append(path)
+    ) or (len(parts) == 3 and parts[0] == "skills" and parts[2] == "SKILL.md"):
+      try:
+        on_demand_seen.add(path.resolve())
+      except (OSError, ValueError, RuntimeError):
+        on_demand_seen.add(path)
     elif path.name in nested_instruction_names and "/" in rel:
       nested_candidates.append(path)
 
@@ -1074,13 +1079,82 @@ def collect_context_tax(root: Path, files: list[Path]) -> dict[str, Any]:
       ),
       "nested_context_files_count": len(nested_candidates),
       "nested_context_files": nested_info,
-      "on_demand_skill_files_count": len(on_demand_candidates),
+      "on_demand_skill_files_count": len(on_demand_seen),
   }
+
+
+def _find_closing_backticks(line: str, start: int, tick_len: int) -> int:
+  n = len(line)
+  j = start
+  while j < n:
+    if line[j] == "`":
+      end = j
+      while end < n and line[end] == "`":
+        end += 1
+      if end - j == tick_len:
+        return j
+      j = end
+    else:
+      j += 1
+  return -1
+
+
+def _strip_md_comments_and_code(
+    line: str, in_comment: bool = False
+) -> tuple[str, bool]:
+  """Strip HTML comments and inline code spans in one linear pass."""
+  out: list[str] = []
+  i = 0
+  n = len(line)
+  while i < n:
+    if in_comment:
+      end = line.find("-->", i)
+      if end == -1:
+        return "".join(out), True
+      in_comment = False
+      i = end + 3
+      continue
+    if line[i] == "\\" and i + 1 < n:
+      out.append(line[i : i + 2])
+      i += 2
+      continue
+    if line.startswith("<!--", i):
+      out.append(" ")
+      if line.startswith("<!-->", i):
+        i += 5
+      elif line.startswith("<!--->", i):
+        i += 6
+      else:
+        in_comment = True
+        i += 4
+      continue
+    if line[i] == "`":
+      end = i
+      while end < n and line[end] == "`":
+        end += 1
+      tick_len = end - i
+      close = _find_closing_backticks(line, end, tick_len)
+      if close != -1:
+        out.append(" ")
+        i = close + tick_len
+      else:
+        out.append(line[i:end])
+        i = end
+      continue
+    out.append(line[i])
+    i += 1
+  return "".join(out), in_comment
+
+
+def _is_placeholder_md_target(target: str) -> bool:
+  if "\x00" in target or "%00" in target.lower():
+    return False
+  return bool(PLACEHOLDER_ANGLE_RE.search(target))
 
 
 def extract_inline_md_targets(line: str) -> list[str]:
   """Parse Markdown link targets supporting balanced parentheses and <angle> syntax."""
-  stripped = INLINE_CODE_RE.sub("", line)
+  stripped, _ = _strip_md_comments_and_code(line)
   targets: list[str] = []
   i = 0
   n = len(stripped)
@@ -1095,8 +1169,15 @@ def extract_inline_md_targets(line: str) -> list[str]:
       break
     if stripped[j] == "<":
       end = stripped.find(">", j + 1)
-      if end != -1:
-        targets.append(stripped[j + 1 : end].strip())
+      if (
+          end != -1
+          and "<" not in stripped[j + 1 : end]
+          and end + 1 < n
+          and stripped[end + 1] in ") \t"
+      ):
+        cand = stripped[j + 1 : end].strip()
+        if cand and not _is_placeholder_md_target(cand):
+          targets.append(cand)
         i = end + 1
         continue
     depth = 0
@@ -1116,7 +1197,9 @@ def extract_inline_md_targets(line: str) -> list[str]:
         break
       j += 1
     if j > start:
-      targets.append(stripped[start:j].strip())
+      cand = stripped[start:j].strip()
+      if cand and not _is_placeholder_md_target(cand):
+        targets.append(cand)
     i = j + 1
   return targets
 
@@ -1126,25 +1209,33 @@ def check_markdown_links(root: Path, path: Path, text: str) -> list[dict[str, An
   rel = path.relative_to(root).as_posix()
   fence_char = ""
   fence_len = 0
+  in_html_comment = False
 
   for lineno, line in enumerate(text.splitlines(), start=1):
-    s = line.lstrip()
-    m_fence = re.match(r"^(`{3,}|~{3,})", s)
-    if m_fence:
-      marker = m_fence.group(1)
-      if not fence_char:
-        fence_char, fence_len = marker[0], len(marker)
-      elif marker[0] == fence_char and len(marker) >= fence_len and s[len(marker):].strip() == "":
-        fence_char, fence_len = "", 0
-      continue
-    if fence_char:
+    if not in_html_comment:
+      s = line.lstrip()
+      m_fence = re.match(r"^(`{3,}|~{3,})", s)
+      if m_fence:
+        marker = m_fence.group(1)
+        if not fence_char:
+          fence_char, fence_len = marker[0], len(marker)
+        elif marker[0] == fence_char and len(marker) >= fence_len and s[len(marker):].strip() == "":
+          fence_char, fence_len = "", 0
+        continue
+      if fence_char:
+        continue
+
+    stripped_line, in_html_comment = _strip_md_comments_and_code(
+        line, in_html_comment
+    )
+    if not stripped_line.strip():
       continue
 
-    candidates = extract_inline_md_targets(line)
-    m_ref = MD_REF_DEF_RE.match(line)
+    candidates = extract_inline_md_targets(stripped_line)
+    m_ref = MD_REF_DEF_RE.match(stripped_line)
     if m_ref:
       t = m_ref.group(2).strip()
-      if t.startswith("<") and t.endswith(">"):
+      if t.startswith("<") and t.endswith(">") and "<" not in t[1:-1]:
         t = t[1:-1]
       candidates.append(t)
 
@@ -1157,6 +1248,8 @@ def check_markdown_links(root: Path, path: Path, text: str) -> list[dict[str, An
         continue
       if "\x00" in clean:
         broken.append({"doc": rel, "line": lineno, "target": target, "reason": "invalid_target"})
+        continue
+      if _is_placeholder_md_target(target) or _is_placeholder_md_target(clean):
         continue
       root_resolved = root.resolve()
       if clean.startswith("/"):

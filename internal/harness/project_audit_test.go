@@ -377,6 +377,7 @@ func TestProjectAuditScriptsBehavior(t *testing.T) {
 	t.Run("unknown_tilde_user_root_structured_error", func(t *testing.T) { testAuditUnknownTildeUserRoot(t, scriptDir) })
 	t.Run("ctrl_chars_tilde_home_and_spaced_root_parity", func(t *testing.T) { testProjectAuditGuardParity(t, scriptDir) })
 	t.Run("path_tool_trailing_nl_and_git_dir_symlink_hardening", func(t *testing.T) { testProjectAuditToolRegexAndSymlinkHardening(t, scriptDir) })
+	t.Run("markdown_html_comments_placeholders_and_top_level_skills", func(t *testing.T) { testProjectAuditMarkdownCommentsAndSkillsTax(t, scriptDir) })
 }
 
 func testProjectAuditHappyPath(t *testing.T, scriptDir string) {
@@ -2497,4 +2498,59 @@ func assertProjectAuditGitDirSymlinkEscape(t *testing.T, scriptDir string) {
 	if pyOut, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("project-audit git dir symlink escape check failed: %v\n%s", err, pyOut)
 	}
+}
+
+func testProjectAuditMarkdownCommentsAndSkillsTax(t *testing.T, scriptDir string) {
+	assertProjectAuditMarkdownCommentsAndPlaceholders(t, scriptDir)
+	assertProjectAuditTopLevelSkillsContextTax(t, scriptDir)
+}
+
+func assertProjectAuditMarkdownCommentsAndPlaceholders(t *testing.T, scriptDir string) {
+	repo, _, env := initAuditFixtureRepo(t)
+	stateDir := t.TempDir()
+	md := strings.Join([]string{
+		"# Template Doc",
+		"<!-- - [`deploy.md`](deploy.md) -->",
+		"<!-- - [`<guide>.md`](<guide>.md) -->",
+		"<!--",
+		"[multi-broken](missing-multi.md)",
+		"```",
+		"[ref-in-comment]: missing-ref.md",
+		"--> [after-close](missing-after-close.md)",
+		"[tmpl](<guide>.md) [tmpl2](docs/<name>.md) [tmpl3](<path>#sec)",
+		"[ref-tmpl]: <guide>.md",
+		"[ok-angle](<pkg/sample.go>)",
+		"<!-- [ignored-before](missing-c1.md) --> [real-after](missing-real-1.md)",
+		"[real-before](missing-real-2.md) <!-- [ignored-after](missing-c2.md) -->",
+		"Use `<!--` and ``<!--`` then [after-inline](missing-inline.md)",
+		"```html",
+		"<!-- unclosed inside fence",
+		"```",
+		"[after-fence](missing-fence.md)",
+		"[broken-angle](<missing-angle.md>)",
+		"[escape-angle](<../outside.txt>)",
+	}, "\n") + "\n"
+	commitAuditFixtureChange(t, repo, env, "README.md", md, "add comment and placeholder cases")
+
+	out, errs, code := runPyAudit(t, env, "", filepath.Join(scriptDir, "preflight_scan.py"),
+		"--root", repo, "--state-dir", stateDir, "--mode", "full")
+	if code != 0 {
+		t.Fatalf("preflight exit=%d\nstdout=%s\nstderr=%s", code, out, errs)
+	}
+	assertAuditBrokenLinksMatchWS1(t, stateDir, "escapes_repo_root")
+	assertAuditMarkdownUnitCases(t, scriptDir, env)
+}
+
+func assertProjectAuditTopLevelSkillsContextTax(t *testing.T, scriptDir string) {
+	repo, _, env := initAuditFixtureRepo(t)
+	stateDir := t.TempDir()
+	seedTopLevelSkillFixture(t, repo, env)
+
+	out, errs, code := runPyAudit(t, env, "", filepath.Join(scriptDir, "preflight_scan.py"),
+		"--root", repo, "--state-dir", stateDir, "--mode", "full")
+	if code != 0 {
+		t.Fatalf("preflight exit=%d\nstdout=%s\nstderr=%s", code, out, errs)
+	}
+	assertAuditOnDemandSkillCount(t, stateDir, 2)
+	assertAuditSkillsTaxDedupUnit(t, scriptDir, repo, env)
 }

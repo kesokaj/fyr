@@ -360,6 +360,7 @@ func TestFyrAuditScriptsBehavior(t *testing.T) {
 	t.Run("validate_redacts_cli_errors_and_results", func(t *testing.T) { testFyrAuditValidateRedactsOutputs(t, scriptDir) })
 	t.Run("shared_guard_ctrl_chars_tilde_and_spaced_root", func(t *testing.T) { testFyrAuditSharedGuardParity(t, scriptDir) })
 	t.Run("external_tool_trailing_nl_and_git_dir_symlink_hardening", func(t *testing.T) { testFyrAuditToolRegexAndSymlinkHardening(t, scriptDir) })
+	t.Run("markdown_html_comments_placeholders_and_top_level_skills", func(t *testing.T) { testFyrAuditMarkdownCommentsAndSkillsTax(t, scriptDir) })
 }
 
 func parsePreflightStateDir(t *testing.T, out string) string {
@@ -2484,5 +2485,221 @@ func assertFyrAuditGitDirSymlinkEscape(t *testing.T, scriptDir string) {
 	cmd.Env = env
 	if pyOut, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("fyr-audit git dir symlink escape check failed: %v\n%s", err, pyOut)
+	}
+}
+
+func testFyrAuditMarkdownCommentsAndSkillsTax(t *testing.T, scriptDir string) {
+	assertFyrAuditMarkdownCommentsAndPlaceholders(t, scriptDir)
+	assertFyrAuditTopLevelSkillsContextTax(t, scriptDir)
+}
+
+func assertFyrAuditMarkdownCommentsAndPlaceholders(t *testing.T, scriptDir string) {
+	repo, _, baseEnv := initAuditFixtureRepo(t)
+	tmpHome := evalTempDir(t)
+	cleanEnv := envWithoutKey(baseEnv, "FYR_AUDIT_STATE_DIR")
+	md := strings.Join([]string{
+		"# Template Doc",
+		"<!-- - [`deploy.md`](deploy.md) -->",
+		"<!-- - [`<guide>.md`](<guide>.md) -->",
+		"<!--",
+		"[multi-broken](missing-multi.md)",
+		"```",
+		"[ref-in-comment]: missing-ref.md",
+		"--> [after-close](missing-after-close.md)",
+		"[tmpl](<guide>.md) [tmpl2](docs/<name>.md) [tmpl3](<path>#sec)",
+		"[ref-tmpl]: <guide>.md",
+		"[ok-angle](<pkg/sample.go>)",
+		"<!-- [ignored-before](missing-c1.md) --> [real-after](missing-real-1.md)",
+		"[real-before](missing-real-2.md) <!-- [ignored-after](missing-c2.md) -->",
+		"Use `<!--` and ``<!--`` then [after-inline](missing-inline.md)",
+		"```html",
+		"<!-- unclosed inside fence",
+		"```",
+		"[after-fence](missing-fence.md)",
+		"[broken-angle](<missing-angle.md>)",
+		"[escape-angle](<../outside.txt>)",
+	}, "\n") + "\n"
+	commitAuditFixtureChange(t, repo, cleanEnv, "README.md", md, "add comment and placeholder cases")
+
+	out, errs, code := runPyAudit(t, cleanEnv, "", filepath.Join(scriptDir, "preflight_scan.py"),
+		"--root", repo, "--home", tmpHome, "--mode", "full")
+	if code != 0 {
+		t.Fatalf("preflight exit=%d\nstdout=%s\nstderr=%s", code, out, errs)
+	}
+	assertAuditBrokenLinksMatchWS1(t, parsePreflightStateDir(t, out), "outside_repo")
+	assertAuditMarkdownUnitCases(t, scriptDir, cleanEnv)
+}
+
+func assertAuditBrokenLinksMatchWS1(t *testing.T, stateDir, wantEscapeReason string) {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(stateDir, "preflight-summary.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var summary struct {
+		CodeAndDocs struct {
+			Broken []struct {
+				Target string `json:"target"`
+				Line   int    `json:"line"`
+				Reason string `json:"reason"`
+			} `json:"broken_relative_md_links"`
+		} `json:"code_and_docs"`
+	}
+	if err := json.Unmarshal(raw, &summary); err != nil {
+		t.Fatalf("parse preflight-summary.json: %v", err)
+	}
+	got := map[string]struct {
+		line   int
+		reason string
+	}{}
+	for _, b := range summary.CodeAndDocs.Broken {
+		got[b.Target] = struct {
+			line   int
+			reason string
+		}{line: b.Line, reason: b.Reason}
+	}
+	want := map[string]struct {
+		line   int
+		reason string
+	}{
+		"missing-after-close.md": {line: 8, reason: ""},
+		"missing-real-1.md":      {line: 12, reason: ""},
+		"missing-real-2.md":      {line: 13, reason: ""},
+		"missing-inline.md":      {line: 14, reason: ""},
+		"missing-fence.md":       {line: 18, reason: ""},
+		"missing-angle.md":       {line: 19, reason: ""},
+		"../outside.txt":         {line: 20, reason: wantEscapeReason},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("broken links = %+v, want exactly %d targets (%v)", summary.CodeAndDocs.Broken, len(want), want)
+	}
+	for target, w := range want {
+		g, ok := got[target]
+		if !ok {
+			t.Errorf("missing expected broken link %q in %+v", target, summary.CodeAndDocs.Broken)
+			continue
+		}
+		if g.line != w.line || g.reason != w.reason {
+			t.Errorf("broken link %q got (line=%d, reason=%q), want (line=%d, reason=%q)", target, g.line, g.reason, w.line, w.reason)
+		}
+	}
+}
+
+func assertAuditMarkdownUnitCases(t *testing.T, scriptDir string, env []string) {
+	t.Helper()
+	pyCode := strings.Join([]string{
+		"import sys",
+		"sys.dont_write_bytecode = True",
+		"sys.path.insert(0, sys.argv[1])",
+		"import preflight_scan as p",
+		"assert p.extract_inline_md_targets('<!-- [a](missing.md) --> [b](ok.md)') == ['ok.md']",
+		"assert p.extract_inline_md_targets('[tmpl](<guide>.md)') == []",
+		"assert p.extract_inline_md_targets('[tmpl](docs/<name>.md) [real](ok.md)') == ['ok.md']",
+		"assert p.extract_inline_md_targets('[ok](<docs/my file.md>)') == ['docs/my file.md']",
+		"assert p.extract_inline_md_targets('`<!--` [b](ok.md)') == ['ok.md']",
+		"assert p.extract_inline_md_targets('<!-- [a](<guide>.md) -->') == []",
+		"assert p.extract_inline_md_targets('<!--> [b](ok.md) <!---> [c](ok2.md)') == ['ok.md', 'ok2.md']",
+		"assert p.extract_inline_md_targets('<!-- unmatched ` --> [b](ok.md) `x`') == ['ok.md']",
+	}, "\n")
+	cmd := exec.Command("python3", "-B", "-c", pyCode, scriptDir)
+	cmd.Env = env
+	if pyOut, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("markdown unit assertions failed: %v\n%s", err, pyOut)
+	}
+}
+
+func seedTopLevelSkillFixture(t *testing.T, repo string, env []string) {
+	t.Helper()
+	files := map[string]string{
+		"skills/alpha/SKILL.md":            "# alpha\n",
+		"skills/beta/SKILL.md":             "# beta\n",
+		"skills/VENDORED.md":               "# vendored\n",
+		"skills/alpha/references/guide.md": "# guide\n",
+		"skills/nested/sub/SKILL.md":       "# deep\n",
+	}
+	for rel, body := range files {
+		p := filepath.Join(repo, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		commitAuditFixtureChange(t, repo, env, rel, body, "add "+rel)
+	}
+	if err := os.MkdirAll(filepath.Join(repo, ".agents"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("../skills", filepath.Join(repo, ".agents", "skills")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func assertFyrAuditTopLevelSkillsContextTax(t *testing.T, scriptDir string) {
+	repo, _, baseEnv := initAuditFixtureRepo(t)
+	tmpHome := evalTempDir(t)
+	cleanEnv := envWithoutKey(baseEnv, "FYR_AUDIT_STATE_DIR")
+	seedTopLevelSkillFixture(t, repo, cleanEnv)
+
+	out, errs, code := runPyAudit(t, cleanEnv, "", filepath.Join(scriptDir, "preflight_scan.py"),
+		"--root", repo, "--home", tmpHome, "--mode", "full")
+	if code != 0 {
+		t.Fatalf("preflight exit=%d\nstdout=%s\nstderr=%s", code, out, errs)
+	}
+	assertAuditOnDemandSkillCount(t, parsePreflightStateDir(t, out), 2)
+	assertAuditSkillsTaxDedupUnit(t, scriptDir, repo, cleanEnv)
+}
+
+func assertAuditOnDemandSkillCount(t *testing.T, stateDir string, want int) {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(stateDir, "preflight-summary.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var summary struct {
+		ContextTax struct {
+			OnDemand int `json:"on_demand_skill_files_count"`
+		} `json:"context_tax"`
+	}
+	if err := json.Unmarshal(raw, &summary); err != nil {
+		t.Fatalf("parse preflight-summary.json: %v", err)
+	}
+	if summary.ContextTax.OnDemand != want {
+		t.Fatalf("on_demand_skill_files_count = %d, want %d", summary.ContextTax.OnDemand, want)
+	}
+}
+
+func assertAuditSkillsTaxDedupUnit(t *testing.T, scriptDir, repo string, env []string) {
+	t.Helper()
+	distinctRepo := evalTempDir(t)
+	for _, rel := range []string{
+		".agents/skills/local/SKILL.md",
+		".agents/skills/local/references/ref.md",
+		"skills/top/SKILL.md",
+		"skills/VENDORED.md",
+	} {
+		p := filepath.Join(distinctRepo, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("# doc\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pyCode := strings.Join([]string{
+		"import pathlib, sys",
+		"sys.dont_write_bytecode = True",
+		"sys.path.insert(0, sys.argv[1])",
+		"import preflight_scan as p",
+		"root = pathlib.Path(sys.argv[2])",
+		"dup_files = [root / 'skills/alpha/SKILL.md', root / 'skills/beta/SKILL.md', root / '.agents/skills/alpha/SKILL.md']",
+		"res = p.collect_context_tax(root, dup_files)",
+		"assert res['on_demand_skill_files_count'] == 2, res",
+		"droot = pathlib.Path(sys.argv[3])",
+		"dfiles = [droot / '.agents/skills/local/SKILL.md', droot / '.agents/skills/local/references/ref.md', droot / 'skills/top/SKILL.md', droot / 'skills/VENDORED.md']",
+		"dres = p.collect_context_tax(droot, dfiles)",
+		"assert dres['on_demand_skill_files_count'] == 3, dres",
+	}, "\n")
+	cmd := exec.Command("python3", "-B", "-c", pyCode, scriptDir, repo, distinctRepo)
+	cmd.Env = env
+	if pyOut, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("skills context tax dedup unit check failed: %v\n%s", err, pyOut)
 	}
 }
