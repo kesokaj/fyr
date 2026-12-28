@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -33,7 +34,42 @@ func init() {
 	modelsRankFeedHTTPClient = &http.Client{Transport: loopbackOnlyRankTransport{}}
 }
 
+func setModelsTestOverride(home string, ov modelsTestOverride) func() {
+	key := convHomeKey(home)
+	modelsTestHomes.Store(key, ov)
+	return func() { modelsTestHomes.Delete(key) }
+}
+
+type modelsTestEnv struct {
+	t           *testing.T
+	home        string
+	agyPath     string
+	benchRunner func(context.Context, string, string, string, string, time.Duration) (string, error)
+}
+
+func newModelsTestEnv(t *testing.T, home, agyPath string) *modelsTestEnv {
+	t.Helper()
+	e := &modelsTestEnv{t: t, home: home, agyPath: agyPath}
+	t.Cleanup(setModelsTestOverride(home, modelsTestOverride{agySet: true, agyPath: agyPath, stderr: io.Discard}))
+	return e
+}
+
+func (e *modelsTestEnv) setBenchRunner(fn func(context.Context, string, string, string, string, time.Duration) (string, error)) {
+	e.benchRunner = fn
+	setModelsTestOverride(e.home, modelsTestOverride{agySet: true, agyPath: e.agyPath, stderr: io.Discard, benchRunner: fn})
+}
+
+func (e *modelsTestEnv) runCLIWithErr(args ...string) (string, string, int) {
+	e.t.Helper()
+	var outBuf, errBuf bytes.Buffer
+	setModelsTestOverride(e.home, modelsTestOverride{agySet: true, agyPath: e.agyPath, stderr: &errBuf, benchRunner: e.benchRunner})
+	defer setModelsTestOverride(e.home, modelsTestOverride{agySet: true, agyPath: e.agyPath, stderr: io.Discard, benchRunner: e.benchRunner})
+	err := run(args, &outBuf)
+	return outBuf.String(), errBuf.String(), exitOf(err)
+}
+
 func TestVerbModelsCLI(t *testing.T) {
+	t.Parallel()
 	tmp := t.TempDir()
 	home := filepath.Join(tmp, "home")
 	bin := filepath.Join(tmp, "bin")
@@ -57,11 +93,11 @@ func TestVerbModelsCLI(t *testing.T) {
 		"  exit 0\n" +
 		"fi\n" +
 		"exit 0\n"
-	if err := os.WriteFile(filepath.Join(bin, "agy"), []byte(agyScript), 0o755); err != nil {
+	agyPath := filepath.Join(bin, "agy")
+	if err := os.WriteFile(agyPath, []byte(agyScript), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("HOME", home)
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	newModelsTestEnv(t, home, agyPath)
 
 	initialModels := "gemini-4-carbon-high\tGemini 4 Carbon (High)\n" +
 		"gemini-3.8-flash-high\tGemini 3.8 Flash (High)\n" +
@@ -198,7 +234,6 @@ func TestVerbModelsReadsMetricsEvidence(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(bin, "agy"), []byte(agyScript), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("HOME", home)
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 
 	// Write 6 graded runs per Carbon model into work/*/status.json, ingest into metrics.db,
@@ -313,6 +348,7 @@ func TestVerbModelsReadsMetricsEvidence(t *testing.T) {
 }
 
 func TestVerbModelsColdCacheEnrichesPoolsOnly(t *testing.T) {
+	t.Parallel()
 	tmp := t.TempDir()
 	home := filepath.Join(tmp, "home")
 	bin := filepath.Join(tmp, "bin")
@@ -337,11 +373,11 @@ func TestVerbModelsColdCacheEnrichesPoolsOnly(t *testing.T) {
 		"  exit 0\n" +
 		"fi\n" +
 		"exit 0\n"
-	if err := os.WriteFile(filepath.Join(bin, "agy"), []byte(agyScript), 0o755); err != nil {
+	agyPath := filepath.Join(bin, "agy")
+	if err := os.WriteFile(agyPath, []byte(agyScript), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("HOME", home)
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	newModelsTestEnv(t, home, agyPath)
 
 	// Cold cache: `fyr models --json` enriches pools, keeps changelog gated on --refresh.
 	var out bytes.Buffer
@@ -394,10 +430,9 @@ func TestVerbModelsColdCacheEnrichesPoolsOnly(t *testing.T) {
 }
 
 func TestVerbModelsPickWithoutAgyAndStderrErrors(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
-	emptyBin := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("PATH", emptyBin)
+	env := newModelsTestEnv(t, home, "")
 
 	mixed := models.Catalog{
 		UpdatedAt: time.Now().UTC().Format(time.RFC3339),
@@ -416,14 +451,14 @@ func TestVerbModelsPickWithoutAgyAndStderrErrors(t *testing.T) {
 	}
 
 	// Cross-family --pick without agy on PATH falls back to Gemini with FallbackReason and leaves models.json untouched.
-	outStr, errStr, code := runCLIWithErr("models", "--pick", "judge", "--home", home)
+	outStr, errStr, code := env.runCLIWithErr("models", "--pick", "judge", "--home", home)
 	if code != 0 || strings.TrimSpace(outStr) != "gemini-4-carbon-high" {
 		t.Fatalf("--pick judge without agy: code=%d out=%q err=%q", code, outStr, errStr)
 	}
 	if !strings.Contains(errStr, "agy not found on PATH") {
 		t.Errorf("expected fallback reason on stderr, got %q", errStr)
 	}
-	outStr, errStr, code = runCLIWithErr("models", "--pick", "reviewer", "--json", "--home", home)
+	outStr, errStr, code = env.runCLIWithErr("models", "--pick", "reviewer", "--json", "--home", home)
 	if code != 0 || errStr != "" {
 		t.Fatalf("--pick reviewer --json without agy: code=%d out=%q err=%q", code, outStr, errStr)
 	}
@@ -437,7 +472,7 @@ func TestVerbModelsPickWithoutAgyAndStderrErrors(t *testing.T) {
 	}
 
 	// Explain error goes to stderr, leaving stdout clean even with --json.
-	outStr, errStr, code = runCLIWithErr("models", "--explain", "no-such-model", "--json", "--home", home)
+	outStr, errStr, code = env.runCLIWithErr("models", "--explain", "no-such-model", "--json", "--home", home)
 	if code != 1 || outStr != "" || !strings.Contains(errStr, "no entry matching") {
 		t.Errorf("--explain missing: code=%d out=%q err=%q", code, outStr, errStr)
 	}
@@ -452,7 +487,7 @@ func TestVerbModelsPickWithoutAgyAndStderrErrors(t *testing.T) {
 	if err := models.SaveCatalog(home, anthOnly); err != nil {
 		t.Fatal(err)
 	}
-	outStr, errStr, code = runCLIWithErr("models", "--pick", "verifier", "--json", "--home", home)
+	outStr, errStr, code = env.runCLIWithErr("models", "--pick", "verifier", "--json", "--home", home)
 	if code != 1 || outStr != "" || !strings.Contains(errStr, "agy not found on PATH") {
 		t.Errorf("Anthropic-only --pick without agy: code=%d out=%q err=%q", code, outStr, errStr)
 	}
@@ -473,18 +508,16 @@ func TestVerbModelsPickWithoutAgyAndStderrErrors(t *testing.T) {
 }
 
 func TestVerbModelsBenchAndScoreBreakdownCLI(t *testing.T) {
-	home, emptyBin := t.TempDir(), t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("PATH", emptyBin)
-	oldBench := models.BenchRunnerFunc
-	t.Cleanup(func() { models.BenchRunnerFunc = oldBench })
+	t.Parallel()
+	home := t.TempDir()
+	env := newModelsTestEnv(t, home, "")
 	validResp := `{"sum":44,"go_func":"func ClampScore(v int) int { if v < 0 { return 0 }; return v }","ok":true}`
-	models.BenchRunnerFunc = func(ctx context.Context, h, agy, modelID, prompt string, timeout time.Duration) (string, error) {
+	env.setBenchRunner(func(ctx context.Context, h, agy, modelID, prompt string, timeout time.Duration) (string, error) {
 		if strings.Contains(modelID, "nova") {
 			return `{"sum":0,"go_func":"bad","ok":true}`, nil
 		}
 		return validResp, nil
-	}
+	})
 	seed := models.Catalog{
 		UpdatedAt:      time.Now().UTC().Format(time.RFC3339),
 		QuotaUpdatedAt: time.Now().UTC().Format(time.RFC3339),
@@ -566,15 +599,15 @@ func TestVerbModelsBenchAndScoreBreakdownCLI(t *testing.T) {
 			t.Errorf("%v: exit=%d, want 2", bad, code)
 		}
 	}
-	if _, errStr, code := runCLIWithErr("models", "--bench", "--model", "gemini-pro-orchestrator", "--home", home); code != 1 || !strings.Contains(errStr, "interactive-only") {
+	if _, errStr, code := env.runCLIWithErr("models", "--bench", "--model", "gemini-pro-orchestrator", "--home", home); code != 1 || !strings.Contains(errStr, "interactive-only") {
 		t.Errorf("--bench interactive orchestrator: code=%d err=%q, want exit 1", code, errStr)
 	}
 }
 
 func TestVerbModelsDeprecatedTierWarning(t *testing.T) {
-	home, emptyBin := t.TempDir(), t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("PATH", emptyBin)
+	t.Parallel()
+	home := t.TempDir()
+	env := newModelsTestEnv(t, home, "")
 	now := time.Now().UTC().Truncate(time.Second)
 
 	seed := models.Catalog{
@@ -594,7 +627,7 @@ func TestVerbModelsDeprecatedTierWarning(t *testing.T) {
 
 	// 1. `--pick builder --tier flash` succeeds, ignores --tier (picks role-only gemini-4-carbon-high),
 	// and prints a single-line deprecation warning to stderr.
-	outStr, errStr, code := runCLIWithErr("models", "--pick", "builder", "--tier", "flash", "--home", home)
+	outStr, errStr, code := env.runCLIWithErr("models", "--pick", "builder", "--tier", "flash", "--home", home)
 	if code != 0 {
 		t.Fatalf("--pick builder --tier flash: code=%d out=%q err=%q, want exit 0", code, outStr, errStr)
 	}
@@ -607,7 +640,7 @@ func TestVerbModelsDeprecatedTierWarning(t *testing.T) {
 	}
 
 	// 2. `--json` keeps stdout clean JSON while still writing the 1-line warning to stderr.
-	outStr, errStr, code = runCLIWithErr("models", "--pick", "builder", "--tier", "flash", "--json", "--home", home)
+	outStr, errStr, code = env.runCLIWithErr("models", "--pick", "builder", "--tier", "flash", "--json", "--home", home)
 	if code != 0 {
 		t.Fatalf("--pick builder --tier flash --json: code=%d out=%q err=%q", code, outStr, errStr)
 	}
@@ -620,7 +653,7 @@ func TestVerbModelsDeprecatedTierWarning(t *testing.T) {
 	}
 
 	// 3. Omitting `--tier` produces no deprecation warning on stderr.
-	outStr, errStr, code = runCLIWithErr("models", "--pick", "builder", "--home", home)
+	outStr, errStr, code = env.runCLIWithErr("models", "--pick", "builder", "--home", home)
 	if code != 0 || strings.TrimSpace(outStr) != "gemini-4-carbon-high" || errStr != "" {
 		t.Fatalf("--pick builder without --tier: code=%d out=%q err=%q", code, outStr, errStr)
 	}
@@ -1114,5 +1147,47 @@ func TestRefreshModelsBestEffortRankFeedPolicyAndOffline(t *testing.T) {
 	nova := findCatalogEntryByID(t, cat.Entries, "gemini-5-nova-high")
 	if nova.MetadataSource != "rank" || nova.ContextWindow != 1000000 {
 		t.Fatalf("nova after refreshModelsBestEffort = %+v, want rank metadata", nova)
+	}
+}
+
+func TestModelsHomeTestOverrideIsolation(t *testing.T) {
+	t.Parallel()
+	homeA, homeB, homeUnset := t.TempDir(), t.TempDir(), t.TempDir()
+	var bufA bytes.Buffer
+	cleanupA := setModelsTestOverride(homeA, modelsTestOverride{
+		agySet:  true,
+		agyPath: "/fake/bin/agy-a",
+		stderr:  &bufA,
+	})
+	cleanupB := setModelsTestOverride(homeB, modelsTestOverride{
+		agySet:  true,
+		agyPath: "",
+	})
+	defer cleanupB()
+
+	// Must-pass: homeA resolves injected agyPath and per-home stderr writer.
+	if got := resolveModelsAgy(homeA); got != "/fake/bin/agy-a" {
+		t.Fatalf("resolveModelsAgy(homeA) = %q, want /fake/bin/agy-a", got)
+	}
+	if got := modelsStderr(homeA); got != &bufA {
+		t.Fatalf("modelsStderr(homeA) did not return injected buffer")
+	}
+
+	// Must-fail / isolation: homeB resolves empty agyPath regardless of ambient PATH,
+	// and unregistered home does not inherit homeA's overrides.
+	if got := resolveModelsAgy(homeB); got != "" {
+		t.Fatalf("resolveModelsAgy(homeB) = %q, want empty", got)
+	}
+	if got := resolveModelsAgy(homeUnset); got == "/fake/bin/agy-a" {
+		t.Fatalf("unregistered home leaked homeA agyPath: %q", got)
+	}
+	if got := modelsStderr(homeUnset); got == &bufA {
+		t.Fatalf("unregistered home leaked homeA stderr writer")
+	}
+
+	// Cleanup removes override cleanly.
+	cleanupA()
+	if got := resolveModelsAgy(homeA); got == "/fake/bin/agy-a" {
+		t.Fatalf("homeA override survived cleanup: %q", got)
 	}
 }

@@ -19,9 +19,9 @@ import (
 )
 
 func TestVerbModelsPolicyCLIAndBenchRuns(t *testing.T) {
-	home, emptyBin := t.TempDir(), t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("PATH", emptyBin)
+	t.Parallel()
+	home := t.TempDir()
+	env := newModelsTestEnv(t, home, "")
 	now := time.Now().UTC().Truncate(time.Second)
 
 	// 1. writesState parity for policy subcommands and --bench.
@@ -112,12 +112,12 @@ func TestVerbModelsPolicyCLIAndBenchRuns(t *testing.T) {
 	}
 
 	// --exclude-family gemini with anthropic already disabled -> strict ErrAllPoolsExhausted exit 1.
-	if outStr, errStr, code := runCLIWithErr("models", "--pick", "builder", "--exclude-family", "gemini", "--home", home); code != 1 || outStr != "" || !strings.Contains(errStr, "exhausted") {
+	if outStr, errStr, code := env.runCLIWithErr("models", "--pick", "builder", "--exclude-family", "gemini", "--home", home); code != 1 || outStr != "" || !strings.Contains(errStr, "exhausted") {
 		t.Errorf("--exclude-family all blocked: code=%d out=%q err=%q", code, outStr, errStr)
 	}
 
 	// Strict --bench --model on disabled family -> exit 1.
-	if outStr, errStr, code := runCLIWithErr("models", "--bench", "--model", "claude-opus-5-5-high", "--home", home); code != 1 || outStr != "" || !strings.Contains(errStr, "disabled family") {
+	if outStr, errStr, code := env.runCLIWithErr("models", "--bench", "--model", "claude-opus-5-5-high", "--home", home); code != 1 || outStr != "" || !strings.Contains(errStr, "disabled family") {
 		t.Errorf("--bench --model disabled under strict: code=%d out=%q err=%q", code, outStr, errStr)
 	}
 
@@ -151,12 +151,10 @@ func TestVerbModelsPolicyCLIAndBenchRuns(t *testing.T) {
 	}
 
 	// 5. --bench --runs 2 executes 2 probes per target.
-	oldBench := models.BenchRunnerFunc
-	t.Cleanup(func() { models.BenchRunnerFunc = oldBench })
 	validResp := `{"sum":44,"go_func":"func ClampScore(v int) int { if v < 0 { return 0 }; return v }","ok":true}`
-	models.BenchRunnerFunc = func(context.Context, string, string, string, string, time.Duration) (string, error) {
+	env.setBenchRunner(func(context.Context, string, string, string, string, time.Duration) (string, error) {
 		return validResp, nil
-	}
+	})
 	out.Reset()
 	if err := run([]string{"models", "--bench", "--model", "gemini-4-alpha-high", "--runs", "2", "--json", "--home", home}, &out); err != nil {
 		t.Fatalf("--bench --runs 2: %v\n%s", err, out.String())
@@ -211,7 +209,7 @@ func TestVerbModelsPolicyCLIAndBenchRuns(t *testing.T) {
 		{"models", "--pick", "builder", "--home", home},
 		{"models", "--bench", "--home", home},
 	} {
-		if _, errStr, code := runCLIWithErr(failArgs...); code != 1 || errStr == "" {
+		if _, errStr, code := env.runCLIWithErr(failArgs...); code != 1 || errStr == "" {
 			t.Errorf("corrupt policy %v: code=%d err=%q, want exit 1", failArgs, code, errStr)
 		}
 	}
@@ -225,9 +223,9 @@ func TestVerbModelsPolicyCLIAndBenchRuns(t *testing.T) {
 }
 
 func TestVerbModelsPolicySuggestCLIAndReportPointer(t *testing.T) {
-	home, emptyBin := t.TempDir(), t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("PATH", emptyBin)
+	t.Parallel()
+	home := t.TempDir()
+	env := newModelsTestEnv(t, home, "")
 	now := time.Now().UTC().Truncate(time.Second)
 
 	// 1. writesState must be false for `policy suggest`.
@@ -368,7 +366,7 @@ func TestVerbModelsPolicySuggestCLIAndReportPointer(t *testing.T) {
 	if err := os.WriteFile(models.PolicyPath(home), []byte(`{"bad":1}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, errStr, code := runCLIWithErr("models", "policy", "suggest", "--home", home); code != 1 || errStr == "" {
+	if _, errStr, code := env.runCLIWithErr("models", "policy", "suggest", "--home", home); code != 1 || errStr == "" {
 		t.Errorf("corrupt policy suggest: code=%d err=%q, want exit 1", code, errStr)
 	}
 	out.Reset()
@@ -381,21 +379,22 @@ func TestVerbModelsPolicySuggestCLIAndReportPointer(t *testing.T) {
 
 	// 7. Symlinked metrics.db fails closed exit 1 on CLI policy suggest.
 	symHome := t.TempDir()
+	symEnv := newModelsTestEnv(t, symHome, "")
 	if err := os.MkdirAll(filepath.Dir(metrics.Path(symHome)), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Symlink(metrics.Path(home), metrics.Path(symHome)); err != nil {
 		t.Fatal(err)
 	}
-	if _, errStr, code := runCLIWithErr("models", "policy", "suggest", "--home", symHome); code != 1 || !strings.Contains(errStr, "symlink") {
+	if _, errStr, code := symEnv.runCLIWithErr("models", "policy", "suggest", "--home", symHome); code != 1 || !strings.Contains(errStr, "symlink") {
 		t.Errorf("symlink metrics.db CLI policy suggest: code=%d err=%q, want exit 1 symlink error", code, errStr)
 	}
 }
 
 func TestVerbModelsPolicyCheckAndModelFlags(t *testing.T) {
-	home, emptyBin := t.TempDir(), t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("PATH", emptyBin)
+	t.Parallel()
+	home := t.TempDir()
+	env := newModelsTestEnv(t, home, "")
 
 	// 1. writesState must be false for `policy check` (read-only).
 	for _, args := range [][]string{
@@ -601,7 +600,7 @@ func TestVerbModelsPolicyCheckAndModelFlags(t *testing.T) {
 	if err := os.WriteFile(models.PolicyPath(home), []byte(`{"bad":1}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, errStr, code := runCLIWithErr("models", "policy", "check", "gemini-4-neon-high", "--home", home); code != 1 || errStr == "" {
+	if _, errStr, code := env.runCLIWithErr("models", "policy", "check", "gemini-4-neon-high", "--home", home); code != 1 || errStr == "" {
 		t.Errorf("corrupt policy check: code=%d err=%q, want exit 1", code, errStr)
 	}
 }
@@ -632,8 +631,7 @@ func TestVerbModelsHelpIncludesPolicyCheck(t *testing.T) {
 
 func TestVerbModelsPolicyRankFeedCLI(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("PATH", t.TempDir())
+	newModelsTestEnv(t, home, "")
 
 	// Must-pass: policy set --rank-feed off -> persists rank_feed:"off" and shows in policy show.
 	var out bytes.Buffer

@@ -6,10 +6,12 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -20,6 +22,40 @@ import (
 )
 
 const bareExplainSentinel = "\x00all"
+
+type modelsTestOverride struct {
+	agySet      bool
+	agyPath     string
+	stderr      io.Writer
+	benchRunner func(context.Context, string, string, string, string, time.Duration) (string, error)
+}
+
+var modelsTestHomes sync.Map // convHomeKey(home) -> modelsTestOverride
+
+func modelsTestOverrideFor(home string) (ov modelsTestOverride, ok bool) {
+	if home == "" {
+		return ov, false
+	}
+	if v, found := modelsTestHomes.Load(convHomeKey(home)); found {
+		return v.(modelsTestOverride), true
+	}
+	return ov, false
+}
+
+func resolveModelsAgy(home string) string {
+	if ov, ok := modelsTestOverrideFor(home); ok && ov.agySet {
+		return ov.agyPath
+	}
+	p, _ := dream.ResolveBinary("agy", home)
+	return p
+}
+
+func modelsStderr(home string) io.Writer {
+	if ov, ok := modelsTestOverrideFor(home); ok && ov.stderr != nil {
+		return ov.stderr
+	}
+	return stderr
+}
 
 // modelsOpts holds parsed flags for `fyr models`.
 type modelsOpts struct {
@@ -161,15 +197,15 @@ func runModels(c *runtimeCtx) error {
 	}
 	pol, _, err := models.LoadPolicy(c.home)
 	if err != nil {
-		return modelsFail(err)
+		return modelsFail(c, err)
 	}
 	sig, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
 
-	agyPath, _ := dream.ResolveBinary("agy", c.home)
+	agyPath := resolveModelsAgy(c.home)
 	cat, poolsProbed, err := loadOrRefreshCatalog(sig, c, agyPath, &pol)
 	if err != nil {
-		return modelsFail(err)
+		return modelsFail(c, err)
 	}
 	o := modelsOptsOf(c)
 	if o.bench {
@@ -196,7 +232,7 @@ func runModelsPolicy(c *runtimeCtx, pf modelsParsedFlags) error {
 	case "show":
 		pol, exists, err := models.LoadPolicy(c.home)
 		if err != nil {
-			return modelsFail(err)
+			return modelsFail(c, err)
 		}
 		if o.jsonOut {
 			return writeIndentedJSON(c, pol)
@@ -219,7 +255,7 @@ func runModelsPolicyCheck(c *runtimeCtx, o *modelsOpts, target string) error {
 	}
 	dec, err := models.CheckPolicyForHome(c.home, target, mode)
 	if err != nil {
-		return modelsFail(err)
+		return modelsFail(c, err)
 	}
 	if o.jsonOut {
 		if err := writeIndentedJSON(c, dec); err != nil {
@@ -235,8 +271,8 @@ func runModelsPolicyCheck(c *runtimeCtx, o *modelsOpts, target string) error {
 	return nil
 }
 
-func modelsFail(err error) error {
-	fmt.Fprintf(stderr, "models: %v\n", err)
+func modelsFail(c *runtimeCtx, err error) error {
+	fmt.Fprintf(modelsStderr(c.home), "models: %v\n", err)
 	return exitCode(1)
 }
 
@@ -250,22 +286,22 @@ func runModelsPolicySuggest(c *runtimeCtx, o *modelsOpts) error {
 	}
 	pol, _, err := models.LoadPolicy(c.home)
 	if err != nil {
-		return modelsFail(err)
+		return modelsFail(c, err)
 	}
 	cat, hasCat, err := models.LoadCatalog(c.home)
 	if err != nil {
-		return modelsFail(err)
+		return modelsFail(c, err)
 	}
 	now := time.Now().UTC()
 	ev, err := metrics.LoadPolicyEvidenceRO(c.home, since, now)
 	if err != nil {
-		return modelsFail(err)
+		return modelsFail(c, err)
 	}
 	rep, err := models.SuggestPolicy(cat, pol, ev, models.SuggestOptions{
 		Role: o.role, Since: o.since, IncludeDisabled: o.includeDisabled,
 	})
 	if err != nil {
-		return modelsFail(err)
+		return modelsFail(c, err)
 	}
 	rep.HasCatalog, rep.GeneratedAt = hasCat && len(cat.Entries) > 0, now.Format(time.RFC3339)
 	if o.jsonOut {
@@ -277,7 +313,7 @@ func runModelsPolicySuggest(c *runtimeCtx, o *modelsOpts) error {
 
 func runModelsPolicyReset(c *runtimeCtx, jsonOut bool) error {
 	if err := models.ResetPolicy(c.home); err != nil {
-		return modelsFail(err)
+		return modelsFail(c, err)
 	}
 	def := models.DefaultPolicy()
 	if jsonOut {
@@ -312,7 +348,7 @@ func runModelsPolicySet(c *runtimeCtx, o *modelsOpts, set map[string]bool) error
 		return usageErr(c.out, "models", "fyr models policy set: "+mutErr.Error())
 	}
 	if err != nil {
-		return modelsFail(err)
+		return modelsFail(c, err)
 	}
 	if o.jsonOut {
 		return writeIndentedJSON(c, updated)
@@ -353,10 +389,11 @@ func runModelsBench(ctx context.Context, c *runtimeCtx, cat models.Catalog, agyP
 	o := modelsOptsOf(c)
 	targets, err := models.SelectBenchTargetsWithPolicy(cat, o.model, o.max, pol)
 	if err != nil {
-		return modelsFail(err)
+		return modelsFail(c, err)
 	}
-	if len(targets) > 0 && agyPath == "" && models.UsesDefaultBenchRunner() {
-		return modelsFail(errors.New("agy not found on PATH for --bench"))
+	ov, _ := modelsTestOverrideFor(c.home)
+	if len(targets) > 0 && agyPath == "" && ov.benchRunner == nil && models.UsesDefaultBenchRunner() {
+		return modelsFail(c, errors.New("agy not found on PATH for --bench"))
 	}
 	rep, err := models.RunBenchWithOptions(ctx, c.home, agyPath, targets, func(rec models.BenchTrialRecord) error {
 		return metrics.RecordTrial(c.home, metrics.TrialInput{
@@ -365,13 +402,13 @@ func runModelsBench(ctx context.Context, c *runtimeCtx, cat models.Catalog, agyP
 			Seconds: max(rec.DurationMS/1000, 0), DurationMS: rec.DurationMS,
 			Model: rec.Model, PolicyModel: rec.Model,
 		})
-	}, models.BenchOptions{Runs: o.runs})
+	}, models.BenchOptions{Runs: o.runs, Runner: ov.benchRunner})
 	if err != nil {
-		return modelsFail(err)
+		return modelsFail(c, err)
 	}
 	updated := models.RebuildCatalogWithEvidenceAndPolicy(time.Now().UTC(), cat, models.AggregateWorkEvidence(c.home, loadMetricsModelEvidence(c.home)), pol)
 	if err := models.SaveCatalog(c.home, updated); err != nil {
-		return modelsFail(err)
+		return modelsFail(c, err)
 	}
 	models.FinalizeBenchReport(c.out, &rep, updated, !o.jsonOut)
 	if o.jsonOut {
@@ -383,7 +420,7 @@ func runModelsBench(ctx context.Context, c *runtimeCtx, cat models.Catalog, agyP
 func runModelsPick(ctx context.Context, c *runtimeCtx, cat models.Catalog, agyPath string, poolsProbed bool, pol *models.Policy) error {
 	o := modelsOptsOf(c)
 	if strings.TrimSpace(o.tier) != "" {
-		fmt.Fprintf(stderr, "fyr models: warning: --tier %q is deprecated and ignored (routing is role-only)\n", o.tier)
+		fmt.Fprintf(modelsStderr(c.home), "fyr models: warning: --tier %q is deprecated and ignored (routing is role-only)\n", o.tier)
 	}
 	if o.panel > 0 {
 		return runModelsPickPanel(ctx, c, cat, agyPath, poolsProbed, pol)
@@ -396,14 +433,14 @@ func runModelsPick(ctx context.Context, c *runtimeCtx, cat models.Catalog, agyPa
 	}
 	pick, pools, err := models.PickRoleFromCatalogForHome(ctx, cat, pickOpts, normRole, "")
 	if err != nil {
-		return modelsFail(err)
+		return modelsFail(c, err)
 	}
 	ttl := models.AdaptivePoolQuotaTTL(cat.Pools)
 	freshCached := !pickOpts.ForceRefresh && models.HasFreshPoolQuotas(cat, time.Now().UTC(), ttl)
 	if agyPath == "" && !freshCached && models.IsCrossFamilyRole(normRole) && models.IsAnthropicPick(cat.Entries, pick.Model) {
 		fb, fbErr := models.FallbackPickWithoutAgy(cat, normRole, "", pickOpts)
 		if fbErr != nil {
-			return modelsFail(fbErr)
+			return modelsFail(c, fbErr)
 		}
 		pick, pools = fb, nil
 	}
@@ -414,7 +451,7 @@ func runModelsPick(ctx context.Context, c *runtimeCtx, cat models.Catalog, agyPa
 		return writeIndentedJSON(c, pick)
 	}
 	if pick.FallbackReason != "" {
-		fmt.Fprintf(stderr, "fyr models: %s\n", pick.FallbackReason)
+		fmt.Fprintf(modelsStderr(c.home), "fyr models: %s\n", pick.FallbackReason)
 	}
 	fmt.Fprintln(c.out, pick.Model)
 	return nil
@@ -424,11 +461,11 @@ func runModelsPickPanel(ctx context.Context, c *runtimeCtx, cat models.Catalog, 
 	o := modelsOptsOf(c)
 	normRole, err := models.NormalizeRole(o.pick)
 	if err != nil {
-		return modelsFail(err)
+		return modelsFail(c, err)
 	}
 	normCaller, err := models.NormalizeCallerFamily(o.callerFamily)
 	if err != nil {
-		return modelsFail(err)
+		return modelsFail(c, err)
 	}
 	livePools, probed := models.ResolvePanelPoolsWithStatus(ctx, c.home, agyPath, cat, o.refresh && !poolsProbed)
 	req := models.PickRequest{
@@ -439,7 +476,7 @@ func runModelsPickPanel(ctx context.Context, c *runtimeCtx, cat models.Catalog, 
 	}
 	res, err := models.PickPanelFromEntriesWithPolicy(cat.Entries, livePools, normRole, "", req, o.panel)
 	if err != nil {
-		return modelsFail(err)
+		return modelsFail(c, err)
 	}
 	if probed && len(livePools) > 0 && c.home != "" && models.CheckHomeDir(c.home) == nil {
 		models.PersistCatalogPoolsBestEffort(c.home, livePools)
@@ -448,7 +485,7 @@ func runModelsPickPanel(ctx context.Context, c *runtimeCtx, cat models.Catalog, 
 		return writeIndentedJSON(c, res)
 	}
 	if res.FallbackReason != "" {
-		fmt.Fprintf(stderr, "fyr models: %s\n", res.FallbackReason)
+		fmt.Fprintf(modelsStderr(c.home), "fyr models: %s\n", res.FallbackReason)
 	}
 	fmt.Fprint(c.out, models.FormatPanelPickText(res))
 	return nil
@@ -472,7 +509,7 @@ func runModelsExplain(c *runtimeCtx, cat models.Catalog, target string) error {
 		fmt.Fprint(c.out, models.FormatCatalogEntryDetail(e))
 		return nil
 	}
-	fmt.Fprintf(stderr, "models: no entry matching %q in %s\n", target, models.CatalogPath(c.home))
+	fmt.Fprintf(modelsStderr(c.home), "models: no entry matching %q in %s\n", target, models.CatalogPath(c.home))
 	return exitCode(1)
 }
 

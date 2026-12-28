@@ -209,7 +209,13 @@ func runConvCmd(t *testing.T, args ...string) (string, int) {
 	return out.String(), exitOf(err)
 }
 
+func setConvHomeEnv(t *testing.T, home string, env map[string]string) {
+	t.Helper()
+	t.Cleanup(setConvTestOverride(home, convTestOverride{env: env}))
+}
+
 func TestConversationsFullLifecycle(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	now := time.Now().UTC()
 	mock, srv := newMockConvService(t, "test-csrf-val", []conversations.Conversation{
@@ -221,9 +227,11 @@ func TestConversationsFullLifecycle(t *testing.T) {
 	seedMetricsIngest(t, home, map[string]time.Time{
 		"stale-del": now.Add(-19 * 24 * time.Hour),
 	})
-	t.Setenv(convEnvLSAddr, strings.TrimPrefix(srv.URL, "http://"))
-	t.Setenv(convEnvLSCSRF, "test-csrf-val")
-	t.Setenv(convEnvConvID, "keep-latest")
+	setConvHomeEnv(t, home, map[string]string{
+		convEnvLSAddr: strings.TrimPrefix(srv.URL, "http://"),
+		convEnvLSCSRF: "test-csrf-val",
+		convEnvConvID: "keep-latest",
+	})
 
 	// 1. empty log wording before any prune
 	out, code := runConvCmd(t, "conversations", "log", "--home", home)
@@ -349,22 +357,25 @@ func TestConversationsGuardsAndRefusals(t *testing.T) {
 	}
 
 	// Missing LS env exits 1.
-	t.Setenv(convEnvLSAddr, "")
-	t.Setenv(convEnvLSCSRF, "")
+	setConvHomeEnv(t, home, map[string]string{})
 	if out, code := runConvCmd(t, "conversations", "prune", "--home", home); code != 1 || !strings.Contains(out, "are required") {
 		t.Fatalf("missing env: exit=%d want 1, out=%s", code, out)
 	}
 
 	// Non-loopback LS address exits 2.
-	t.Setenv(convEnvLSAddr, "192.0.2.1:443")
-	t.Setenv(convEnvLSCSRF, "test-csrf-val")
+	setConvHomeEnv(t, home, map[string]string{
+		convEnvLSAddr: "192.0.2.1:443",
+		convEnvLSCSRF: "test-csrf-val",
+	})
 	if out, code := runConvCmd(t, "conversations", "prune", "--home", home); code != 2 || !strings.Contains(out, "non-loopback") {
 		t.Fatalf("non-loopback: exit=%d want 2, out=%s", code, out)
 	}
 
 	// Invalid CSRF with valid loopback address exits 2 in both text and --json modes.
-	t.Setenv(convEnvLSAddr, "127.0.0.1:43210")
-	t.Setenv(convEnvLSCSRF, "bad\r\ncsrf")
+	setConvHomeEnv(t, home, map[string]string{
+		convEnvLSAddr: "127.0.0.1:43210",
+		convEnvLSCSRF: "bad\r\ncsrf",
+	})
 	if out, code := runConvCmd(t, "conversations", "prune", "--home", home); code != 2 || !strings.Contains(out, "conversations prune:") || !strings.Contains(out, "CSRF") {
 		t.Fatalf("invalid csrf text: exit=%d want 2, out=%s", code, out)
 	}
@@ -380,6 +391,7 @@ func TestConversationsGuardsAndRefusals(t *testing.T) {
 }
 
 func TestConversationsAutoOnVsOffReadiness(t *testing.T) {
+	t.Parallel()
 	now := time.Now().UTC()
 	staleArchived := convFixture("stale-del", "proj-a", "", now.Add(-20*24*time.Hour), true)
 	keepLatest := convFixture("keep-latest", "proj-a", "", now.Add(-1*time.Hour), false)
@@ -389,8 +401,10 @@ func TestConversationsAutoOnVsOffReadiness(t *testing.T) {
 	mockOn, srvOn := newMockConvService(t, "csrf-1", []conversations.Conversation{keepLatest, staleArchived})
 	autoCfgBytes, _ := json.Marshal(auto.Config{Enabled: true, ConversationIdle: "1h"})
 	writeTestFile(t, auto.ConfigPath(homeOn), string(autoCfgBytes)+"\n")
-	t.Setenv(convEnvLSAddr, strings.TrimPrefix(srvOn.URL, "http://"))
-	t.Setenv(convEnvLSCSRF, "csrf-1")
+	setConvHomeEnv(t, homeOn, map[string]string{
+		convEnvLSAddr: strings.TrimPrefix(srvOn.URL, "http://"),
+		convEnvLSCSRF: "csrf-1",
+	})
 	out, code := runConvCmd(t, "conversations", "prune", "--json", "--home", homeOn)
 	if code != 0 {
 		t.Fatalf("auto on prune: exit=%d out=%s", code, out)
@@ -402,8 +416,10 @@ func TestConversationsAutoOnVsOffReadiness(t *testing.T) {
 	// Case 2: auto OFF, conversation uningested (no local DB to ingest) -> triggers ingest, still deferred.
 	homeOff := t.TempDir()
 	mockOff, srvOff := newMockConvService(t, "csrf-2", []conversations.Conversation{keepLatest, staleArchived})
-	t.Setenv(convEnvLSAddr, strings.TrimPrefix(srvOff.URL, "http://"))
-	t.Setenv(convEnvLSCSRF, "csrf-2")
+	setConvHomeEnv(t, homeOff, map[string]string{
+		convEnvLSAddr: strings.TrimPrefix(srvOff.URL, "http://"),
+		convEnvLSCSRF: "csrf-2",
+	})
 	out, code = runConvCmd(t, "conversations", "prune", "--json", "--home", homeOff)
 	if code != 0 || len(mockOff.deleted) != 0 || !strings.Contains(out, `"awaiting-ingest": 1`) {
 		t.Fatalf("auto off uningested: exit=%d deleted=%v out=%s", code, mockOff.deleted, out)
@@ -418,7 +434,7 @@ func TestConversationsAutoOnVsOffReadiness(t *testing.T) {
 }
 
 func TestConversationsStatusAndUninstallPreservation(t *testing.T) {
-	t.Setenv(harness.ChildEnv, "1")
+	t.Parallel()
 	repo, home := statusHome(t)
 
 	// status text + --json includes convs line when off.
@@ -469,14 +485,16 @@ func TestSessionStartRetentionPathAAndPathB(t *testing.T) {
 			t.Fatal(err)
 		}
 		var spawned []string
-		origSpawn := convSpawnDetachedPrune
-		convSpawnDetachedPrune = func(h string) error {
-			spawned = append(spawned, h)
-			return nil
-		}
-		t.Cleanup(func() { convSpawnDetachedPrune = origSpawn })
-		t.Setenv(convEnvLSAddr, "127.0.0.1:43210")
-		t.Setenv(convEnvLSCSRF, "hook-csrf-val")
+		t.Cleanup(setConvTestOverride(home, convTestOverride{
+			env: map[string]string{
+				convEnvLSAddr: "127.0.0.1:43210",
+				convEnvLSCSRF: "hook-csrf-val",
+			},
+			spawn: func(h string) error {
+				spawned = append(spawned, h)
+				return nil
+			},
+		}))
 
 		start := time.Now()
 		notice := sessionStartRetention(t.Context(), home, now)
@@ -513,11 +531,13 @@ func TestSessionStartRetentionPathAAndPathB(t *testing.T) {
 		}
 		defer unlock()
 		var spawned int
-		origSpawn := convSpawnDetachedPrune
-		convSpawnDetachedPrune = func(string) error { spawned++; return nil }
-		t.Cleanup(func() { convSpawnDetachedPrune = origSpawn })
-		t.Setenv(convEnvLSAddr, "127.0.0.1:43210")
-		t.Setenv(convEnvLSCSRF, "hook-csrf-val")
+		t.Cleanup(setConvTestOverride(home, convTestOverride{
+			env: map[string]string{
+				convEnvLSAddr: "127.0.0.1:43210",
+				convEnvLSCSRF: "hook-csrf-val",
+			},
+			spawn: func(string) error { spawned++; return nil },
+		}))
 
 		if notice := sessionStartRetention(t.Context(), home, now); notice != "" {
 			t.Fatalf("lock held expected empty notice, got %q", notice)
@@ -557,8 +577,7 @@ func TestSessionStartRetentionPathAAndPathB(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(annDir, "old-keep-1.pbtxt"), []byte("tags: \"keep\"\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		t.Setenv(convEnvLSAddr, "")
-		t.Setenv(convEnvLSCSRF, "")
+		setConvHomeEnv(t, home, map[string]string{})
 
 		origIn := stdin
 		stdin = strings.NewReader(`{"workspacePaths":[` + jsonString(t, repo) + `]}`)
@@ -663,13 +682,14 @@ func assertNoRetRowsDirs(t *testing.T, home string) {
 }
 
 func TestSessionStartRetentionSizeGuard(t *testing.T) {
-	repo := recordRepo(t)
+	t.Parallel()
+	repo := t.TempDir()
 	now := time.Now().UTC()
-	t.Setenv(convEnvLSAddr, "")
-	t.Setenv(convEnvLSCSRF, "")
 
 	t.Run("large_db_over_2mib_skips_copy", func(t *testing.T) {
+		t.Parallel()
 		home := t.TempDir()
+		setConvHomeEnv(t, home, map[string]string{})
 		if _, _, err := conversations.On(home, conversations.OnOptions{}); err != nil {
 			t.Fatal(err)
 		}
@@ -691,7 +711,9 @@ func TestSessionStartRetentionSizeGuard(t *testing.T) {
 	})
 
 	t.Run("combined_db_plus_wal_over_2mib_skips_copy", func(t *testing.T) {
+		t.Parallel()
 		home := t.TempDir()
+		setConvHomeEnv(t, home, map[string]string{})
 		if _, _, err := conversations.On(home, conversations.OnOptions{}); err != nil {
 			t.Fatal(err)
 		}
@@ -710,7 +732,9 @@ func TestSessionStartRetentionSizeGuard(t *testing.T) {
 	})
 
 	t.Run("small_db_returns_notice", func(t *testing.T) {
+		t.Parallel()
 		home := t.TempDir()
+		setConvHomeEnv(t, home, map[string]string{})
 		if _, _, err := conversations.On(home, conversations.OnOptions{}); err != nil {
 			t.Fatal(err)
 		}
@@ -723,4 +747,54 @@ func TestSessionStartRetentionSizeGuard(t *testing.T) {
 		}
 		assertNoRetRowsDirs(t, home)
 	})
+}
+
+func TestConversationsHomeTestOverrideIsolation(t *testing.T) {
+	t.Parallel()
+	homeA, homeB, homeUnset := t.TempDir(), t.TempDir(), t.TempDir()
+	var spawnedA []string
+	cleanupA := setConvTestOverride(homeA, convTestOverride{
+		env: map[string]string{
+			convEnvLSAddr: "127.0.0.1:41111",
+			convEnvLSCSRF: "csrf-a",
+			convEnvConvID: "conv-a",
+		},
+		spawn: func(h string) error {
+			spawnedA = append(spawnedA, h)
+			return nil
+		},
+	})
+	cleanupB := setConvTestOverride(homeB, convTestOverride{
+		env: map[string]string{},
+	})
+	defer cleanupB()
+
+	// Must-pass: homeA sees its own env and spawn override.
+	if got := convEnvForHome(homeA, convEnvLSAddr); got != "127.0.0.1:41111" {
+		t.Fatalf("homeA LS addr = %q, want 127.0.0.1:41111", got)
+	}
+	if got := convEnvForHome(homeA, convEnvConvID); got != "conv-a" {
+		t.Fatalf("homeA conv ID = %q, want conv-a", got)
+	}
+	if err := convSpawnForHome(homeA); err != nil || len(spawnedA) != 1 || spawnedA[0] != homeA {
+		t.Fatalf("homeA spawn = (%v, %v), want [%s]", spawnedA, err, homeA)
+	}
+
+	// Must-fail / isolation: homeB with empty override map does not inherit homeA or ambient LS env.
+	if got := convEnvForHome(homeB, convEnvLSAddr); got != "" {
+		t.Fatalf("homeB LS addr = %q, want empty", got)
+	}
+	if got := convEnvForHome(homeB, convEnvLSCSRF); got != "" {
+		t.Fatalf("homeB LS csrf = %q, want empty", got)
+	}
+	// Unregistered home does not see homeA override.
+	if got := convEnvForHome(homeUnset, convEnvLSAddr); got == "127.0.0.1:41111" {
+		t.Fatalf("unregistered home leaked homeA override: %q", got)
+	}
+
+	// Cleanup removes override cleanly.
+	cleanupA()
+	if got := convEnvForHome(homeA, convEnvLSAddr); got == "127.0.0.1:41111" {
+		t.Fatalf("homeA override survived cleanup: %q", got)
+	}
 }

@@ -5,10 +5,12 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -29,7 +31,47 @@ const (
 var (
 	convEnv                = os.Getenv
 	convSpawnDetachedPrune = convDefaultSpawnDetachedPrune
+	convTestHomes          sync.Map // convHomeKey(home) -> convTestOverride
 )
+
+type convTestOverride struct {
+	env   map[string]string
+	spawn func(string) error
+}
+
+func convHomeKey(home string) string {
+	if abs, err := filepath.Abs(home); err == nil {
+		return abs
+	}
+	return filepath.Clean(home)
+}
+
+func setConvTestOverride(home string, ov convTestOverride) func() {
+	key := convHomeKey(home)
+	if ov.env != nil {
+		ov.env = maps.Clone(ov.env)
+	}
+	convTestHomes.Store(key, ov)
+	return func() { convTestHomes.Delete(key) }
+}
+
+func convEnvForHome(home, key string) string {
+	if v, ok := convTestHomes.Load(convHomeKey(home)); ok {
+		if ov := v.(convTestOverride); ov.env != nil {
+			return ov.env[key]
+		}
+	}
+	return convEnv(key)
+}
+
+func convSpawnForHome(home string) error {
+	if v, ok := convTestHomes.Load(convHomeKey(home)); ok {
+		if ov := v.(convTestOverride); ov.spawn != nil {
+			return ov.spawn(home)
+		}
+	}
+	return convSpawnDetachedPrune(home)
+}
 
 type convOpts struct {
 	archiveAfter, deleteAfter, hookInterval string
@@ -214,7 +256,7 @@ func convRunLog(c *runtimeCtx, co *convOpts, given map[string]bool) error {
 }
 
 func convRunPrune(c *runtimeCtx, co *convOpts) error {
-	addr, csrf := strings.TrimSpace(convEnv(convEnvLSAddr)), strings.TrimSpace(convEnv(convEnvLSCSRF))
+	addr, csrf := strings.TrimSpace(convEnvForHome(c.home, convEnvLSAddr)), strings.TrimSpace(convEnvForHome(c.home, convEnvLSCSRF))
 	if addr == "" || csrf == "" {
 		return convFailMsg(c, co.jsonOut, "conversations prune: "+convEnvLSAddr+" and "+convEnvLSCSRF+" are required (run inside an Antigravity session)", 1)
 	}
@@ -230,7 +272,7 @@ func convRunPrune(c *runtimeCtx, co *convOpts) error {
 	}
 	sum, err := conversations.Prune(ctx, conversations.PruneOptions{
 		Home: c.home, Client: client, Store: newConvReadinessAdapter(),
-		CurrentConvID: strings.TrimSpace(convEnv(convEnvConvID)),
+		CurrentConvID: strings.TrimSpace(convEnvForHome(c.home, convEnvConvID)),
 		DryRun:        co.dryRun, Force: co.force, FromHook: co.fromHook, Limit: co.limit,
 	})
 	return convFinishPrune(c, co, sum, err)
@@ -428,7 +470,7 @@ func sessionStartRetention(ctx context.Context, home string, now time.Time) stri
 	if !ok {
 		return ""
 	}
-	addr, csrf := strings.TrimSpace(convEnv(convEnvLSAddr)), strings.TrimSpace(convEnv(convEnvLSCSRF))
+	addr, csrf := strings.TrimSpace(convEnvForHome(home, convEnvLSAddr)), strings.TrimSpace(convEnvForHome(home, convEnvLSCSRF))
 	if _, err := conversations.ValidateLoopbackAddress(addr); err == nil && csrf != "" && !strings.ContainsAny(csrf, "\r\n") {
 		unlock, held, lerr := conversations.AcquireLock(home)
 		if lerr != nil || held {
@@ -436,7 +478,7 @@ func sessionStartRetention(ctx context.Context, home string, now time.Time) stri
 		}
 		_ = conversations.StampAttempt(home, now)
 		unlock()
-		_ = convSpawnDetachedPrune(home)
+		_ = convSpawnForHome(home)
 		return ""
 	}
 	if sessionStartSummaryDBExceedsLimit(home, sessionStartMaxSummaryDBBytes) {

@@ -16,9 +16,9 @@ import (
 )
 
 func TestV910ModelsCallerFamilyRolesExhaustedAndDevEval(t *testing.T) {
-	home, emptyBin := t.TempDir(), t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("PATH", emptyBin)
+	t.Parallel()
+	home := t.TempDir()
+	env := newModelsTestEnv(t, home, "")
 	now := time.Now().UTC().Truncate(time.Second)
 
 	// 1. Seed catalog with fresh healthy pools and test all 7+ agent roles + --caller-family.
@@ -77,10 +77,10 @@ func TestV910ModelsCallerFamilyRolesExhaustedAndDevEval(t *testing.T) {
 	if err := models.SaveCatalog(home, exhausted); err != nil {
 		t.Fatal(err)
 	}
-	if outStr, errStr, code := runCLIWithErr("models", "--pick", "builder", "--home", home); code == 0 || outStr != "" || !strings.Contains(errStr, "exhausted") {
+	if outStr, errStr, code := env.runCLIWithErr("models", "--pick", "builder", "--home", home); code == 0 || outStr != "" || !strings.Contains(errStr, "exhausted") {
 		t.Errorf("exhausted --pick builder: code=%d out=%q err=%q", code, outStr, errStr)
 	}
-	if outStr, errStr, code := runCLIWithErr("models", "--pick", "judge", "--home", home); code == 0 || outStr != "" || !strings.Contains(errStr, "exhausted") {
+	if outStr, errStr, code := env.runCLIWithErr("models", "--pick", "judge", "--home", home); code == 0 || outStr != "" || !strings.Contains(errStr, "exhausted") {
 		t.Errorf("exhausted --pick judge: code=%d out=%q err=%q", code, outStr, errStr)
 	}
 
@@ -136,9 +136,9 @@ func TestMergeMetricsEvidenceWeightedMeans(t *testing.T) {
 }
 
 func TestVerbModelsPickNonXHighForVerifierAndMechanical(t *testing.T) {
-	home, emptyBin := t.TempDir(), t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("PATH", emptyBin)
+	t.Parallel()
+	home := t.TempDir()
+	newModelsTestEnv(t, home, "")
 	now := time.Now().UTC().Truncate(time.Second)
 
 	entries := []models.CatalogEntry{
@@ -216,9 +216,9 @@ func seedPanelTestCatalog(t *testing.T, home string, entries []models.CatalogEnt
 }
 
 func TestModelsPickPanelJSONAndText(t *testing.T) {
-	home, emptyBin := t.TempDir(), t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("PATH", emptyBin)
+	t.Parallel()
+	home := t.TempDir()
+	newModelsTestEnv(t, home, "")
 	now := time.Now().UTC()
 
 	entries := []models.CatalogEntry{
@@ -308,6 +308,7 @@ func TestModelsPickPanelJSONAndText(t *testing.T) {
 }
 
 func TestModelsPickPanelPolicyAndLivePools(t *testing.T) {
+	t.Parallel()
 	tmp := t.TempDir()
 	home := filepath.Join(tmp, "home")
 	bin := filepath.Join(tmp, "bin")
@@ -317,8 +318,6 @@ func TestModelsPickPanelPolicyAndLivePools(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	t.Setenv("HOME", home)
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 
 	// Fake agy reports Anthropic below floor (10%) and Gemini healthy (85%).
 	agyScript := "#!/bin/sh\n" +
@@ -331,9 +330,11 @@ func TestModelsPickPanelPolicyAndLivePools(t *testing.T) {
 		"  exit 0\n" +
 		"fi\n" +
 		"exit 0\n"
-	if err := os.WriteFile(filepath.Join(bin, "agy"), []byte(agyScript), 0o755); err != nil {
+	agyPath := filepath.Join(bin, "agy")
+	if err := os.WriteFile(agyPath, []byte(agyScript), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	env := newModelsTestEnv(t, home, agyPath)
 
 	entries := []models.CatalogEntry{
 		{ID: "claude-opus-5-5-high", Family: "anthropic", Subfamily: "opus", Tier: "pro", Effort: "high", Status: "active"},
@@ -374,16 +375,16 @@ func TestModelsPickPanelPolicyAndLivePools(t *testing.T) {
 	if err := models.SavePolicy(home, strictPol); err != nil {
 		t.Fatalf("SavePolicy: %v", err)
 	}
-	_, errStr, code := runCLIWithErr("models", "--pick", "judge", "--panel", "3", "--exclude-family", "gemini", "--home", home)
+	_, errStr, code := env.runCLIWithErr("models", "--pick", "judge", "--panel", "3", "--exclude-family", "gemini", "--home", home)
 	if code != 1 {
 		t.Errorf("strict insufficient models exit = %d, want 1 (stderr=%q)", code, errStr)
 	}
 }
 
 func TestModelsPickPanelUsageErrors(t *testing.T) {
-	home, emptyBin := t.TempDir(), t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("PATH", emptyBin)
+	t.Parallel()
+	home := t.TempDir()
+	newModelsTestEnv(t, home, "")
 	seedPanelTestCatalog(t, home, []models.CatalogEntry{
 		{ID: "claude-opus-5-5-high", Family: "anthropic", Subfamily: "opus", Tier: "pro", Effort: "high", Status: "active"},
 		{ID: "gemini-4-carbon-high", Family: "gemini", Subfamily: "carbon", Tier: "pro", Effort: "high", Status: "active"},
@@ -419,6 +420,7 @@ func TestModelsPickPanelUsageErrors(t *testing.T) {
 }
 
 func TestModelsPickPanelPersistsPoolsAndStderrFallback(t *testing.T) {
+	t.Parallel()
 	tmp := t.TempDir()
 	home := filepath.Join(tmp, "home")
 	bin := filepath.Join(tmp, "bin")
@@ -428,8 +430,6 @@ func TestModelsPickPanelPersistsPoolsAndStderrFallback(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	t.Setenv("HOME", home)
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 
 	agyPath := filepath.Join(bin, "agy")
 	agyScript := "#!/bin/sh\n" +
@@ -445,6 +445,7 @@ func TestModelsPickPanelPersistsPoolsAndStderrFallback(t *testing.T) {
 	if err := os.WriteFile(agyPath, []byte(agyScript), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	env := newModelsTestEnv(t, home, agyPath)
 
 	entries := []models.CatalogEntry{
 		{ID: "claude-opus-5-5-high", Family: "anthropic", Subfamily: "opus", Tier: "pro", Effort: "high", Status: "active"},
@@ -476,7 +477,7 @@ func TestModelsPickPanelPersistsPoolsAndStderrFallback(t *testing.T) {
 	_ = os.Remove(usageLog)
 
 	// 2. Stale cache via CLI: probes live pools once and persists updated pools + QuotaUpdatedAt to models.json.
-	outStr, _, code := runCLIWithErr("models", "--pick", "judge", "--panel", "3", "--home", home)
+	outStr, _, code := env.runCLIWithErr("models", "--pick", "judge", "--panel", "3", "--home", home)
 	if code != 0 || !strings.Contains(outStr, "seat 1:") {
 		t.Fatalf("stale panel pick: code=%d out=%q", code, outStr)
 	}
@@ -513,7 +514,7 @@ func TestModelsPickPanelPersistsPoolsAndStderrFallback(t *testing.T) {
 	if err := os.Chtimes(catPath, sentinelMtime, sentinelMtime); err != nil {
 		t.Fatalf("Chtimes: %v", err)
 	}
-	if _, _, code := runCLIWithErr("models", "--pick", "judge", "--panel", "3", "--home", home); code != 0 {
+	if _, _, code := env.runCLIWithErr("models", "--pick", "judge", "--panel", "3", "--home", home); code != 0 {
 		t.Fatalf("cached panel pick failed with code %d", code)
 	}
 	logBytes2, err := os.ReadFile(usageLog)
@@ -538,7 +539,7 @@ func TestModelsPickPanelPersistsPoolsAndStderrFallback(t *testing.T) {
 		{ID: "gemini-4-carbon-high", Family: "gemini", Subfamily: "carbon", Tier: "pro", Effort: "high", Status: "active"},
 	}
 	seedPanelTestCatalog(t, home, reuseEntries, stalePools, time.Now().UTC().Add(-time.Minute))
-	txtOut, txtErr, txtCode := runCLIWithErr("models", "--pick", "judge", "--panel", "3", "--home", home)
+	txtOut, txtErr, txtCode := env.runCLIWithErr("models", "--pick", "judge", "--panel", "3", "--home", home)
 	if txtCode != 0 {
 		t.Fatalf("reuse text mode: code=%d out=%q err=%q", txtCode, txtOut, txtErr)
 	}
@@ -548,7 +549,7 @@ func TestModelsPickPanelPersistsPoolsAndStderrFallback(t *testing.T) {
 	if !strings.Contains(txtOut, "seat 1:") || !strings.Contains(txtOut, "fallback:") {
 		t.Errorf("text mode stdout missing seat/fallback lines:\n%s", txtOut)
 	}
-	jsonOut, jsonErr, jsonCode := runCLIWithErr("models", "--pick", "judge", "--panel", "3", "--json", "--home", home)
+	jsonOut, jsonErr, jsonCode := env.runCLIWithErr("models", "--pick", "judge", "--panel", "3", "--json", "--home", home)
 	if jsonCode != 0 || jsonErr != "" {
 		t.Fatalf("reuse json mode: code=%d err=%q (want silent stderr)", jsonCode, jsonErr)
 	}
