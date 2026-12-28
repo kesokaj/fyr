@@ -3,13 +3,16 @@ package search
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -1345,12 +1348,51 @@ func TestScanTranscriptStateSplitPartialLineAcrossWrites(t *testing.T) {
 	}
 }
 
-func TestSlashCompactPromptDelimiter(t *testing.T) {
-	dir, home := setupHookRepo(t), t.TempDir()
-	if err := Index(Options{Dir: dir, Home: home}, &bytes.Buffer{}); err != nil {
-		t.Fatalf("Index: %v", err)
+func queryPlannedCompactGen(ctx context.Context, db *sql.DB, convID string) (int, error) {
+	var plannedGen int
+	err := retryBusyUntilCtx(ctx, 10*time.Millisecond, func() (bool, error) {
+		err := db.QueryRowContext(ctx, `SELECT planned_compact_gen FROM session_meta WHERE conversation_id = ?`, convID).Scan(&plannedGen)
+		return isBusy(err), err
+	})
+	return plannedGen, err
+}
+
+func holdExclusiveSearchDBWriteLock(t *testing.T, dir string) func() {
+	t.Helper()
+	lockDB, err := sql.Open("sqlite", dsn(projectDB(dir)))
+	if err != nil {
+		t.Fatalf("open lockDB: %v", err)
 	}
-	db := openDB(t, dir)
+	lockDB.SetMaxOpenConns(1)
+	lockConn, err := lockDB.Conn(context.Background())
+	if err != nil {
+		_ = lockDB.Close()
+		t.Fatalf("lockDB.Conn: %v", err)
+	}
+	var once sync.Once
+	release := func() {
+		once.Do(func() {
+			_, _ = lockConn.ExecContext(context.Background(), `ROLLBACK`)
+			_ = lockConn.Close()
+			_ = lockDB.Close()
+		})
+	}
+	t.Cleanup(release)
+	for _, stmt := range []string{
+		`PRAGMA locking_mode = EXCLUSIVE`,
+		`BEGIN IMMEDIATE`,
+		`UPDATE meta SET value = value WHERE key = 'schema'`,
+	} {
+		if _, err := lockConn.ExecContext(context.Background(), stmt); err != nil {
+			release()
+			t.Fatalf("%s: %v", stmt, err)
+		}
+	}
+	return release
+}
+
+func TestSlashCompactPromptDelimiter(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name    string
 		prompt  string
@@ -1362,21 +1404,76 @@ func TestSlashCompactPromptDelimiter(t *testing.T) {
 		{name: "newline delimiter arms", prompt: "/compact\nfocus", wantGen: 0},
 	}
 	for i, tc := range cases {
-		convID := fmt.Sprintf("conv-slash-compact-%d", i)
-		raw, _ := json.Marshal(map[string]any{
-			"conversationId": convID, "workspacePaths": []string{dir},
-			"invocationNum": 0, "lastUserInput": tc.prompt,
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dir, home := setupHookRepo(t), t.TempDir()
+			if err := Index(Options{Dir: dir, Home: home}, &bytes.Buffer{}); err != nil {
+				t.Fatalf("Index: %v", err)
+			}
+			convID := fmt.Sprintf("conv-slash-compact-%d", i)
+			raw, _ := json.Marshal(map[string]any{
+				"conversationId": convID, "workspacePaths": []string{dir},
+				"invocationNum": 0, "lastUserInput": tc.prompt,
+			})
+			var out bytes.Buffer
+			if err := Search(Options{Dir: dir, Home: home, Hook: "pre-invocation", HookIn: bytes.NewReader(raw), hookDeadline: testHookDeadline}, &out); err != nil {
+				t.Fatalf("pre-invocation: %v", err)
+			}
+			db := openDB(t, dir)
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			plannedGen, err := queryPlannedCompactGen(ctx, db, convID)
+			if err != nil {
+				t.Fatalf("query planned_compact_gen: %v", err)
+			}
+			if plannedGen != tc.wantGen {
+				t.Errorf("%q: planned_compact_gen = %d, want %d", tc.prompt, plannedGen, tc.wantGen)
+			}
 		})
-		var out bytes.Buffer
-		if err := Search(Options{Dir: dir, Home: home, Hook: "pre-invocation", HookIn: bytes.NewReader(raw), hookDeadline: testHookDeadline}, &out); err != nil {
-			t.Fatalf("%s: pre-invocation: %v", tc.name, err)
-		}
-		var plannedGen int
-		if err := db.QueryRow(`SELECT planned_compact_gen FROM session_meta WHERE conversation_id = ?`, convID).Scan(&plannedGen); err != nil {
-			t.Fatalf("%s: query planned_compact_gen: %v", tc.name, err)
-		}
-		if plannedGen != tc.wantGen {
-			t.Errorf("%s (%q): planned_compact_gen = %d, want %d", tc.name, tc.prompt, plannedGen, tc.wantGen)
-		}
+	}
+}
+
+func TestSlashCompactPromptDelimiterBusyDB(t *testing.T) {
+	t.Parallel()
+	dir, home := setupHookRepo(t), t.TempDir()
+	if err := Index(Options{Dir: dir, Home: home}, &bytes.Buffer{}); err != nil {
+		t.Fatalf("Index: %v", err)
+	}
+	convID := "conv-slash-compact-busy"
+	raw, _ := json.Marshal(map[string]any{
+		"conversationId": convID, "workspacePaths": []string{dir},
+		"invocationNum": 0, "lastUserInput": "/compact",
+	})
+	var out bytes.Buffer
+	if err := Search(Options{Dir: dir, Home: home, Hook: "pre-invocation", HookIn: bytes.NewReader(raw), hookDeadline: testHookDeadline}, &out); err != nil {
+		t.Fatalf("pre-invocation: %v", err)
+	}
+
+	releaseLock := holdExclusiveSearchDBWriteLock(t, dir)
+	db := openDB(t, dir)
+
+	probeCtx, probeCancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+	_, probeErr := queryPlannedCompactGen(probeCtx, db, convID)
+	probeCancel()
+	if probeErr == nil || (!isBusy(probeErr) && !errors.Is(probeErr, context.DeadlineExceeded)) {
+		t.Fatalf("expected busy/deadline error while exclusive write lock is held, got %v", probeErr)
+	}
+
+	released := make(chan struct{})
+	go func() {
+		defer close(released)
+		time.Sleep(80 * time.Millisecond)
+		releaseLock()
+	}()
+	t.Cleanup(func() { <-released })
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	plannedGen, err := queryPlannedCompactGen(ctx, db, convID)
+	if err != nil {
+		t.Fatalf("query planned_compact_gen under transient write lock: %v", err)
+	}
+	if plannedGen != 0 {
+		t.Errorf("planned_compact_gen = %d, want 0", plannedGen)
 	}
 }
