@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/kesokaj/fyr/internal/symgraph"
 )
 
 func TestTarjanSCCExcludesIface(t *testing.T) {
@@ -532,5 +534,59 @@ func TestHiddenCouplingExcludesNonCodeDocsAndDataFiles(t *testing.T) {
 		if _, ok := wantPairs[[2]string{h.FileA, h.FileB}]; !ok {
 			t.Errorf("unexpected GraphSnapshot.HiddenCoupling entry: %+v", h)
 		}
+	}
+}
+
+func TestGodNodeFilesAggregatedByFile(t *testing.T) {
+	t.Parallel()
+	var syms []RankedSymbol
+	addSym := func(p, name, kind string) {
+		syms = append(syms, RankedSymbol{Idx: len(syms), Path: p, Name: name, Kind: kind, Exported: true, StartLine: len(syms) + 1})
+	}
+	for i := 0; i < 6; i++ {
+		addSym("pkg/hub0/hub0.go", fmt.Sprintf("HubZeroLong%d", i), "func")
+	}
+	for i := 0; i < 3; i++ {
+		addSym("pkg/hub1/hub1.go", fmt.Sprintf("HubOneLong%d", i), "func")
+	}
+	for i := 2; i <= 8; i++ {
+		addSym(fmt.Sprintf("pkg/f%02d/f%02d.go", i, i), fmt.Sprintf("MidFileLong%02d", i), "func")
+	}
+	addSym("pkg/f09/f09.go", "F09A", "func")
+	addSym("pkg/f09/f09.go", "F09B", "func")
+	addSym("pkg/f10/f10.go", "F10", "func")
+	addSym("pkg/f11/f11.go", "F11", "func")
+	addSym("pkg/hub0/hub0_test.go", "TestHubZeroIgnored", "func")
+	addSym("docs/guide.md", "GuideHeadingIgnored", "heading")
+
+	g := &symGraph{Syms: syms, Out: make([][]symgraph.Edge, len(syms)), In: make([][]symgraph.Edge, len(syms))}
+	godFiles, hubShare := computeGodNodeFilesAndHubShare(g)
+	if len(godFiles) != 10 {
+		t.Fatalf("len(godFiles) = %d, want 10 distinct hub files: %+v", len(godFiles), godFiles)
+	}
+	for _, want := range []string{"pkg/hub0/hub0.go", "pkg/hub1/hub1.go", "pkg/f02/f02.go", "pkg/f08/f08.go", "pkg/f09/f09.go"} {
+		if !godFiles[want] {
+			t.Errorf("godFiles missing expected hub file %s: %+v", want, godFiles)
+		}
+	}
+	for _, reject := range []string{"pkg/f10/f10.go", "pkg/f11/f11.go", "pkg/hub0/hub0_test.go", "docs/guide.md"} {
+		if godFiles[reject] {
+			t.Errorf("godFiles unexpectedly included %s", reject)
+		}
+	}
+	wantShare := roundSignal4(90.0 / 164.0)
+	if hubShare != wantShare {
+		t.Fatalf("hubShare = %.4f, want %.4f (aggregated top-2 of 12 files)", hubShare, wantShare)
+	}
+
+	emptyGraph := &symGraph{
+		Syms: []RankedSymbol{
+			{Idx: 0, Path: "pkg/a/a_test.go", Name: "TestOnly", Kind: "func", Exported: true},
+			{Idx: 1, Path: "docs/a.md", Name: "DocHeading", Kind: "heading", Exported: true},
+		},
+		Out: make([][]symgraph.Edge, 2), In: make([][]symgraph.Edge, 2),
+	}
+	if gf, share := computeGodNodeFilesAndHubShare(emptyGraph); len(gf) != 0 || share != 0 {
+		t.Fatalf("non-prod-only graph = (%+v, %.4f), want (empty, 0)", gf, share)
 	}
 }

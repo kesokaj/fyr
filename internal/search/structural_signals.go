@@ -2,6 +2,7 @@ package search
 
 import (
 	"database/sql"
+	"math"
 	"os"
 	"path/filepath"
 	"sort"
@@ -147,28 +148,48 @@ func computeStructuralSignalsFromGraph(db *sql.DB, repoRoot string, g *symGraph)
 	return sig
 }
 
+type godNodeFileScore struct {
+	path  string
+	score float64
+}
+
 func computeGodNodeFilesAndHubShare(g *symGraph) (map[string]bool, float64) {
-	ranked := g.Rank("", nil)
-	var prod []RankedSymbol
-	totalMass := 0.0
-	for _, s := range ranked {
-		if isTestPath(s.Path) || isDocPath(s.Path) || s.Kind == "heading" {
-			continue
-		}
-		prod = append(prod, s)
-		totalMass += s.Score
-	}
 	godFiles := map[string]bool{}
-	for i := 0; i < min(10, len(prod)); i++ {
-		godFiles[prod[i].Path] = true
-	}
-	if len(prod) == 0 || totalMass <= 0 {
+	if g == nil {
 		return godFiles, 0
 	}
-	topK := max(1, min(10, len(prod)/5))
+	byFile := map[string]float64{}
+	totalMass := 0.0
+	for _, s := range g.Rank("", nil) {
+		if s.Path == "" || isTestPath(s.Path) || isDocPath(s.Path) || s.Kind == "heading" {
+			continue
+		}
+		byFile[s.Path] += s.Score
+		totalMass += s.Score
+	}
+	if len(byFile) == 0 {
+		return godFiles, 0
+	}
+	files := make([]godNodeFileScore, 0, len(byFile))
+	for p, sc := range byFile {
+		files = append(files, godNodeFileScore{path: p, score: sc})
+	}
+	sort.Slice(files, func(i, j int) bool {
+		if math.Abs(files[i].score-files[j].score) > 1e-12 {
+			return files[i].score > files[j].score
+		}
+		return files[i].path < files[j].path
+	})
+	for i := 0; i < min(10, len(files)); i++ {
+		godFiles[files[i].path] = true
+	}
+	if totalMass <= 0 {
+		return godFiles, 0
+	}
+	topK := max(1, min(10, len(files)/5))
 	topMass := 0.0
 	for i := 0; i < topK; i++ {
-		topMass += prod[i].Score
+		topMass += files[i].score
 	}
 	return godFiles, roundSignal4(topMass / totalMass)
 }
