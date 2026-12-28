@@ -13,5 +13,12 @@
 ## Backlog
 
 - 2026-12-28 · Triage persistent high `judge_fail_rate` (`61.5%` 7d / `58.8%` 30d; 100% pre-`BUG-008` / pre-`v17` unclassified `FAIL`s) once `>= 10` post-`v17` classified verdicts accumulate (`BUG-012`, `PLAN-2026-12-27-2335-plan-audit-fix-2026-12-27` D5, `RETRO-2026-12-28-0429-retro-fyr-2026-12-28`)
+- 2026-12-28 · Fix `workflows/fyr_wf_redact.py` orphan-PEM edge cases: slice before `.upper()` in `_has_matching_non_private_pem_open` (avoid Unicode offset drift & `O(N*M)` copy) and handle escaped CRLF (`\\r\\n`), short tails after prefixed lines, and unquoted `=` padding in `_orphan_pem_escaped_nl_start` (`REVIEW-2026-12-28-1252-release-v11-18-0`)
+- 2026-12-28 · Align `internal/graph/assets/graph.html` + `graph.js` (`physicsBtn`, `themeBtn`) `aria-label` / `aria-pressed` state with swapped visible labels (WCAG 2.5.3) and give `"No matches"` a non-interactive CSS class (`REVIEW-2026-12-28-1252-release-v11-18-0`)
+- 2026-12-28 · Replace compile-time Slack token string concatenation in `internal/redact/needles_test.go` with runtime `strings.Join` construction per `.agents/rules/customizations-and-redact.md` (`REVIEW-2026-12-28-1252-release-v11-18-0`)
+- 2026-12-28 · Deduplicate preloaded-catalog nudge and context-knee helpers between `internal/hooks/hook_pre_invocation_fast.go`, `internal/hooks/hook_subagent_args.go`, and `internal/hooks/telemetry/process_artifact.go` (`REVIEW-2026-12-28-1252-release-v11-18-0`)
+- 2026-12-28 · Honor `skills/VENDORED.md` verbatim-fork doc exclusions in `preflight_scan.py` (for `skills/frontend-slate-ui/references/README.md` -> deleted `CONTRIBUTING.md`) and remove pre-existing `Path.home()` fallback in `resolve_fyr_bin` (`REVIEW-2026-12-28-1252-release-v11-18-0`)
+- 2026-12-28 · Sync advisory docs parity: add `bug-trail` (`internal/check/bug_trail.go`) to `TDD.md` § T14 & `SPEC-fyr-docs-harness` § Interfaces, note `SD8` non-fyr ADR conflict scoping in `SPEC-fyr-pre-hook-coordinator`, and refresh `TDD.md` date (`REVIEW-2026-12-28-1252-release-v11-18-0`)
+- 2026-12-28 · Review `vet-question-and-bypass` `namedGrants` ergonomics (model-chosen `rm`/`command`/`true` auto-denials) and reinforce `python3 -B` in reviewer/security prompts so shards never write `__pycache__/*.pyc` into tracked `skills/` (`REVIEW-2026-12-28-1252-release-v11-18-0`)
 
 
