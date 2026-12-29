@@ -8,16 +8,15 @@
 
 ## Now
 
-Wave 2 (Phases 7–10) of `PLAN-2026-12-29-0753-plan-backlog-and-proposal-triage-remediation-202`: context budget, skills/agents/CLI-help fixes, hooks dedup & Graph WCAG 2.5.3 a11y, and advisory docs parity (`workers: yes`, builder `gemini-4-neon-high`, `judge: none`; land Phase 7 before Phase 10 per `after: Phase 2, Phase 7`).
+Phase 11 (Coordinator-only Closeout) of `PLAN-2026-12-29-0753-plan-backlog-and-proposal-triage-remediation-202`: specs, proposals, review, eval, docs & handoff (4 `who: AI` boxes; stop before final `who: user` real-home install box).
 
-- [ ] Phase 7 — Context routing dedupe (`~700 B` freed), `fyr verify --if-fresh`, & cold-read parity (`context/AGENTS.md`, `skills/fyr-handoff/SKILL.md`)
-- [ ] Phase 8 — Review, audit, release & AST skill/agent/CLI-help fixes (`skills/fyr-{review,audit,release}/`, `agents/{builder,explorer,reviewer,security}/agent.md`, `cmd/fyr/help_{text,test}.go`, `docs/cli-reference.md`)
-- [ ] Phase 9 — Hooks helper deduplication (`internal/hooks/telemetry/process_artifact.go`, `internal/hooks/hook_{pre_invocation_fast,subagent_args}.go`) & Graph WCAG 2.5.3 a11y (`internal/graph/assets/graph.{html,js,css}`, `graph_test.go`)
-- [ ] Phase 10 — Remaining advisory docs parity (`TDD.md`, `skills/fyr-feature/references/plan-template.md`, `Workflow.md`, `features/{workflows-and-build-control,hooks-and-ast-graph}.md`)
+- [ ] Sync `SPEC-fyr-docs-harness` (`bug-trail`) & `SPEC-fyr-pre-hook-coordinator` (`SD8`), close/retire all 8 resolved global `PROPOSAL-*` and 2 retired `MEMORY-*` records, and keep `BUG-012` open (`who: AI`)
+- [ ] Run `fyr verify --if-fresh`, `reviewer` (`--code --docs`), and `security` (Phases 1, 2, 4, 8, 9) over the full plan diff (`who: AI`)
+- [ ] Run sequential isolated `fyr eval --home ~/.config/fyr/dev/fyr-eval --runner isolate` across the 9 listed rows (`who: AI`)
+- [ ] Close the plan, remove resolved items from `TODO.md` `## Backlog`, run `fyr record sync-todo`, push, and run `/fyr-handoff` (`who: AI`)
+- [ ] Real-home install from clean pushed `main` (`fyr install` -> `drift none`) and cut patch/minor release when ready (`who: user`)
 
 ## Next
-
-- Phase 11 (Coordinator-only Closeout) of `PLAN-2026-12-29-0753`: `SPEC-*` sync, global `PROPOSAL-*` closeout, `fyr verify --if-fresh`, `reviewer --code --docs`, `security`, sequential `fyr eval` (9 rows), sync `TODO.md`/`DREAM.md`, handoff (stop before `who: user` real-home install/release)
 
 ## Backlog
 
