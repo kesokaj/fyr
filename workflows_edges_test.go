@@ -6547,3 +6547,196 @@ print(json.dumps({k: {"prompt": v["prompt"], "headless_prompt": v["headless_prom
 		}
 	})
 }
+
+func TestWorkflowRedactOrphanPEMEdgeCases(t *testing.T) {
+	t.Parallel()
+	pyBin, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 not installed")
+	}
+	absRedact, err := filepath.Abs("workflows/fyr_wf_redact.py")
+	if err != nil {
+		t.Fatal(err)
+	}
+	j := func(parts ...string) string { return strings.Join(parts, "") }
+	b64A := "MIIEpAIBAAKCAQEA7v8x9y0z1A2B3C4D5E6F7G8H9I0J1K2L3M4N5O6P7Q8R9S0T"
+	b64Pad2 := "9fK2mP7qR8sT1uV3wX4yZ5aB6cD7eF8g=="
+	b64Pad1 := "9fK2mP7qR8sT1uV3wX4yZ5aB6cD7eF8gA="
+	certOpen := j("-----BEG", "IN CERT", "IFICATE-----")
+	certEnd := j("-----E", "ND CERT", "IFICATE-----")
+	rsaEnd := j("-----E", "ND ", "RSA PRI", "VATE KEY-----")
+	pgpEnd := j("-----E", "ND ", "PGP PRI", "VATE KEY BLOCK-----")
+
+	payload, err := json.Marshal(map[string]any{
+		"b64A":     b64A,
+		"b64Pad2":  b64Pad2,
+		"b64Pad1":  b64Pad1,
+		"certOpen": certOpen,
+		"certEnd":  certEnd,
+		"rsaEnd":   rsaEnd,
+		"pgpEnd":   pgpEnd,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const pyCheck = `
+import importlib.util, inspect, json, sys
+sys.dont_write_bytecode = True
+
+spec = importlib.util.spec_from_file_location("fyr_wf_redact_edge", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+d = json.loads(sys.argv[2])
+
+b64A = d["b64A"]
+b64Pad2 = d["b64Pad2"]
+b64Pad1 = d["b64Pad1"]
+certOpen = d["certOpen"]
+certEnd = d["certEnd"]
+rsaEnd = d["rsaEnd"]
+pgpEnd = d["pgpEnd"]
+
+# 1. Signature pin (D12): _has_matching_non_private_pem_open keeps exact 4-arg signature.
+params = list(inspect.signature(mod._has_matching_non_private_pem_open).parameters)
+assert params == ["s", "c_start", "c_end", "min_offset"], f"unexpected signature: {params!r}"
+
+# 2. Length-expanding Unicode (ß -> SS) before complete non-private PEM must NOT cause false-positive redaction.
+uni_complete = ("ß" * 120) + certOpen + "\n" + b64A + "\n" + certEnd
+c_start = uni_complete.index(certEnd)
+c_end = c_start + len(certEnd)
+assert mod._has_matching_non_private_pem_open(uni_complete, c_start, c_end, 0) is True, (
+    "expected _has_matching_non_private_pem_open=True after ß expansion"
+)
+assert mod.redact_text(uni_complete) == uni_complete, (
+    f"complete CERTIFICATE after ß was over-redacted: {mod.redact_text(uni_complete)!r}"
+)
+
+# 3. Length-expanding Unicode (ﬁ -> FI) before an earlier closed cert must NOT let a later orphan cert bypass redaction.
+first_cert = ("ﬁ" * 70) + certOpen + ("x" * 10) + certEnd
+orphan_tail = "\n" + b64A + "\n" + certEnd
+uni_bypass = first_cert + orphan_tail
+second_start = len(first_cert) + len("\n" + b64A + "\n")
+second_end = second_start + len(certEnd)
+assert mod._has_matching_non_private_pem_open(uni_bypass, second_start, second_end, len(first_cert)) is False, (
+    "security bypass: earlier cert shifted by ﬁ falsely matched later orphan close"
+)
+red_bypass = mod.redact_text(uni_bypass)
+assert first_cert in red_bypass, f"legitimate first cert altered: {red_bypass!r}"
+assert b64A not in red_bypass and red_bypass.endswith("\n[REDACTED]"), (
+    f"orphan cert tail leaked after ﬁ expansion: {red_bypass!r}"
+)
+
+# 4. Lowercase non-private PEM after mixed ß/ﬁ stays preserved, and empty window returns False.
+uni_lower = ("ßﬁ" * 35) + certOpen.lower() + "\n" + b64A + "\n" + certEnd.lower()
+assert mod.redact_text(uni_lower) == uni_lower, f"lowercase cert after ßﬁ altered: {mod.redact_text(uni_lower)!r}"
+assert mod._has_matching_non_private_pem_open(uni_complete, c_start, c_end, c_start) is False
+
+# 5. _orphan_pem_escaped_nl_start edge cases: CRLF \\r\\n, short tails after prefixed lines, unquoted = padding.
+cases = [
+    ("escaped_crlf_multiline", '{"err":"' + b64A + '\\r\\n' + b64Pad2 + '\\r\\n' + rsaEnd + '"}', '{"err":"[REDACTED]"}'),
+    ("escaped_crlf_mixed", '{"err":"' + b64A + '\\r\\n' + b64Pad2 + '\\n' + rsaEnd + '"}', '{"err":"[REDACTED]"}'),
+    ("escaped_crlf_header_blank", '{"err":"Proc-Type: 4,ENCRYPTED\\r\\n\\r\\n' + b64A + '\\r\\n' + rsaEnd + '"}', '{"err":"[REDACTED]"}'),
+    ("short_tail_after_prefixed_lf", '{"err":"' + b64A + '\\nABCD\\n' + rsaEnd + '"}', '{"err":"[REDACTED]"}'),
+    ("short_tail_after_prefixed_crlf", '{"err":"' + b64A + '\\r\\nABCD\\r\\n' + rsaEnd + '"}', '{"err":"[REDACTED]"}'),
+    ("short_tail_pgp_after_prefixed", '{"err":"' + b64A + '\\nABCD\\n=Ab12\\n' + pgpEnd + '"}', '{"err":"[REDACTED]"}'),
+    ("unquoted_eq_pad2_lf", 'pem=' + b64Pad2 + '\\n' + rsaEnd, 'pem=[REDACTED]'),
+    ("unquoted_eq_pad1_crlf", 'pem=' + b64Pad1 + '\\r\\n' + rsaEnd, 'pem=[REDACTED]'),
+    ("unquoted_multi_eq_pad2", 'a=1 pem=' + b64Pad2 + '\\n' + rsaEnd, 'a=1 pem=[REDACTED]'),
+    ("unquoted_eq_with_short_tail_crlf", 'pem=' + b64A + '\\r\\nABCD\\r\\n' + rsaEnd, 'pem=[REDACTED]'),
+    # Benign near-misses (must preserve non-secret prefix/prose while redacting only the orphan footer)
+    ("benign_prose_short_tail", '{"msg":"normal prose line\\nABCD\\n' + rsaEnd + '"}', '{"msg":"normal prose line\\nABCD\\n[REDACTED]"}'),
+    ("benign_two_words_after_b64", '{"msg":"' + b64A + '\\nhello\\nworld\\n' + rsaEnd + '"}', '{"msg":"' + b64A + '\\nhello\\nworld\\n[REDACTED]"}'),
+    ("benign_unquoted_digits", 'count=12345\\n' + rsaEnd, 'count=12345\\n[REDACTED]'),
+    ("benign_unquoted_triple_eq", 'pem=not===\\n' + rsaEnd, 'pem=not===\\n[REDACTED]'),
+]
+
+errs = []
+for name, inp, want in cases:
+    got = mod.redact_text(inp)
+    if got != want:
+        errs.append(f"{name}: got {got!r}, want {want!r}")
+    elif mod.redact_text(got) != got:
+        errs.append(f"{name}: non-idempotent: {got!r} -> {mod.redact_text(got)!r}")
+
+if errs:
+    raise AssertionError("\n".join(errs))
+`
+	if out, err := exec.Command(pyBin, "-B", "-c", pyCheck, absRedact, string(payload)).CombinedOutput(); err != nil {
+		t.Fatalf("orphan PEM edge-case check failed: %v\n%s", err, out)
+	}
+}
+
+func TestWorkflowHeadlessEnvNoBytecode(t *testing.T) {
+	t.Parallel()
+	pyBin, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 not installed")
+	}
+	absLib, err := filepath.Abs("workflows/fyr_workflow_lib.py")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmp := t.TempDir()
+	cleanHome := filepath.Join(tmp, "home")
+	repoDir := filepath.Join(tmp, "repo")
+	modDir := filepath.Join(tmp, "moddir")
+	for _, d := range []string{cleanHome, repoDir, modDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(modDir, "probe_mod.py"), []byte("VALUE = 42\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	const pyCheck = `
+import importlib.util, os, subprocess, sys
+sys.dont_write_bytecode = True
+lib_path, clean_home, repo_dir, mod_dir, py_bin = sys.argv[1:6]
+
+spec = importlib.util.spec_from_file_location("fyr_workflow_lib_nbc", lib_path)
+wf = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(wf)
+
+# 1. Normal path sets PYTHONDONTWRITEBYTECODE=1 without mutating base_env.
+base_norm = {"PATH": "/usr/bin" + os.pathsep + "/bin", "HOME": clean_home}
+base_norm_copy = dict(base_norm)
+env_norm = wf.headless_env(base_env=base_norm, repo_root=repo_dir)
+assert base_norm == base_norm_copy, "normal headless_env mutated base_env"
+assert env_norm.get("PYTHONDONTWRITEBYTECODE") == "1", f"normal path missing PYTHONDONTWRITEBYTECODE=1: {env_norm!r}"
+
+# 2. Normal path overrides falsy PYTHONDONTWRITEBYTECODE="0" even with isolate_git_config=False.
+base_zero = {"PATH": "/usr/bin", "HOME": clean_home, "PYTHONDONTWRITEBYTECODE": "0"}
+env_zero = wf.headless_env(base_env=base_zero, repo_root=repo_dir, isolate_git_config=False)
+assert base_zero["PYTHONDONTWRITEBYTECODE"] == "0", "headless_env mutated base_zero"
+assert env_zero.get("PYTHONDONTWRITEBYTECODE") == "1", f"failed to override PYTHONDONTWRITEBYTECODE=0: {env_zero!r}"
+
+# 3. ValueError fail-closed path (control char in repo_root) pops PATH and sets PYTHONDONTWRITEBYTECODE=1.
+base_fail = {"PATH": "/usr/bin", "HOME": clean_home}
+base_fail_copy = dict(base_fail)
+env_fail = wf.headless_env(base_env=base_fail, repo_root="bad\nroot")
+assert base_fail == base_fail_copy, "fail-closed headless_env mutated base_fail"
+assert "PATH" not in env_fail, f"fail-closed path should pop PATH: {env_fail!r}"
+assert env_fail.get("PYTHONDONTWRITEBYTECODE") == "1", f"ValueError fail-closed path missing PYTHONDONTWRITEBYTECODE=1: {env_fail!r}"
+assert env_fail.get("GIT_TERMINAL_PROMPT") == "0" and env_fail.get("GIT_NO_LAZY_FETCH") == "1"
+
+# 4. ValueError fail-closed path (~otheruser/repo, isolate_git_config=False) also sets PYTHONDONTWRITEBYTECODE=1.
+env_tilde = wf.headless_env(base_env={"PATH": "/usr/bin", "HOME": clean_home, "PYTHONDONTWRITEBYTECODE": ""}, repo_root="~otheruser/repo", isolate_git_config=False)
+assert "PATH" not in env_tilde, f"tilde fail-closed path should pop PATH: {env_tilde!r}"
+assert env_tilde.get("PYTHONDONTWRITEBYTECODE") == "1", f"tilde fail-closed path missing PYTHONDONTWRITEBYTECODE=1: {env_tilde!r}"
+
+# 5. Child python3 (without -B) launched with headless_env does not create __pycache__.
+sub = subprocess.run(
+    [py_bin, "-c", "import sys; sys.path.insert(0, sys.argv[1]); import probe_mod; assert probe_mod.VALUE == 42", mod_dir],
+    env=env_norm,
+    capture_output=True,
+    text=True,
+)
+assert sub.returncode == 0, f"child python3 failed: {sub.stderr}"
+assert not os.path.exists(os.path.join(mod_dir, "__pycache__")), "child python3 created __pycache__ despite headless_env"
+`
+	if out, err := exec.Command(pyBin, "-B", "-c", pyCheck, absLib, cleanHome, repoDir, modDir, pyBin).CombinedOutput(); err != nil {
+		t.Fatalf("headless_env PYTHONDONTWRITEBYTECODE check failed: %v\n%s", err, out)
+	}
+}

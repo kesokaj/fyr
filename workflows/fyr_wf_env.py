@@ -216,6 +216,7 @@ def headless_env(base_env=None, repo_root=None, isolate_git_config=True):
             env["GIT_CONFIG_NOSYSTEM"] = "1"
         env["GIT_TERMINAL_PROMPT"] = "0"
         env["GIT_NO_LAZY_FETCH"] = "1"
+        env["PYTHONDONTWRITEBYTECODE"] = "1"
         return env
     cur_path = str(env.get("PATH") or "")
     parts, seen, seen_real = [], set(), set()
@@ -246,6 +247,7 @@ def headless_env(base_env=None, repo_root=None, isolate_git_config=True):
         env["GIT_CONFIG_NOSYSTEM"] = "1"
     env["GIT_TERMINAL_PROMPT"] = "0"
     env["GIT_NO_LAZY_FETCH"] = "1"
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
     return env
 
 

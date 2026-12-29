@@ -218,8 +218,8 @@ func TestEveryKeywordNeedleHasANearMiss(t *testing.T) {
 	}
 	// Ensure Slack app-level (xapp-1-) and refresh/config (xoxe-1-) tokens also redact cleanly.
 	for _, sample := range []string{
-		"xa" + "pp-1-A0123456789-9876543210-abcdef012345",
-		"xo" + "xe-1-MyTokenRefreshValue0123456789",
+		strings.Join([]string{"xa", "pp-1-A0123456789-9876543210-abcdef012345"}, ""),
+		strings.Join([]string{"xo", "xe-1-MyTokenRefreshValue0123456789"}, ""),
 	} {
 		out, recs := redactLines([]byte("val="+sample+"_suffix\n"), false)
 		if len(recs) == 0 || strings.Contains(string(out), sample) {
