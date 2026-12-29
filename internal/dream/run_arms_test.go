@@ -27,10 +27,10 @@ func dreamLog(t *testing.T, f fixture) string {
 // A project whose checkout is gone, and one in use, are skipped and logged;
 // with nothing dreamed, the run's own state write is the one that fails it.
 func TestRunSkipsAndStateWriteAtFinish(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	scaffold(t, f)
-	fakeAgy(t, `{"proposals":[],"skills":[]}`, 0)
-	o := runOpts(f, &bytes.Buffer{})
+	o, _ := parallelRunOpts(t, f, &bytes.Buffer{}, `{"proposals":[],"skills":[]}`, 0)
 	gone := filepath.Join(t.TempDir(), "gone")
 	o.Projects = func(string) ([]search.Project, error) {
 		return []search.Project{{Root: gone, Name: "gone"}, project(f)}, nil
@@ -46,9 +46,9 @@ func TestRunSkipsAndStateWriteAtFinish(t *testing.T) {
 		}
 	}
 
-	old := writeState
-	writeState = func(string, []byte) error { return errors.New("disk full") }
-	defer func() { writeState = old }()
+	failHooks := *o.hooks
+	failHooks.WriteState = func(string, []byte) error { return errors.New("disk full") }
+	o.hooks = &failHooks
 	var ee *ExitError
 	if err := Run(o); !errors.As(err, &ee) || ee.Code != 2 || !strings.Contains(ee.Msg, "could not be saved") || !strings.Contains(ee.Msg, "disk full") {
 		t.Fatalf("err = %v, want exit 2 naming the lost watermarks", err)
@@ -58,6 +58,7 @@ func TestRunSkipsAndStateWriteAtFinish(t *testing.T) {
 // An answer the scanner or result parser cannot read fails with the reader's
 // reason, not "invalid output".
 func TestRunUnreadableAnswer(t *testing.T) {
+	t.Parallel()
 	// Direct oversize-line check exercises the exact 16 MiB scanner cap without
 	// piping 17 MiB through /bin/sh and keepFailure redaction under -race.
 	oversize := strings.Repeat("x", (16<<20)+1) + "\n"
@@ -72,10 +73,12 @@ func TestRunUnreadableAnswer(t *testing.T) {
 	// falling back to "invalid output".
 	f := newFixture(t)
 	scaffold(t, f)
-	agyLogin(t)
-	fakeCLI(t, "agy", `{"event":"result","result":{"status":"ERROR","response":"x"}}`+"\n", 0)
+	real := makeAgyLoginDir(t)
+	bin, _ := makeFakeCLIBin(t, "agy", `{"event":"result","result":{"status":"ERROR","response":"x"}}`+"\n", 0)
+	o := runOpts(f, &bytes.Buffer{})
+	o.hooks = &dreamHooks{RealHome: real, LookPath: lookPathInDir(bin)}
 	var ee *ExitError
-	if err := Run(runOpts(f, &bytes.Buffer{})); !errors.As(err, &ee) || ee.Code != 1 {
+	if err := Run(o); !errors.As(err, &ee) || ee.Code != 1 {
 		t.Fatalf("err = %v, want exit 1", err)
 	}
 	log := dreamLog(t, f)
@@ -85,17 +88,18 @@ func TestRunUnreadableAnswer(t *testing.T) {
 }
 
 // Proposals that cannot be stored fail the project, and its watermark stays.
+// Stays serial in Phase 10A until Phase 10B wires Options.hooks.Propose in proposals_write.go.
 func TestRunProposalWriteFails(t *testing.T) {
 	f := newFixture(t)
 	scaffold(t, f)
-	fakeAgy(t, canned, 0)
+	o, _ := parallelRunOpts(t, f, &bytes.Buffer{}, canned, 0)
 	old := propose
 	propose = func(string, string, []brain.Proposal, time.Time) ([]string, error) {
 		return nil, errors.New("store refused")
 	}
 	defer func() { propose = old }()
 	var ee *ExitError
-	if err := Run(runOpts(f, &bytes.Buffer{})); !errors.As(err, &ee) || ee.Code != 1 {
+	if err := Run(o); !errors.As(err, &ee) || ee.Code != 1 {
 		t.Fatalf("err = %v, want exit 1", err)
 	}
 	if st, _ := readState(f.home); !st.Projects[f.root].IsZero() {
@@ -107,7 +111,7 @@ func TestRunProposalWriteFails(t *testing.T) {
 }
 
 // A migrated project whose brain store cannot be read is an error naming
-// the store.
+// the store. Stays serial in Phase 10A until Phase 10B wires Options.hooks.ForDream in collect.go/collect_sources.go.
 func TestCollectBrainReadError(t *testing.T) {
 	f := newFixture(t)
 	write(t, filepath.Join(f.root, ".agents", "trail.jsonl"), "", fresh)

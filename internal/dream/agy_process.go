@@ -36,11 +36,19 @@ var agySubcommands = map[string]bool{
 // status, never from its directory's owner, which is root for a
 // non-dumpable process; an entry that cannot be read is skipped.
 func agySession(goos string, uid int) (bool, error) {
+	return agySessionWithHooks(nil, goos, uid)
+}
+
+func (o Options) agySession(goos string, uid int) (bool, error) {
+	return agySessionWithHooks(o.hooks, goos, uid)
+}
+
+func agySessionWithHooks(h *dreamHooks, goos string, uid int) (bool, error) {
 	switch goos {
 	case "linux":
-		return procSession(uid)
+		return procSessionAt(h.procRoot(), uid)
 	case "darwin":
-		out, err := psArgs(uid)
+		out, err := h.psArgsFn()(uid)
 		if err != nil {
 			return false, fmt.Errorf("the agy session check: ps: %w", err)
 		}
@@ -58,7 +66,11 @@ func agySession(goos string, uid int) (bool, error) {
 
 // procSession is agySession over procRoot.
 func procSession(uid int) (bool, error) {
-	entries, err := os.ReadDir(procRoot)
+	return procSessionAt(procRoot, uid)
+}
+
+func procSessionAt(root string, uid int) (bool, error) {
+	entries, err := os.ReadDir(root)
 	if err != nil {
 		return false, fmt.Errorf("the agy session check: %w", err)
 	}
@@ -66,7 +78,7 @@ func procSession(uid int) (bool, error) {
 		if _, err := strconv.Atoi(e.Name()); err != nil {
 			continue
 		}
-		dir := filepath.Join(procRoot, e.Name())
+		dir := filepath.Join(root, e.Name())
 		if owner, ok := realUID(dir); !ok || owner != uid {
 			continue
 		}

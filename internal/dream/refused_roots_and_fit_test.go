@@ -3,6 +3,7 @@ package dream
 import (
 	"database/sql"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -13,8 +14,9 @@ import (
 )
 
 func TestV910Ephemeral(t *testing.T) {
+	t.Parallel()
 	fakeHome := filepath.Join(t.TempDir(), "user-home")
-	t.Setenv("HOME", fakeHome)
+	o := Options{hooks: &dreamHooks{RealHome: fakeHome}}
 
 	blocked := []string{
 		"/",
@@ -33,11 +35,11 @@ func TestV910Ephemeral(t *testing.T) {
 		"/home/u/.gemini/antigravity-cli/brain/conv-1/scratch/file",
 	}
 	for _, p := range blocked {
-		if !IsEphemeralPath(p) {
-			t.Errorf("IsEphemeralPath(%q) = false, want true", p)
+		if !o.isEphemeralPath(p) {
+			t.Errorf("isEphemeralPath(%q) = false, want true", p)
 		}
-		if !IsRefusedWorkspace(p, fakeHome) {
-			t.Errorf("IsRefusedWorkspace(%q, %q) = false, want true", p, fakeHome)
+		if !o.isRefusedWorkspace(p, fakeHome) {
+			t.Errorf("isRefusedWorkspace(%q, %q) = false, want true", p, fakeHome)
 		}
 	}
 
@@ -49,11 +51,11 @@ func TestV910Ephemeral(t *testing.T) {
 		"/tmp/TestDreamFixture123/repo",
 	}
 	for _, p := range allowed {
-		if IsEphemeralPath(p) {
-			t.Errorf("IsEphemeralPath(%q) = true, want false", p)
+		if o.isEphemeralPath(p) {
+			t.Errorf("isEphemeralPath(%q) = true, want false", p)
 		}
-		if IsRefusedWorkspace(p, fakeHome) {
-			t.Errorf("IsRefusedWorkspace(%q, %q) = true, want false", p, fakeHome)
+		if o.isRefusedWorkspace(p, fakeHome) {
+			t.Errorf("isRefusedWorkspace(%q, %q) = true, want false", p, fakeHome)
 		}
 	}
 }
@@ -174,6 +176,7 @@ func TestV910DreamFit328KBWithSIM(t *testing.T) {
 }
 
 func TestV910DreamAgyRemoteControlServe(t *testing.T) {
+	t.Parallel()
 	const me = 1000
 	cases := []struct {
 		name string
@@ -187,38 +190,37 @@ func TestV910DreamAgyRemoteControlServe(t *testing.T) {
 		{"remote-control serve headless -p", []string{"agy", "remote-control", "serve", "-p", "hi"}, false},
 	}
 	for _, tc := range cases {
+		tc := tc
 		t.Run("linux/"+tc.name, func(t *testing.T) {
-			fakeProc(t, proc{uid: me, args: tc.args})
-			got, err := agySession("linux", me)
+			t.Parallel()
+			o := Options{hooks: &dreamHooks{ProcRoot: makeFakeProcDir(t, proc{uid: me, args: tc.args})}}
+			got, err := o.agySession("linux", me)
 			if err != nil || got != tc.want {
 				t.Errorf("agySession(linux, %v) = %v, %v; want %v", tc.args, got, err, tc.want)
 			}
 		})
 	}
-	oldPS := psArgs
-	t.Cleanup(func() { psArgs = oldPS })
-	psArgs = func(int) ([]byte, error) {
+	macOpts := Options{hooks: &dreamHooks{PsArgs: func(int) ([]byte, error) {
 		return []byte("/Users/u/.local/bin/agy remote-control serve --port 8080\n"), nil
-	}
-	if got, err := agySession("darwin", 501); err != nil || !got {
+	}}}
+	if got, err := macOpts.agySession("darwin", 501); err != nil || !got {
 		t.Errorf("agySession(darwin, remote-control serve) = %v, %v; want true", got, err)
 	}
 }
 
 func TestV910ResolveBinaryLocalBin(t *testing.T) {
-	origPATH := os.Getenv("PATH")
+	t.Parallel()
 	home := t.TempDir()
 	envHome := t.TempDir()
 	siblingDir := t.TempDir()
-	t.Setenv("HOME", envHome)
-	t.Setenv("PATH", t.TempDir())
-
-	origExe := dreamExecutable
-	t.Cleanup(func() { dreamExecutable = origExe })
-	dreamExecutable = func() (string, error) { return filepath.Join(siblingDir, "fyr"), nil }
+	o := Options{hooks: &dreamHooks{
+		RealHome:        envHome,
+		LookPath:        func(string) (string, error) { return "", exec.ErrNotFound },
+		DreamExecutable: func() (string, error) { return filepath.Join(siblingDir, "fyr"), nil },
+	}}
 
 	// Nothing installed yet: must return false (never leaks real operator $HOME).
-	if p, ok := ResolveBinary("agy", home); ok {
+	if p, ok := o.resolveBinary("agy", home); ok {
 		t.Fatalf("ResolveBinary with bare PATH/HOME leaked %q", p)
 	}
 	// Non-executable file in home/.local/bin must be ignored.
@@ -230,7 +232,7 @@ func TestV910ResolveBinaryLocalBin(t *testing.T) {
 	if err := os.WriteFile(nonExec, []byte("#!/bin/sh\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if p, ok := ResolveBinary("agy", home); ok {
+	if p, ok := o.resolveBinary("agy", home); ok {
 		t.Fatalf("ResolveBinary accepted non-executable %q", p)
 	}
 	// Executable in $HOME/.local/bin resolves when home/.local/bin is not executable.
@@ -242,14 +244,14 @@ func TestV910ResolveBinaryLocalBin(t *testing.T) {
 	if err := os.WriteFile(envAgy, []byte("#!/bin/sh\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if p, ok := ResolveBinary("agy", home); !ok || p != envAgy {
+	if p, ok := o.resolveBinary("agy", home); !ok || p != envAgy {
 		t.Fatalf("ResolveBinary($HOME/.local/bin) = (%q, %v), want (%q, true)", p, ok, envAgy)
 	}
 	// Executable in home/.local/bin takes precedence over $HOME/.local/bin.
 	if err := os.Chmod(nonExec, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if p, ok := ResolveBinary("agy", home); !ok || p != nonExec {
+	if p, ok := o.resolveBinary("agy", home); !ok || p != nonExec {
 		t.Fatalf("ResolveBinary(home/.local/bin) = (%q, %v), want (%q, true)", p, ok, nonExec)
 	}
 	// Executable sibling dir takes precedence over home/.local/bin.
@@ -257,15 +259,11 @@ func TestV910ResolveBinaryLocalBin(t *testing.T) {
 	if err := os.WriteFile(sibAgy, []byte("#!/bin/sh\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if p, ok := ResolveBinary("agy", home); !ok || p != sibAgy {
+	if p, ok := o.resolveBinary("agy", home); !ok || p != sibAgy {
 		t.Fatalf("ResolveBinary(sibling) = (%q, %v), want (%q, true)", p, ok, sibAgy)
 	}
 	// Bare-PATH dream --dry-run locates home/.local/bin/agy cleanly.
-	t.Setenv("PATH", origPATH)
 	f := newFixture(t)
-	t.Setenv("PATH", t.TempDir())
-	t.Setenv("HOME", t.TempDir())
-	dreamExecutable = origExe
 	fBin := filepath.Join(f.home, ".local", "bin")
 	if err := os.MkdirAll(fBin, 0o755); err != nil {
 		t.Fatal(err)
@@ -274,17 +272,25 @@ func TestV910ResolveBinaryLocalBin(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out strings.Builder
-	o := Options{Home: f.home, All: true, DryRun: true, Out: &out, Now: func() time.Time { return now }, Active: idle, Scopes: noScopes,
-		Projects: func(string) ([]search.Project, error) { return []search.Project{project(f)}, nil }}
-	if err := Run(o); err != nil {
+	dryOpts := Options{
+		Home: f.home, All: true, DryRun: true, Out: &out, Now: func() time.Time { return now }, Active: idle, Scopes: noScopes,
+		Projects: func(string) ([]search.Project, error) { return []search.Project{project(f)}, nil },
+		hooks: &dreamHooks{
+			RealHome:        t.TempDir(),
+			LookPath:        func(string) (string, error) { return "", exec.ErrNotFound },
+			DreamExecutable: func() (string, error) { return filepath.Join(t.TempDir(), "fyr"), nil },
+		},
+	}
+	if err := Run(dryOpts); err != nil {
 		t.Fatalf("bare-PATH dry-run with home/.local/bin/agy: %v\n%s", err, out.String())
 	}
 }
 
 func TestIsRefusedWorkspaceDesktopDownloadsAndGeminiBrain(t *testing.T) {
+	t.Parallel()
 	envHome := filepath.Join(t.TempDir(), "env-home")
 	explicitHome := filepath.Join(t.TempDir(), "explicit-home")
-	t.Setenv("HOME", envHome)
+	o := Options{hooks: &dreamHooks{RealHome: envHome}}
 
 	userHome, _ := os.UserHomeDir()
 
@@ -315,17 +321,21 @@ func TestIsRefusedWorkspaceDesktopDownloadsAndGeminiBrain(t *testing.T) {
 		"/home/u/.gemini/other-client/brain/session-42/notes",
 		"~/.gemini/antigravity-cli/brain/11111111-2222-3333-4444-555555555555",
 	}
+	for _, p := range refused {
+		if !o.isRefusedWorkspace(p, explicitHome) {
+			t.Errorf("isRefusedWorkspace(%q, %q) = false, want true", p, explicitHome)
+		}
+	}
 	if userHome != "" {
-		refused = append(refused,
+		for _, p := range []string{
 			filepath.Join(userHome, "Desktop"),
 			filepath.Join(userHome, "Desktop", "sub"),
 			filepath.Join(userHome, "Downloads"),
 			filepath.Join(userHome, "Downloads", "sub"),
-		)
-	}
-	for _, p := range refused {
-		if !IsRefusedWorkspace(p, explicitHome) {
-			t.Errorf("IsRefusedWorkspace(%q, %q) = false, want true", p, explicitHome)
+		} {
+			if !IsRefusedWorkspace(p, explicitHome) {
+				t.Errorf("IsRefusedWorkspace(%q, %q) = false, want true", p, explicitHome)
+			}
 		}
 	}
 
@@ -343,15 +353,15 @@ func TestIsRefusedWorkspaceDesktopDownloadsAndGeminiBrain(t *testing.T) {
 		"",
 	}
 	for _, p := range allowed {
-		if IsRefusedWorkspace(p, explicitHome) {
-			t.Errorf("IsRefusedWorkspace(%q, %q) = true, want false", p, explicitHome)
+		if o.isRefusedWorkspace(p, explicitHome) {
+			t.Errorf("isRefusedWorkspace(%q, %q) = true, want false", p, explicitHome)
 		}
 	}
 }
 
 func TestRefusedAndGhostTargetsSkippedCleanly(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
-	t.Setenv("HOME", home)
 
 	// Real git repo MUST survive --all discovery unaffected.
 	realRepo := filepath.Join(home, "workspace", "real-repo")

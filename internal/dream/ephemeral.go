@@ -17,17 +17,36 @@ func IsEphemeralPath(raw string) bool {
 	return IsRefusedWorkspace(raw)
 }
 
+func (o Options) isEphemeralPath(raw string) bool {
+	return o.isRefusedWorkspace(raw)
+}
+
+func (o Options) isRefusedWorkspace(raw string, homes ...string) bool {
+	return isRefusedWorkspaceWithHooks(o.hooks, raw, homes...)
+}
+
 // IsRefusedWorkspace reports whether raw is an ephemeral directory or a
 // refused system/user root (`/`, `/tmp`, `/private/tmp`, exact `$HOME`,
 // `<home>/Desktop`, `<home>/Downloads`, `~/.gemini/<client>/brain/<id>`, or
 // matches against any explicit home directory passed in homes).
 func IsRefusedWorkspace(raw string, homes ...string) bool {
+	var h *dreamHooks
+	for _, home := range homes {
+		if found := hooksForHome(home); found != nil {
+			h = found
+			break
+		}
+	}
+	return isRefusedWorkspaceWithHooks(h, raw, homes...)
+}
+
+func isRefusedWorkspaceWithHooks(h *dreamHooks, raw string, homes ...string) bool {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" || trimmed == search.GlobalWorkspace {
 		return false
 	}
 	clean := cleanSlashPath(trimmed)
-	if isRefusedSystemRoot(clean, homes) {
+	if isRefusedSystemRootWithHooks(h, clean, homes) {
 		return true
 	}
 	segs := strings.Split(clean, "/")
@@ -43,17 +62,20 @@ func cleanSlashPath(p string) string {
 	return path.Clean(strings.ReplaceAll(strings.TrimSpace(p), "\\", "/"))
 }
 
-func isRefusedSystemRoot(clean string, homes []string) bool {
+func isRefusedSystemRootWithHooks(h *dreamHooks, clean string, homes []string) bool {
 	if clean == "/" || clean == "/tmp" || clean == "/private/tmp" || clean == "~" {
 		return true
 	}
 	if isUnderRefusedHomeChild(clean, "~") {
 		return true
 	}
-	for _, h := range homes {
-		if matchesRefusedHomePath(clean, h) {
+	for _, home := range homes {
+		if matchesRefusedHomePath(clean, home) {
 			return true
 		}
+	}
+	if h.hasCustomRealHome() {
+		return matchesRefusedHomePath(clean, h.realHome())
 	}
 	if matchesRefusedHomePath(clean, os.Getenv("HOME")) {
 		return true
@@ -180,9 +202,13 @@ func hasGeminiBrainPath(tail []string) bool {
 }
 
 func filterRefusedProjects(projects []search.Project, home string) []search.Project {
+	return filterRefusedProjectsWithHooks(hooksForHome(home), projects, home)
+}
+
+func filterRefusedProjectsWithHooks(h *dreamHooks, projects []search.Project, home string) []search.Project {
 	kept := make([]search.Project, 0, len(projects))
 	for _, p := range projects {
-		if IsRefusedWorkspace(p.Root, home) {
+		if isRefusedWorkspaceWithHooks(h, p.Root, home) {
 			continue
 		}
 		kept = append(kept, p)

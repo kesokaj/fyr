@@ -16,9 +16,10 @@ type proc struct {
 	exe  string
 }
 
-// fakeProc points procRoot at a tree holding procs (pids from 100), a
-// non-numeric entry and a process whose status cannot be read.
-func fakeProc(t *testing.T, procs ...proc) {
+// makeFakeProcDir builds a fake /proc tree holding procs (pids from 100), a
+// non-numeric entry and a process whose status cannot be read, without mutating
+// package globals.
+func makeFakeProcDir(t *testing.T, procs ...proc) string {
 	t.Helper()
 	root := t.TempDir()
 	os.MkdirAll(filepath.Join(root, "self"), 0o755)
@@ -36,12 +37,21 @@ func fakeProc(t *testing.T, procs ...proc) {
 			os.Symlink(p.exe, filepath.Join(dir, "exe"))
 		}
 	}
+	return root
+}
+
+// fakeProc points procRoot at a tree holding procs (pids from 100), a
+// non-numeric entry and a process whose status cannot be read.
+func fakeProc(t *testing.T, procs ...proc) {
+	t.Helper()
+	root := makeFakeProcDir(t, procs...)
 	old := procRoot
 	procRoot = root
 	t.Cleanup(func() { procRoot = old })
 }
 
 func TestAgySessionLinux(t *testing.T) {
+	t.Parallel()
 	const me = 1000
 	cases := []struct {
 		name  string
@@ -62,9 +72,11 @@ func TestAgySessionLinux(t *testing.T) {
 		{"none", nil, false},
 	}
 	for _, c := range cases {
+		c := c
 		t.Run(c.name, func(t *testing.T) {
-			fakeProc(t, c.procs...)
-			got, err := agySession("linux", me)
+			t.Parallel()
+			o := Options{hooks: &dreamHooks{ProcRoot: makeFakeProcDir(t, c.procs...)}}
+			got, err := o.agySession("linux", me)
 			if err != nil || got != c.want {
 				t.Errorf("agySession = %v, %v; want %v", got, err, c.want)
 			}
@@ -73,32 +85,31 @@ func TestAgySessionLinux(t *testing.T) {
 }
 
 func TestAgySessionErrors(t *testing.T) {
-	old := procRoot
-	procRoot = filepath.Join(t.TempDir(), "absent")
-	t.Cleanup(func() { procRoot = old })
-	if _, err := agySession("linux", 1000); err == nil {
+	t.Parallel()
+	o := Options{hooks: &dreamHooks{ProcRoot: filepath.Join(t.TempDir(), "absent")}}
+	if _, err := o.agySession("linux", 1000); err == nil {
 		t.Error("an unreadable /proc was no error")
 	}
-	if _, err := agySession("plan9", 1000); err == nil {
+	if _, err := o.agySession("plan9", 1000); err == nil {
 		t.Error("a system with no check was no error")
 	}
 }
 
 func TestAgySessionMac(t *testing.T) {
-	old := psArgs
-	t.Cleanup(func() { psArgs = old })
+	t.Parallel()
 	for out, want := range map[string]bool{
 		"/usr/bin/login -fp u\n-zsh\n/Users/u/.local/bin/agy --model m\n": true,
 		"agy -p x\nagy remote-control start\n":                            false,
 		"":                                                                false,
 	} {
-		psArgs = func(int) ([]byte, error) { return []byte(out), nil }
-		if got, err := agySession("darwin", 501); err != nil || got != want {
+		out := out
+		o := Options{hooks: &dreamHooks{PsArgs: func(int) ([]byte, error) { return []byte(out), nil }}}
+		if got, err := o.agySession("darwin", 501); err != nil || got != want {
 			t.Errorf("ps %q: %v, %v; want %v", out, got, err, want)
 		}
 	}
-	psArgs = func(int) ([]byte, error) { return nil, errors.New("no ps") }
-	if _, err := agySession("darwin", 501); err == nil {
+	o := Options{hooks: &dreamHooks{PsArgs: func(int) ([]byte, error) { return nil, errors.New("no ps") }}}
+	if _, err := o.agySession("darwin", 501); err == nil {
 		t.Error("a failed ps was no error")
 	}
 }

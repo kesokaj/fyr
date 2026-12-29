@@ -61,7 +61,8 @@ type Options struct {
 	// Nil defaults to metrics.RecordBackgroundRun during realRun.
 	RecordBackgroundRun func(metrics.BackgroundRunRow) error
 
-	brainHome string // where the brain store is read: Home, or a dry run's copy
+	brainHome string      // where the brain store is read: Home, or a dry run's copy
+	hooks     *dreamHooks // unexported per-Options test hooks; nil preserves defaults
 }
 
 // idleFor is how long a project must have been left alone before a dream
@@ -101,6 +102,10 @@ type Collected struct {
 const firstLook = 14 * 24 * time.Hour
 
 func defaultProjects(home string) ([]search.Project, error) {
+	return defaultProjectsWithHooks(hooksForHome(home), home)
+}
+
+func defaultProjectsWithHooks(h *dreamHooks, home string) ([]search.Project, error) {
 	projects, err := search.ListProjects(home)
 	if err != nil {
 		return nil, err
@@ -109,7 +114,7 @@ func defaultProjects(home string) ([]search.Project, error) {
 	if err != nil {
 		return nil, err
 	}
-	return filterRefusedProjects(append(projects, agyWS...), home), nil
+	return filterRefusedProjectsWithHooks(h, append(projects, agyWS...), home), nil
 }
 
 func (o *Options) withDefaults() {
@@ -117,7 +122,8 @@ func (o *Options) withDefaults() {
 		o.Now = time.Now
 	}
 	if o.Projects == nil {
-		o.Projects = defaultProjects
+		h := o.hooks
+		o.Projects = func(home string) ([]search.Project, error) { return defaultProjectsWithHooks(h, home) }
 	}
 	if o.Scopes == nil {
 		o.Scopes = brain.Scopes
@@ -126,11 +132,14 @@ func (o *Options) withDefaults() {
 		o.brainHome = o.Home
 	}
 	if o.Active == nil {
-		bh := o.brainHome
-		o.Active = func(home string, p search.Project, now time.Time) string { return activityIn(home, bh, p, now) }
+		bh, h := o.brainHome, o.hooks
+		o.Active = func(home string, p search.Project, now time.Time) string {
+			return activityInWithHooks(h, home, bh, p, now)
+		}
 	}
 	if o.Session == nil {
-		o.Session = func() (bool, error) { return agySession(runtime.GOOS, os.Getuid()) }
+		h := o.hooks
+		o.Session = func() (bool, error) { return agySessionWithHooks(h, runtime.GOOS, os.Getuid()) }
 	}
 	if !o.DryRun && o.RecordBackgroundRun == nil && strings.TrimSpace(o.Home) != "" {
 		h := o.Home
@@ -147,6 +156,9 @@ func (o *Options) withDefaults() {
 func Run(o Options) error {
 	if o.All == (o.Project != "") {
 		return &ExitError{2, "fyr dream: exactly one of --all and --project"}
+	}
+	if o.hooks != nil && strings.TrimSpace(o.Home) != "" {
+		defer registerHomeHooks(o.Home, o.hooks)()
 	}
 	if o.DryRun && o.brainHome == "" {
 		// A dry run reads a copy of the brain store: opening the live one
@@ -271,10 +283,18 @@ func preflightLockStatus(root string, now time.Time) (string, error) {
 // is read through trail.Log, which refuses a partial clone on a git that
 // would fetch through the clone's own config (finding 2).
 func activityIn(home, brainHome string, p search.Project, now time.Time) string {
-	return activityWithin(home, brainHome, p, now, idleFor)
+	return activityInWithHooks(hooksForHome(home), home, brainHome, p, now)
+}
+
+func activityInWithHooks(h *dreamHooks, home, brainHome string, p search.Project, now time.Time) string {
+	return activityWithinWithHooks(h, home, brainHome, p, now, idleFor)
 }
 
 func activityWithin(home, brainHome string, p search.Project, now time.Time, window time.Duration) string {
+	return activityWithinWithHooks(hooksForHome(home), home, brainHome, p, now, window)
+}
+
+func activityWithinWithHooks(h *dreamHooks, home, brainHome string, p search.Project, now time.Time, window time.Duration) string {
 	cut := now.Add(-window)
 	if out, err := trail.Log(p.Root, "-1", "--format=%ct"); err == nil {
 		if sec, err := strconv.ParseInt(strings.TrimSpace(string(out)), 10, 64); err == nil {
@@ -283,7 +303,7 @@ func activityWithin(home, brainHome string, p search.Project, now time.Time, win
 			}
 		}
 	}
-	if in, err := forDream(brainHome, p.Root, now, now); err == nil && in.Last.After(cut) {
+	if in, err := h.forDreamFn()(brainHome, p.Root, now, now); err == nil && in.Last.After(cut) {
 		return "a record updated at " + in.Last.UTC().Format(time.RFC3339)
 	}
 	if convs, _, err := search.AgyConversationTextInWindow(home, p.Root, cut, now); err == nil && len(convs) > 0 {
@@ -370,6 +390,12 @@ func commandWithModel(model string) []string {
 
 func commandFor(home, model string) []string {
 	argv := commandWithModel(model)
+	if h := hooksForHome(home); h != nil && h.LookPath != nil {
+		if p, ok := resolveBinaryWithHooks(h, argv[0], home); ok {
+			argv[0] = p
+		}
+		return argv
+	}
 	if p, ok := resolveFallbackBinary(argv[0], home); ok {
 		argv[0] = p
 	}

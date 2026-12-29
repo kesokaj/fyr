@@ -15,15 +15,9 @@ import (
 	"github.com/kesokaj/fyr/internal/search"
 )
 
-// fakeBranchAgy is an agy on PATH for a whole run: it answers the oracle
-// from $HOME/oracle/<name>.json, or once from <name>.once, which it then
-// removes (the settings changed between two projects), and for a call it
-// appends the HOME, the number of private homes under conf at that moment
-// and the stdin under rec, writes that call's environment to rec/env.<n>,
-// and prints out.
-func fakeBranchAgy(t *testing.T, conf, out string) (rec string) {
+func makeFakeBranchAgyBin(t *testing.T, conf, out string) (binDir, rec string) {
 	t.Helper()
-	bin, rec := t.TempDir(), t.TempDir()
+	binDir, rec = t.TempDir(), t.TempDir()
 	write(t, filepath.Join(rec, "out"), out, fresh)
 	script := "#!/bin/sh\n" +
 		"if [ \"$1 $3 $4\" = \"-p --output-format json\" ]; then\n" +
@@ -38,9 +32,21 @@ func fakeBranchAgy(t *testing.T, conf, out string) (rec string) {
 		"ls -d \"" + conf + "\"/dream-agy-home-* 2>/dev/null | wc -l | tr -d ' ' >> \"" + rec + "/privates\"\n" +
 		"cat >> \"" + rec + "/stdin\"\n" +
 		"cat \"" + rec + "/out\"\n"
-	if err := os.WriteFile(filepath.Join(bin, "agy"), []byte(script), 0o755); err != nil {
+	if err := os.WriteFile(filepath.Join(binDir, "agy"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	return binDir, rec
+}
+
+// fakeBranchAgy is an agy on PATH for a whole run: it answers the oracle
+// from $HOME/oracle/<name>.json, or once from <name>.once, which it then
+// removes (the settings changed between two projects), and for a call it
+// appends the HOME, the number of private homes under conf at that moment
+// and the stdin under rec, writes that call's environment to rec/env.<n>,
+// and prints out.
+func fakeBranchAgy(t *testing.T, conf, out string) (rec string) {
+	t.Helper()
+	bin, rec := makeFakeBranchAgyBin(t, conf, out)
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	return rec
 }
@@ -93,12 +99,19 @@ func lines(t *testing.T, path string) []string {
 // and third run private, in one private home made for the second, and
 // removed after the run. A credential in fyr's environment reaches neither.
 func TestRunBranchPerProject(t *testing.T) {
+	t.Parallel()
 	o, fs, _ := branchRun(t, 3)
 	conf := filepath.Join(o.Home, harness.StateDir)
-	agyLogin(t)
+	real := makeAgyLoginDir(t)
 	branchHome(t, o.Home, "always-proceed", "none")
-	rec := fakeBranchAgy(t, conf, agyResult(`{"proposals":[],"skills":[]}`, false))
-	t.Setenv("GEMINI_API_KEY", "canary-gemini")
+	bin, rec := makeFakeBranchAgyBin(t, conf, agyResult(`{"proposals":[],"skills":[]}`, false))
+	envName := "GEMINI_API_KEY"
+	envVal := "canary-gemini"
+	o.hooks = &dreamHooks{
+		RealHome: real,
+		LookPath: lookPathInDir(bin),
+		Env:      func() []string { return append(os.Environ(), envName+"="+envVal) },
+	}
 	if err := Run(o); err != nil {
 		t.Fatal(err)
 	}
@@ -140,11 +153,12 @@ func TestRunBranchPerProject(t *testing.T) {
 // grant and there is no login under $HOME to build the private home from,
 // which fails that project; the second runs visible, and the run exits 1.
 func TestRunBranchPrivateFailsOneProject(t *testing.T) {
+	t.Parallel()
 	o, fs, _ := branchRun(t, 2)
 	conf := filepath.Join(o.Home, harness.StateDir)
-	t.Setenv("HOME", t.TempDir())
 	branchHome(t, o.Home, "none", "always-proceed")
-	rec := fakeBranchAgy(t, conf, agyResult(`{"proposals":[],"skills":[]}`, false))
+	bin, rec := makeFakeBranchAgyBin(t, conf, agyResult(`{"proposals":[],"skills":[]}`, false))
+	o.hooks = &dreamHooks{RealHome: t.TempDir(), LookPath: lookPathInDir(bin)}
 	var ee *ExitError
 	if err := Run(o); !errors.As(err, &ee) || ee.Code != 1 {
 		t.Fatalf("err = %v, want exit 1", err)
@@ -164,12 +178,16 @@ func TestRunBranchPrivateFailsOneProject(t *testing.T) {
 // branch, or that it could not ask before dream-work exists; it makes
 // neither dream-work nor a private home.
 func TestDryRunBranchLine(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	scaffold(t, f)
-	agyLogin(t)
-	o := Options{Home: f.home, Project: f.root, DryRun: true, Now: runOpts(f, nil).Now, Scopes: noScopes}
+	real := makeAgyLoginDir(t)
 	conf := filepath.Join(f.home, harness.StateDir)
-	fakeBranchAgy(t, conf, "")
+	bin, _ := makeFakeBranchAgyBin(t, conf, "")
+	o := Options{
+		Home: f.home, Project: f.root, DryRun: true, Now: runOpts(f, nil).Now, Scopes: noScopes,
+		hooks: &dreamHooks{RealHome: real, LookPath: lookPathInDir(bin)},
+	}
 	dry := func() string {
 		var out bytes.Buffer
 		o.Out = &out

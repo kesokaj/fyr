@@ -13,9 +13,10 @@ import (
 // within 24 hours (the dry run says so too), is tried by --project, and is
 // tried by --all once the 24 hours are past.
 func TestCooldown(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	scaffold(t, f)
-	rec := fakeAgy(t, `{"proposals":[],"skills":[]}`, 3)
+	o, rec := parallelRunOpts(t, f, &bytes.Buffer{}, `{"proposals":[],"skills":[]}`, 3)
 	stdin := filepath.Join(rec, "stdin")
 	called := func() bool {
 		_, err := os.Stat(stdin)
@@ -23,7 +24,6 @@ func TestCooldown(t *testing.T) {
 		return err == nil
 	}
 	at := now
-	o := runOpts(f, &bytes.Buffer{})
 	o.Now = func() time.Time { return at }
 
 	if Run(o); !called() {
@@ -63,6 +63,7 @@ func TestCooldown(t *testing.T) {
 // TestStateWithoutAttempts: a file an older fyr wrote has no attempts and
 // reads as none, and a run adds them.
 func TestStateWithoutAttempts(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	scaffold(t, f)
 	write(t, statePath(f.home), `{"projects":{},"last_run":{"at":"2026-09-29T03:00:00Z","projects":1,"proposals":0}}`, old)
@@ -70,8 +71,8 @@ func TestStateWithoutAttempts(t *testing.T) {
 	if err != nil || st.Attempts == nil || len(st.Attempts) != 0 {
 		t.Fatalf("readState = %+v, %v", st, err)
 	}
-	fakeAgy(t, canned, 0)
-	if err := Run(runOpts(f, &bytes.Buffer{})); err != nil {
+	o, _ := parallelRunOpts(t, f, &bytes.Buffer{}, canned, 0)
+	if err := Run(o); err != nil {
 		t.Fatal(err)
 	}
 	if st, _ := readState(f.home); !st.Attempts[f.root].Equal(now) {

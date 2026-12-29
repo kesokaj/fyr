@@ -16,12 +16,15 @@ import (
 // message on stdin, never on the command line, and runs from a private HOME
 // whose settings grant nothing, whatever the operator's own settings allow.
 func TestRunAgyPrivateHomeAndStdin(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	scaffold(t, f)
-	real := agyLogin(t)
-	rec := fakeCLI(t, "agy", agyResult(`{"proposals":[],"skills":[]}`, false), 0)
+	real := makeAgyLoginDir(t)
+	bin, rec := makeFakeCLIBin(t, "agy", agyResult(`{"proposals":[],"skills":[]}`, false), 0)
 	var out bytes.Buffer
-	if err := Run(runOpts(f, &out)); err != nil {
+	o := runOpts(f, &out)
+	o.hooks = &dreamHooks{RealHome: real, LookPath: lookPathInDir(bin)}
+	if err := Run(o); err != nil {
 		t.Fatal(err)
 	}
 	args := read(t, filepath.Join(rec, "args"))
@@ -66,12 +69,15 @@ func TestRunAgyPrivateHomeAndStdin(t *testing.T) {
 }
 
 func TestRunAgyDeniedToolIsNoAnswer(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	scaffold(t, f)
-	agyLogin(t)
-	fakeCLI(t, "agy", agyResult(`{"proposals":[],"skills":[]}`, true), 0)
+	real := makeAgyLoginDir(t)
+	bin, _ := makeFakeCLIBin(t, "agy", agyResult(`{"proposals":[],"skills":[]}`, true), 0)
+	o := runOpts(f, &bytes.Buffer{})
+	o.hooks = &dreamHooks{RealHome: real, LookPath: lookPathInDir(bin)}
 	var ee *ExitError
-	if err := Run(runOpts(f, &bytes.Buffer{})); !errors.As(err, &ee) || ee.Code != 1 {
+	if err := Run(o); !errors.As(err, &ee) || ee.Code != 1 {
 		t.Fatalf("err = %v, want exit 1", err)
 	}
 	if st, _ := readState(f.home); !st.Projects[f.root].IsZero() {
@@ -83,12 +89,14 @@ func TestRunAgyDeniedToolIsNoAnswer(t *testing.T) {
 // private home cannot be built, which fails the project that needed it,
 // exit 1, never the run (plan D12), and no call is made.
 func TestRunAgyWithoutLoginFailsTheProject(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	scaffold(t, f)
-	t.Setenv("HOME", t.TempDir())
-	rec := fakeCLI(t, "agy", agyResult(`{"proposals":[],"skills":[]}`, false), 0)
+	bin, rec := makeFakeCLIBin(t, "agy", agyResult(`{"proposals":[],"skills":[]}`, false), 0)
+	o := runOpts(f, &bytes.Buffer{})
+	o.hooks = &dreamHooks{RealHome: t.TempDir(), LookPath: lookPathInDir(bin)}
 	var ee *ExitError
-	if err := Run(runOpts(f, &bytes.Buffer{})); !errors.As(err, &ee) || ee.Code != 1 {
+	if err := Run(o); !errors.As(err, &ee) || ee.Code != 1 {
 		t.Fatalf("err = %v, want exit 1", err)
 	}
 	if log := read(t, filepath.Join(f.home, harness.StateDir, "dream.log")); !strings.Contains(log, f.root+" fail no Antigravity login") {
@@ -107,18 +115,19 @@ func TestRunAgyWithoutLoginFailsTheProject(t *testing.T) {
 // (operator probe 2026-10-09, BUG-166). The private HOME links that folder;
 // the token file is copied only when there is one. Linux keeps requiring it.
 func TestAgyHomeMacKeychain(t *testing.T) {
+	t.Parallel()
 	conf := t.TempDir()
 	real := t.TempDir()
-	t.Setenv("HOME", real)
+	o := Options{hooks: &dreamHooks{RealHome: real}}
 	keychains := filepath.Join(real, "Library", "Keychains")
 	write(t, filepath.Join(keychains, "login.keychain-db"), "keychain", fresh)
 	write(t, filepath.Join(real, ".gemini", "antigravity-cli", "installation_id"), "id", fresh)
 
-	if _, _, err := agyHome(conf, "linux"); err == nil || !strings.Contains(err.Error(), "antigravity-oauth-token") {
+	if _, _, err := o.agyHome(conf, "linux"); err == nil || !strings.Contains(err.Error(), "antigravity-oauth-token") {
 		t.Fatalf("linux without the token file: err = %v, want the missing-login error", err)
 	}
 
-	home, cleanup, err := agyHome(conf, "darwin")
+	home, cleanup, err := o.agyHome(conf, "darwin")
 	if err != nil {
 		t.Fatalf("darwin with a Keychain and no token file: %v", err)
 	}
@@ -139,7 +148,7 @@ func TestAgyHomeMacKeychain(t *testing.T) {
 
 	// Both: the file is copied and the folder linked.
 	write(t, filepath.Join(real, ".gemini", "antigravity-cli", "antigravity-oauth-token"), "token", fresh)
-	home, cleanup, err = agyHome(conf, "darwin")
+	home, cleanup, err = o.agyHome(conf, "darwin")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -153,18 +162,17 @@ func TestAgyHomeMacKeychain(t *testing.T) {
 
 	// A HOME that is not absolute is refused: the check and the link would
 	// resolve against different directories.
-	t.Setenv("HOME", "relative/home")
-	if _, _, err := agyHome(conf, "darwin"); err == nil || !strings.Contains(err.Error(), "absolute") {
+	relOpts := Options{hooks: &dreamHooks{RealHome: "relative/home"}}
+	if _, _, err := relOpts.agyHome(conf, "darwin"); err == nil || !strings.Contains(err.Error(), "absolute") {
 		t.Errorf("relative HOME: err = %v, want a refusal", err)
 	}
-	t.Setenv("HOME", real)
 
 	// Neither: the error names both places. A Keychains path that is a file
 	// is no Keychain folder.
 	os.RemoveAll(filepath.Join(real, "Library"))
 	write(t, keychains, "not a folder", fresh)
 	os.Remove(filepath.Join(real, ".gemini", "antigravity-cli", "antigravity-oauth-token"))
-	if _, _, err := agyHome(conf, "darwin"); err == nil || !strings.Contains(err.Error(), "Keychain") || !strings.Contains(err.Error(), "antigravity-oauth-token") {
+	if _, _, err := o.agyHome(conf, "darwin"); err == nil || !strings.Contains(err.Error(), "Keychain") || !strings.Contains(err.Error(), "antigravity-oauth-token") {
 		t.Errorf("darwin with no login at all: err = %v, want both places named", err)
 	}
 }
@@ -195,13 +203,16 @@ func TestAgyAuthHint(t *testing.T) {
 // TestRunAgyAuthFailureNamed: through Run, both failure paths (agy exits
 // non-zero; agy exits 0 with no answer) log the login hint.
 func TestRunAgyAuthFailureNamed(t *testing.T) {
+	t.Parallel()
 	for _, code := range []int{0, 1} {
 		f := newFixture(t)
 		scaffold(t, f)
-		agyLogin(t)
-		fakeCLI(t, "agy", "Authentication required. Please visit the URL to log in:\n", code)
+		real := makeAgyLoginDir(t)
+		bin, _ := makeFakeCLIBin(t, "agy", "Authentication required. Please visit the URL to log in:\n", code)
 		var out bytes.Buffer
-		if err := Run(runOpts(f, &out)); err == nil {
+		o := runOpts(f, &out)
+		o.hooks = &dreamHooks{RealHome: real, LookPath: lookPathInDir(bin)}
+		if err := Run(o); err == nil {
 			t.Fatalf("exit %d: a run with no login succeeded", code)
 		}
 		if log := read(t, filepath.Join(f.home, harness.StateDir, "dream.log")); !strings.Contains(log, "not logged in inside the dream job's private HOME") {

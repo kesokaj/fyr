@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -19,8 +18,12 @@ import (
 // one under $HOME, plan D12), so a missing one fails a project, not the run.
 // The dry run calls it too, so it refuses what the run refuses (SD27).
 func checkAgy(home string) error {
+	return checkAgyWithHooks(hooksForHome(home), home)
+}
+
+func checkAgyWithHooks(h *dreamHooks, home string) error {
 	name := command()[0]
-	if _, ok := ResolveBinary(name, home); !ok {
+	if _, ok := resolveBinaryWithHooks(h, name, home); !ok {
 		return fmt.Errorf("no %s on PATH: the dream job runs the Antigravity CLI", name)
 	}
 	return nil
@@ -30,7 +33,15 @@ func checkAgy(home string) error {
 // never --home: the CLI's directory, and on macOS the Keychain folder agy
 // finds the login through ("" elsewhere). It reads and creates nothing else.
 func findLogin(goos string) (src, keychains string, err error) {
-	real := os.Getenv("HOME")
+	return findLoginWithHooks(nil, goos)
+}
+
+func (o Options) findLogin(goos string) (src, keychains string, err error) {
+	return findLoginWithHooks(o.hooks, goos)
+}
+
+func findLoginWithHooks(h *dreamHooks, goos string) (src, keychains string, err error) {
+	real := h.realHome()
 	if !filepath.IsAbs(real) {
 		return "", "", fmt.Errorf("HOME is %q, not an absolute path: the dream job reads the Antigravity login from it", real)
 	}
@@ -65,7 +76,15 @@ func loginIn(goos, real string) (src, keychains string, err error) {
 // login in the Keychain and finds it only through $HOME/Library/Keychains, so
 // that folder is linked in and the token file is optional (BUG-166).
 func agyHome(conf, goos string) (string, func(), error) {
-	src, keychains, err := findLogin(goos)
+	return agyHomeWithHooks(hooksForPath(conf), conf, goos)
+}
+
+func (o Options) agyHome(conf, goos string) (string, func(), error) {
+	return agyHomeWithHooks(o.hooks, conf, goos)
+}
+
+func agyHomeWithHooks(h *dreamHooks, conf, goos string) (string, func(), error) {
+	src, keychains, err := findLoginWithHooks(h, goos)
 	if err != nil {
 		return "", nil, err
 	}
@@ -159,6 +178,9 @@ var agyEnv = []string{"PATH", "LANG", "TERM", "TMPDIR", "TZ",
 
 // childEnv is agy's environment: agyEnv's names from env, then HOME.
 func childEnv(env []string, home string) []string {
+	if h := hooksForPath(home); h != nil && h.Env != nil {
+		env = h.Env()
+	}
 	return append(trail.AllowEnv(env, agyEnv...), "HOME="+home)
 }
 
@@ -192,16 +214,24 @@ var dreamExecutable = os.Executable
 // ResolveBinary locates name by checking PATH first, then the directory beside
 // the running executable, then home/.local/bin and $HOME/.local/bin.
 func ResolveBinary(name, home string) (string, bool) {
+	return resolveBinaryWithHooks(hooksForHome(home), name, home)
+}
+
+func (o Options) resolveBinary(name, home string) (string, bool) {
+	return resolveBinaryWithHooks(o.hooks, name, home)
+}
+
+func resolveBinaryWithHooks(h *dreamHooks, name, home string) (string, bool) {
 	if name == "" {
 		return "", false
 	}
-	if p, err := exec.LookPath(name); err == nil {
+	if p, err := h.lookPathFn()(name); err == nil {
 		return p, true
 	}
 	if strings.ContainsRune(name, filepath.Separator) {
 		return "", false
 	}
-	for _, dir := range localBinDirs(home) {
+	for _, dir := range localBinDirsWithHooks(h, home) {
 		cand := filepath.Join(dir, name)
 		if isExecutableFile(cand) {
 			return cand, true
@@ -216,13 +246,18 @@ func resolveFallbackBinary(name, home string) (string, bool) {
 	if name == "" {
 		return "", false
 	}
-	if _, err := exec.LookPath(name); err == nil {
+	h := hooksForHome(home)
+	if _, err := h.lookPathFn()(name); err == nil {
 		return "", false
 	}
-	return ResolveBinary(name, home)
+	return resolveBinaryWithHooks(h, name, home)
 }
 
 func localBinDirs(home string) []string {
+	return localBinDirsWithHooks(hooksForHome(home), home)
+}
+
+func localBinDirsWithHooks(h *dreamHooks, home string) []string {
 	var dirs []string
 	seen := map[string]bool{}
 	add := func(d string) {
@@ -235,7 +270,7 @@ func localBinDirs(home string) []string {
 			dirs = append(dirs, d)
 		}
 	}
-	if exe, err := dreamExecutable(); err == nil && exe != "" {
+	if exe, err := h.dreamExecutableFn()(); err == nil && exe != "" {
 		add(filepath.Dir(exe))
 		if realExe, err := filepath.EvalSymlinks(exe); err == nil && realExe != "" {
 			add(filepath.Dir(realExe))
@@ -244,7 +279,7 @@ func localBinDirs(home string) []string {
 	if home != "" && filepath.IsAbs(home) {
 		add(filepath.Join(home, ".local", "bin"))
 	}
-	if envHome := os.Getenv("HOME"); envHome != "" && filepath.IsAbs(envHome) {
+	if envHome := h.realHome(); envHome != "" && filepath.IsAbs(envHome) {
 		add(filepath.Join(envHome, ".local", "bin"))
 	}
 	return dirs

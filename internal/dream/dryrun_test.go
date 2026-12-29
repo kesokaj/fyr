@@ -127,12 +127,15 @@ func TestDryRunLines(t *testing.T) {
 }
 
 func TestDryRunOverCapAndDropped(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	big := strings.Repeat("a memory line that fills the store. ", 8000) // ~290 KB
-	saved := forDream
-	t.Cleanup(func() { forDream = saved })
-	forDream = func(string, string, time.Time, time.Time) (brain.DreamInput, error) {
-		return brain.DreamInput{Memory: []brain.Record{{ID: "MEMORY-huge", Title: "huge", Body: big}}}, nil
+	if _, err := brain.MemoryAdd(
+		brain.Options{Home: f.home, Dir: f.root, Now: func() time.Time { return fresh }},
+		brain.MemoryEntry{Type: "project", Name: "huge", Description: "huge"},
+		strings.NewReader(big),
+	); err != nil {
+		t.Fatal(err)
 	}
 	var out bytes.Buffer
 	o := Options{Home: f.home, All: true, DryRun: true, Out: &out, Now: func() time.Time { return now }, Active: idle, Scopes: noScopes,
@@ -229,9 +232,9 @@ func TestDryRunRefusesWhatTheRunRefuses(t *testing.T) {
 }
 
 func TestDryRunNoAgyAndEarlyExitParity(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
-	agyLogin(t)
-	t.Setenv("PATH", t.TempDir())
+	hooks := noCLIHooks(t)
 
 	// Missing agy still prints target status before exit 2 when session is active.
 	var out bytes.Buffer
@@ -239,6 +242,7 @@ func TestDryRunNoAgyAndEarlyExitParity(t *testing.T) {
 		Home: f.home, All: true, DryRun: true, Out: &out, Now: func() time.Time { return now },
 		Active: idle, Scopes: noScopes, Session: session(true, nil),
 		Projects: func(string) ([]search.Project, error) { return []search.Project{project(f)}, nil },
+		hooks:    hooks,
 	})
 	var ee *ExitError
 	if !errors.As(err, &ee) || ee.Code != 2 || !strings.Contains(ee.Msg, "no agy on PATH") {
@@ -254,6 +258,7 @@ func TestDryRunNoAgyAndEarlyExitParity(t *testing.T) {
 		Home: f.home, All: true, DryRun: true, Out: &out, Now: func() time.Time { return now },
 		Active: idle, Scopes: noScopes, Session: session(false, nil),
 		Projects: func(string) ([]search.Project, error) { return []search.Project{project(f)}, nil },
+		hooks:    hooks,
 	})
 	if err != nil {
 		t.Fatalf("no session dry run err = %v, want nil", err)
@@ -270,6 +275,7 @@ func TestDryRunNoAgyAndEarlyExitParity(t *testing.T) {
 		Projects: func(string) ([]search.Project, error) {
 			return []search.Project{{Root: filepath.Join(f.root, "gone")}}, nil
 		},
+		hooks: hooks,
 	})
 	if err != nil {
 		t.Fatalf("empty SkipIngest dry run err = %v, want nil", err)
