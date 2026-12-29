@@ -11,6 +11,7 @@ import (
 )
 
 func TestLandWorktreeDirStableAndLocked(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	repo := initTestGoRepo(t)
 	c1 := runGit(t, repo, "rev-parse", "HEAD")
@@ -106,9 +107,11 @@ func TestLandWorktreeDirStableAndLocked(t *testing.T) {
 }
 
 func TestLandWorktreeDirRecoveryAndFallbacks(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 
 	t.Run("recovers stale non-worktree directory", func(t *testing.T) {
+		t.Parallel()
 		repo := initTestGoRepo(t)
 		head := runGit(t, repo, "rev-parse", "HEAD")
 		wtDir := filepath.Join(repo, ".agents", "scratch", "land-wt")
@@ -131,6 +134,7 @@ func TestLandWorktreeDirRecoveryAndFallbacks(t *testing.T) {
 	})
 
 	t.Run("recovers manually deleted persistent worktree via prune", func(t *testing.T) {
+		t.Parallel()
 		repo := initTestGoRepo(t)
 		head := runGit(t, repo, "rev-parse", "HEAD")
 		dir1, rel1, err := landWorktreeDir(ctx, repo, head)
@@ -156,6 +160,7 @@ func TestLandWorktreeDirRecoveryAndFallbacks(t *testing.T) {
 	})
 
 	t.Run("falls back to temp worktree when persistent checkout fails", func(t *testing.T) {
+		t.Parallel()
 		repo := initTestGoRepo(t)
 		head := runGit(t, repo, "rev-parse", "HEAD")
 		dir1, rel1, err := landWorktreeDir(ctx, repo, head)
@@ -193,6 +198,7 @@ func TestLandWorktreeDirRecoveryAndFallbacks(t *testing.T) {
 	})
 
 	t.Run("must-fail invalid commit", func(t *testing.T) {
+		t.Parallel()
 		repo := initTestGoRepo(t)
 		if _, _, err := landWorktreeDir(ctx, repo, "0000000000000000000000000000000000000000"); err == nil {
 			t.Fatalf("expected error for invalid commit")
@@ -200,6 +206,7 @@ func TestLandWorktreeDirRecoveryAndFallbacks(t *testing.T) {
 	})
 
 	t.Run("must-fail symlink lock path", func(t *testing.T) {
+		t.Parallel()
 		repo := initTestGoRepo(t)
 		head := runGit(t, repo, "rev-parse", "HEAD")
 		scratchDir := filepath.Join(repo, ".agents", "scratch")
@@ -217,6 +224,7 @@ func TestLandWorktreeDirRecoveryAndFallbacks(t *testing.T) {
 	})
 
 	t.Run("must-fail symlink persistent worktree path", func(t *testing.T) {
+		t.Parallel()
 		repo := initTestGoRepo(t)
 		head := runGit(t, repo, "rev-parse", "HEAD")
 		scratchDir := filepath.Join(repo, ".agents", "scratch")
@@ -233,6 +241,9 @@ func TestLandWorktreeDirRecoveryAndFallbacks(t *testing.T) {
 	})
 }
 
+// TestLandSequentialReusesPersistentWorktree calls stubFakeGoTools (t.Setenv on
+// PATH), so it intentionally omits t.Parallel() to run sequentially before
+// parallel tests under -race.
 func TestLandSequentialReusesPersistentWorktree(t *testing.T) {
 	stubFakeGoTools(t, false)
 	ctx := context.Background()
@@ -262,7 +273,9 @@ func TestLandSequentialReusesPersistentWorktree(t *testing.T) {
 }
 
 func TestTryLockLandWorktreeRefusesSymlink(t *testing.T) {
+	t.Parallel()
 	t.Run("refuses symlink lock pointing outside", func(t *testing.T) {
+		t.Parallel()
 		repo := t.TempDir()
 		scratchDir := filepath.Join(repo, ".agents", "scratch")
 		if err := os.MkdirAll(scratchDir, 0o755); err != nil {
@@ -286,6 +299,7 @@ func TestTryLockLandWorktreeRefusesSymlink(t *testing.T) {
 	})
 
 	t.Run("refuses dangling symlink lock pointing outside", func(t *testing.T) {
+		t.Parallel()
 		repo := t.TempDir()
 		scratchDir := filepath.Join(repo, ".agents", "scratch")
 		if err := os.MkdirAll(scratchDir, 0o755); err != nil {
@@ -308,6 +322,7 @@ func TestTryLockLandWorktreeRefusesSymlink(t *testing.T) {
 	})
 
 	t.Run("refuses symlink lock pointing inside scratch", func(t *testing.T) {
+		t.Parallel()
 		repo := t.TempDir()
 		scratchDir := filepath.Join(repo, ".agents", "scratch")
 		if err := os.MkdirAll(scratchDir, 0o755); err != nil {
@@ -327,6 +342,7 @@ func TestTryLockLandWorktreeRefusesSymlink(t *testing.T) {
 	})
 
 	t.Run("refuses symlinked scratch directory", func(t *testing.T) {
+		t.Parallel()
 		repo := t.TempDir()
 		agentsDir := filepath.Join(repo, ".agents")
 		if err := os.MkdirAll(agentsDir, 0o755); err != nil {
@@ -349,6 +365,7 @@ func TestTryLockLandWorktreeRefusesSymlink(t *testing.T) {
 	})
 
 	t.Run("locks regular scratch lock file and blocks concurrent caller", func(t *testing.T) {
+		t.Parallel()
 		repo := t.TempDir()
 		f1, locked1, err := tryLockLandWorktree(repo)
 		if err != nil || !locked1 || f1 == nil {

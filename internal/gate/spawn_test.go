@@ -209,6 +209,7 @@ func TestSpawnGuards(t *testing.T) {
 	ctx := context.Background()
 
 	t.Run("unwrap kickoff fence", func(t *testing.T) {
+		t.Parallel()
 		body := "# Handoff\n\n## Kickoff\n\n```text\nDo Phase 2.\nNever: /fyr-release v1.0.0\n```\n\n## Done\n"
 		got := unwrapKickoffFence(extractKickoffSection(body))
 		if got != "Do Phase 2.\nNever: /fyr-release v1.0.0" {
@@ -225,6 +226,7 @@ func TestSpawnGuards(t *testing.T) {
 	})
 
 	t.Run("worker mode linked worktree and work branch", func(t *testing.T) {
+		t.Parallel()
 		repo := initTestGoRepo(t)
 		home := t.TempDir()
 		spawnTestEnableProject(t, home, repo, nil)
@@ -256,6 +258,7 @@ func TestSpawnGuards(t *testing.T) {
 	})
 
 	t.Run("worker mode env role and brief markers", func(t *testing.T) {
+		t.Parallel()
 		repo := initTestGoRepo(t)
 		home := t.TempDir()
 		spawnTestEnableProject(t, home, repo, nil)
@@ -326,6 +329,7 @@ func TestSpawnGuards(t *testing.T) {
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
 				res, err := Spawn(ctx, tc.opts)
 				if err == nil || res.ExitCode != SpawnExitGuard || res.Code != SpawnCodeWorkerMode {
 					t.Fatalf("%s: want worker_mode(4), got exit=%d code=%s err=%v", tc.name, res.ExitCode, res.Code, err)
@@ -349,6 +353,7 @@ func TestSpawnGuards(t *testing.T) {
 	})
 
 	t.Run("release locks and directives", func(t *testing.T) {
+		t.Parallel()
 		repo := initTestGoRepo(t)
 		home := t.TempDir()
 		spawnTestEnableProject(t, home, repo, nil)
@@ -424,6 +429,7 @@ func TestSpawnGuards(t *testing.T) {
 	})
 
 	t.Run("human decision who:user and Open: guards on kickoff and referenced plans", func(t *testing.T) {
+		t.Parallel()
 		repo := initTestGoRepo(t)
 		home := t.TempDir()
 		spawnTestEnableProject(t, home, repo, nil)
@@ -513,6 +519,7 @@ func TestSpawnGuards(t *testing.T) {
 	})
 
 	t.Run("secret prompt paths and symlinks refused", func(t *testing.T) {
+		t.Parallel()
 		repo := initTestGoRepo(t)
 		home := t.TempDir()
 		spawnTestEnableProject(t, home, repo, nil)
@@ -607,6 +614,7 @@ func TestSpawnGuards(t *testing.T) {
 	})
 
 	t.Run("dirty tree and guarded allow-dirty", func(t *testing.T) {
+		t.Parallel()
 		repo := initTestGoRepo(t)
 		home := t.TempDir()
 		spawnTestEnableProject(t, home, repo, nil)
@@ -699,6 +707,7 @@ func TestSpawnGuards(t *testing.T) {
 	})
 
 	t.Run("plan checkbox digest and nothing queued", func(t *testing.T) {
+		t.Parallel()
 		repo := initTestGoRepo(t)
 		home := t.TempDir()
 		if got := spawnPlanCheckboxDigest(home, repo); got != "none" {
@@ -736,6 +745,7 @@ func TestSpawnGuards(t *testing.T) {
 	})
 
 	t.Run("unborn HEAD vs unexpected git error in dirty sha and finalize prep", func(t *testing.T) {
+		t.Parallel()
 		// Valid 0-commit repo (unborn HEAD): clean and dirty (--allow-dirty) succeed with GitHead="".
 		unborn := t.TempDir()
 		runGit(t, unborn, "init", "-b", "main")
@@ -956,6 +966,7 @@ func TestSpawnUnbornHeadAndCorruptRefs(t *testing.T) {
 	ctx := context.Background()
 
 	t.Run("genuine 0-commit unborn repo succeeds", func(t *testing.T) {
+		t.Parallel()
 		repo := t.TempDir()
 		runGit(t, repo, "init", "-b", "main")
 		if !gitIsUnbornHead(ctx, repo) {
@@ -971,6 +982,7 @@ func TestSpawnUnbornHeadAndCorruptRefs(t *testing.T) {
 	})
 
 	t.Run("committed repo is not unborn and resolves commit SHA", func(t *testing.T) {
+		t.Parallel()
 		repo := initTestGoRepo(t)
 		if gitIsUnbornHead(ctx, repo) {
 			t.Fatal("gitIsUnbornHead = true on committed repo, want false")
@@ -982,6 +994,7 @@ func TestSpawnUnbornHeadAndCorruptRefs(t *testing.T) {
 	})
 
 	t.Run("corrupt loose target ref fails closed", func(t *testing.T) {
+		t.Parallel()
 		repo := t.TempDir()
 		runGit(t, repo, "init", "-b", "main")
 		writeFile(t, filepath.Join(repo, ".git", "HEAD"), "ref: refs/heads/main\n")
@@ -990,6 +1003,7 @@ func TestSpawnUnbornHeadAndCorruptRefs(t *testing.T) {
 	})
 
 	t.Run("broken symlink loose target ref fails closed", func(t *testing.T) {
+		t.Parallel()
 		repo := t.TempDir()
 		runGit(t, repo, "init", "-b", "main")
 		writeFile(t, filepath.Join(repo, ".git", "HEAD"), "ref: refs/heads/main\n")
@@ -1011,6 +1025,7 @@ func TestSpawnUnbornHeadAndCorruptRefs(t *testing.T) {
 		{name: "missing object bogus 40-hex SHA", sha: "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			repo := t.TempDir()
 			runGit(t, repo, "init", "-b", "main")
 			writeFile(t, filepath.Join(repo, ".git", "HEAD"), "ref: refs/heads/main\n")
@@ -1020,6 +1035,7 @@ func TestSpawnUnbornHeadAndCorruptRefs(t *testing.T) {
 	}
 
 	t.Run("packed ref pointing to missing object fails closed", func(t *testing.T) {
+		t.Parallel()
 		repo := t.TempDir()
 		runGit(t, repo, "init", "-b", "main")
 		writeFile(t, filepath.Join(repo, ".git", "HEAD"), "ref: refs/heads/main\n")
@@ -1036,6 +1052,7 @@ func TestSpawnModel(t *testing.T) {
 	repo := initTestGoRepo(t)
 
 	t.Run("explicit flag overrides role and policy", func(t *testing.T) {
+		t.Parallel()
 		home := t.TempDir()
 		pol := conversations.EffectiveContinuationPolicy{ModelPolicy: "explicit", DefaultRole: "planner"}
 		m, src, err := spawnResolveModel(ctx, home, repo, "conv-1", pol, SpawnOptions{Model: "custom-model-1", Role: "explorer"})
@@ -1045,6 +1062,7 @@ func TestSpawnModel(t *testing.T) {
 	})
 
 	t.Run("role flag picks from cached catalog", func(t *testing.T) {
+		t.Parallel()
 		home := t.TempDir()
 		spawnTestSeedCatalog(t, home)
 		pol := conversations.EffectiveContinuationPolicy{ModelPolicy: "inherit", DefaultRole: "planner"}
@@ -1058,6 +1076,7 @@ func TestSpawnModel(t *testing.T) {
 	})
 
 	t.Run("inherit reads session last_model then falls back to catalog", func(t *testing.T) {
+		t.Parallel()
 		home := t.TempDir()
 		spawnTestSeedCatalog(t, home)
 		pol := conversations.EffectiveContinuationPolicy{ModelPolicy: "inherit", DefaultRole: "planner"}
@@ -1078,6 +1097,7 @@ func TestSpawnModel(t *testing.T) {
 	})
 
 	t.Run("explicit policy and missing catalog fail closed without flash", func(t *testing.T) {
+		t.Parallel()
 		home := t.TempDir()
 		polExplicit := conversations.EffectiveContinuationPolicy{ModelPolicy: "explicit", DefaultRole: "planner"}
 		m, _, err := spawnResolveModel(ctx, home, repo, "conv-1", polExplicit, SpawnOptions{})
@@ -1130,6 +1150,7 @@ func TestSpawn(t *testing.T) {
 	ctx := context.Background()
 
 	t.Run("happy path with handoff and loopback httptest server", func(t *testing.T) {
+		t.Parallel()
 		repo := initTestGoRepo(t)
 		home := t.TempDir()
 		spawnTestEnableProject(t, home, repo, nil)
@@ -1180,6 +1201,7 @@ func TestSpawn(t *testing.T) {
 	})
 
 	t.Run("dry run makes no HTTP call and creates no continuation directory", func(t *testing.T) {
+		t.Parallel()
 		repo := initTestGoRepo(t)
 		home := t.TempDir()
 		spawnTestEnableProject(t, home, repo, nil)
@@ -1208,6 +1230,7 @@ func TestSpawn(t *testing.T) {
 	})
 
 	t.Run("disabled and missing env return exit 3 fallback", func(t *testing.T) {
+		t.Parallel()
 		repo := initTestGoRepo(t)
 		home := t.TempDir()
 		spawnTestSeedCatalog(t, home)
@@ -1233,6 +1256,7 @@ func TestSpawn(t *testing.T) {
 	})
 
 	t.Run("usage errors bare spawn mutually exclusive non-loopback control chars", func(t *testing.T) {
+		t.Parallel()
 		repo := initTestGoRepo(t)
 		home := t.TempDir()
 		spawnTestEnableProject(t, home, repo, nil)
@@ -1260,6 +1284,7 @@ func TestSpawn(t *testing.T) {
 	})
 
 	t.Run("sandbox blocked 403 and conn refused scrub CSRF", func(t *testing.T) {
+		t.Parallel()
 		repo := initTestGoRepo(t)
 		home := t.TempDir()
 		spawnTestEnableProject(t, home, repo, nil)
@@ -1294,6 +1319,7 @@ func TestSpawn(t *testing.T) {
 	})
 
 	t.Run("missing handoff wrong kind and prompt file happy path", func(t *testing.T) {
+		t.Parallel()
 		repo := initTestGoRepo(t)
 		home := t.TempDir()
 		spawnTestEnableProject(t, home, repo, nil)
@@ -1324,6 +1350,7 @@ func TestSpawn(t *testing.T) {
 	})
 
 	t.Run("double spawn hop cap and stall detection", func(t *testing.T) {
+		t.Parallel()
 		repo := initTestGoRepo(t)
 		home := t.TempDir()
 		spawnTestEnableProject(t, home, repo, func(cfg *conversations.ContinuationConfig) {
@@ -1401,6 +1428,7 @@ func TestSpawn(t *testing.T) {
 	})
 
 	t.Run("redaction scrubs prompt title and tags before marshal", func(t *testing.T) {
+		t.Parallel()
 		repo := initTestGoRepo(t)
 		home := t.TempDir()
 		spawnTestEnableProject(t, home, repo, nil)
@@ -1436,6 +1464,7 @@ func TestSpawn(t *testing.T) {
 	})
 
 	t.Run("continuation log pruning and non-fatal log error warning", func(t *testing.T) {
+		t.Parallel()
 		repo := initTestGoRepo(t)
 		home := t.TempDir()
 		spawnTestEnableProject(t, home, repo, nil)
@@ -1484,6 +1513,7 @@ func TestSpawn(t *testing.T) {
 	})
 
 	t.Run("parent archival success and non-fatal archive failure", func(t *testing.T) {
+		t.Parallel()
 		repo := initTestGoRepo(t)
 		home := t.TempDir()
 		spawnTestEnableProject(t, home, repo, nil)
@@ -1523,6 +1553,7 @@ func TestSpawn(t *testing.T) {
 	})
 
 	t.Run("corrupt config fails closed with exit 1", func(t *testing.T) {
+		t.Parallel()
 		repo := initTestGoRepo(t)
 		home := t.TempDir()
 		cfgPath := conversations.ContinuationConfigPath(home)
@@ -1538,6 +1569,7 @@ func TestSpawn(t *testing.T) {
 	})
 
 	t.Run("sentinel disable allow-dirty with handoff nothing-queued handoff model-unavailable and HTTP 500", func(t *testing.T) {
+		t.Parallel()
 		repo := initTestGoRepo(t)
 		home := t.TempDir()
 		spawnTestEnableProject(t, home, repo, nil)
@@ -1600,6 +1632,7 @@ func TestSpawn(t *testing.T) {
 	})
 
 	t.Run("empty picker and control-char model emit non-nil reason", func(t *testing.T) {
+		t.Parallel()
 		repo := initTestGoRepo(t)
 		home := t.TempDir()
 		spawnTestEnableProject(t, home, repo, func(cfg *conversations.ContinuationConfig) {
@@ -1760,6 +1793,7 @@ func TestSpawnModelCatalogFormatAndCustomPickerHardening(t *testing.T) {
 	repo := initTestGoRepo(t)
 
 	t.Run("corrupt and symlinked catalog fail closed across explicit, inherit, eval, and custom picker", func(t *testing.T) {
+		t.Parallel()
 		home := t.TempDir()
 		catPath := models.CatalogPath(home)
 		writeFile(t, catPath, "{corrupt")
@@ -1804,6 +1838,7 @@ func TestSpawnModelCatalogFormatAndCustomPickerHardening(t *testing.T) {
 	})
 
 	t.Run("missing catalog enforces ModelIDRe after DisplayName resolution", func(t *testing.T) {
+		t.Parallel()
 		home := t.TempDir()
 		pol := models.DefaultPolicy()
 		pol.DisabledModels = []string{"gemini-3*"}
@@ -1841,6 +1876,7 @@ func TestSpawnModelCatalogFormatAndCustomPickerHardening(t *testing.T) {
 	})
 
 	t.Run("custom ModelPicker validated via spawnRequireAllowedModel and resolves DisplayName", func(t *testing.T) {
+		t.Parallel()
 		home := t.TempDir()
 		now := time.Now().UTC()
 		cat := models.Catalog{
@@ -1918,4 +1954,158 @@ func TestSpawnModelCatalogFormatAndCustomPickerHardening(t *testing.T) {
 			t.Fatalf("Spawn blocked custom picker = (exit=%d, code=%s, err=%v), want 4/model_unavailable", res.ExitCode, res.Code, err)
 		}
 	})
+}
+
+func TestSpawnVerifySubtestsParallelSeam(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	t.Run("spawnResolveRoots honors opts.Home before os.UserHomeDir", func(t *testing.T) {
+		t.Parallel()
+		repo := initTestGoRepo(t)
+		customHome := t.TempDir()
+		home, mainRoot, topRoot, err := spawnResolveRoots(SpawnOptions{
+			Dir:  repo,
+			Home: "  " + customHome + "  ",
+		})
+		if err != nil {
+			t.Fatalf("spawnResolveRoots failed: %v", err)
+		}
+		if home != customHome {
+			t.Fatalf("spawnResolveRoots home = %q, want %q", home, customHome)
+		}
+		if userHome, uerr := os.UserHomeDir(); uerr == nil && home == userHome {
+			t.Fatalf("spawnResolveRoots fell back to os.UserHomeDir() %q instead of opts.Home %q", userHome, customHome)
+		}
+		if mainRoot == "" || topRoot == "" {
+			t.Fatalf("spawnResolveRoots roots empty: main=%q top=%q", mainRoot, topRoot)
+		}
+	})
+
+	spawnCases := []struct {
+		name     string
+		enable   bool
+		parentID string
+		childID  string
+		wantOK   bool
+		wantExit int
+		wantCode string
+	}{
+		{
+			name:     "must-pass isolated spawn A",
+			enable:   true,
+			parentID: "conv-seam-parent-a",
+			childID:  "conv-seam-child-a",
+			wantOK:   true,
+			wantExit: SpawnExitOK,
+			wantCode: SpawnCodeOK,
+		},
+		{
+			name:     "must-pass isolated spawn B",
+			enable:   true,
+			parentID: "conv-seam-parent-b",
+			childID:  "conv-seam-child-b",
+			wantOK:   true,
+			wantExit: SpawnExitOK,
+			wantCode: SpawnCodeOK,
+		},
+		{
+			name:     "must-fail isolated disabled home",
+			enable:   false,
+			parentID: "conv-seam-parent-disabled",
+			childID:  "conv-seam-child-unused",
+			wantOK:   false,
+			wantExit: SpawnExitFallback,
+			wantCode: SpawnCodeDisabled,
+		},
+	}
+	for _, tc := range spawnCases {
+		t.Run("spawn/"+tc.name, func(t *testing.T) {
+			t.Parallel()
+			repo := initTestGoRepo(t)
+			home := t.TempDir()
+			spawnTestSeedCatalog(t, home)
+			if tc.enable {
+				spawnTestEnableProject(t, home, repo, nil)
+			}
+			ls := newSpawnMockLS(t, tc.childID)
+
+			res, err := Spawn(ctx, SpawnOptions{
+				Dir:         repo,
+				Home:        home,
+				StdinPrompt: "Continue Phase 2",
+				Getenv: spawnTestEnv(map[string]string{
+					"ANTIGRAVITY_LS_ADDRESS":      ls.addr,
+					"ANTIGRAVITY_CONVERSATION_ID": tc.parentID,
+				}),
+			})
+			if tc.wantOK {
+				if err != nil || !res.OK || res.ExitCode != tc.wantExit || res.Code != tc.wantCode || res.ConversationID != tc.childID {
+					t.Fatalf("Spawn(%s) = (res=%+v, err=%v), want ok child=%q", tc.name, res, err, tc.childID)
+				}
+				chains, found, cerr := conversations.LoadContinuationChains(home)
+				if cerr != nil || !found || len(chains.Nodes) != 1 || chains.Nodes[0].ConversationID != tc.childID {
+					t.Fatalf("isolated chains mismatch: found=%t err=%v chains=%+v", found, cerr, chains)
+				}
+				return
+			}
+			if err == nil || res.OK || res.ExitCode != tc.wantExit || res.Code != tc.wantCode {
+				t.Fatalf("Spawn(%s) = (res=%+v, err=%v), want exit=%d code=%s", tc.name, res, err, tc.wantExit, tc.wantCode)
+			}
+			if ls.createCalls.Load() != 0 {
+				t.Fatalf("disabled Spawn(%s) unexpectedly called CreateConversation", tc.name)
+			}
+		})
+	}
+
+	verifyCases := []struct {
+		name      string
+		mutateMid bool
+		wantErr   error
+	}{
+		{name: "must-pass isolated verify", mutateMid: false},
+		{name: "must-fail isolated mid-verify mutation without Setenv", mutateMid: true, wantErr: ErrRefused},
+	}
+	for _, tc := range verifyCases {
+		t.Run("verify/"+tc.name, func(t *testing.T) {
+			t.Parallel()
+			repo := initTestGoRepo(t)
+			home := t.TempDir()
+			stampFile := filepath.Join(repo, filepath.FromSlash(StampRelPath))
+			if tc.mutateMid {
+				writeFile(t, filepath.Join(repo, "seam_mutate_test.go"), `package main
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestSeamMutate(t *testing.T) {
+	if err := os.WriteFile(filepath.Join(".", "seam_touched.go"), []byte("package main\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+`)
+			}
+
+			rep, err := Verify(ctx, VerifyOptions{Dir: repo, Home: home, Now: fixedNow})
+			if tc.wantErr != nil {
+				if !errors.Is(err, tc.wantErr) {
+					t.Fatalf("Verify(%s) err = %v, want %v", tc.name, err, tc.wantErr)
+				}
+				if _, statErr := os.Lstat(stampFile); !errors.Is(statErr, os.ErrNotExist) {
+					t.Fatalf("Verify(%s) left stamp behind: %v", tc.name, statErr)
+				}
+				return
+			}
+			if err != nil || !rep.OK || rep.StampPath != stampFile {
+				t.Fatalf("Verify(%s) = (rep=%+v, err=%v), want OK", tc.name, rep, err)
+			}
+			lockPath := filepath.Join(repo, filepath.FromSlash(".agents/scratch/verify.lock"))
+			if _, statErr := os.Lstat(lockPath); !errors.Is(statErr, os.ErrNotExist) {
+				t.Fatalf("Verify(%s) left verify.lock behind: %v", tc.name, statErr)
+			}
+		})
+	}
 }

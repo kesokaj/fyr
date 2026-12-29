@@ -16,6 +16,7 @@ func TestSpawnHumanPlanAndDBErrorGuards(t *testing.T) {
 	repo := initTestGoRepo(t)
 
 	t.Run("top-level Decisions Open row blocks auto-spawn", func(t *testing.T) {
+		t.Parallel()
 		home := t.TempDir()
 		id := "PLAN-2026-12-19-1200-decisions-open"
 		spawnTestAddPlan(t, home, repo, id, "Test plan", "## Decisions\n\n- **Open**: choose deployment region\n\n## Phases\n\n### Phase 1 (who: AI)\n- [ ] implement feature\n")
@@ -26,6 +27,7 @@ func TestSpawnHumanPlanAndDBErrorGuards(t *testing.T) {
 	})
 
 	t.Run("nested ### heading under ## Phase (who: user) preserves parent who: user", func(t *testing.T) {
+		t.Parallel()
 		home := t.TempDir()
 		id := "PLAN-2026-12-19-1200-nested-h3"
 		spawnTestAddPlan(t, home, repo, id, "Test plan", "## Phase 1 (who: AI)\n- [x] done\n\n## Phase 2 (who: user)\n\n### Tasks\n- [ ] approve production cutover\n")
@@ -36,6 +38,7 @@ func TestSpawnHumanPlanAndDBErrorGuards(t *testing.T) {
 	})
 
 	t.Run("nested ### heading after checked box under ## Phase (who: user) preserves parent guard", func(t *testing.T) {
+		t.Parallel()
 		home := t.TempDir()
 		id := "PLAN-2026-12-19-1200-nested-h3-checked"
 		spawnTestAddPlan(t, home, repo, id, "Test plan", "## Phase 1 (who: AI)\n- [x] done\n\n## Phase 2 (who: user)\n- [x] pre-check complete\n\n### Subtasks\n- [ ] approve production cutover\n")
@@ -46,6 +49,7 @@ func TestSpawnHumanPlanAndDBErrorGuards(t *testing.T) {
 	})
 
 	t.Run("nested ### heading after checked box under ## Phase with fenced /fyr-release preserves parent guard", func(t *testing.T) {
+		t.Parallel()
 		home := t.TempDir()
 		id := "PLAN-2026-12-19-1200-nested-h3-release"
 		spawnTestAddPlan(t, home, repo, id, "Test plan", "## Phase 2 — Release\n```bash\n/fyr-release v11.10.0\n```\n- [x] verify gate\n\n### Cutover\n- [ ] push release tag\n")
@@ -56,6 +60,7 @@ func TestSpawnHumanPlanAndDBErrorGuards(t *testing.T) {
 	})
 
 	t.Run("fenced /fyr-release inside next open phase blocks auto-spawn", func(t *testing.T) {
+		t.Parallel()
 		home := t.TempDir()
 		id := "PLAN-2026-12-19-1200-fenced-rel"
 		spawnTestAddPlan(t, home, repo, id, "Test plan", "## Phases\n\n### Phase 1 (who: AI)\n- [ ] cut release\n```bash\n/fyr-release v1.2.3\n```\n")
@@ -66,6 +71,7 @@ func TestSpawnHumanPlanAndDBErrorGuards(t *testing.T) {
 	})
 
 	t.Run("date-only PLAN ID without HHMM is matched and guarded", func(t *testing.T) {
+		t.Parallel()
 		home := t.TempDir()
 		id := "PLAN-2026-10-29-alpha-release"
 		spawnTestAddPlan(t, home, repo, id, "Test plan", "## Phases\n\n### Phase 1 (who: user)\n- [ ] sign off\n")
@@ -76,6 +82,7 @@ func TestSpawnHumanPlanAndDBErrorGuards(t *testing.T) {
 	})
 
 	t.Run("Never clause inside who: AI phase does not false-positive", func(t *testing.T) {
+		t.Parallel()
 		home := t.TempDir()
 		id := "PLAN-2026-12-19-1200-ai-with-never"
 		spawnTestAddPlan(t, home, repo, id, "Test plan", "## Phases\n\n### Phase 1 (who: AI)\nNever: run /fyr-release or touch a who: user box or Open: row.\n- [ ] run unit tests\n")
@@ -85,6 +92,7 @@ func TestSpawnHumanPlanAndDBErrorGuards(t *testing.T) {
 	})
 
 	t.Run("corrupt brain.db fails closed when kickoff references a PLAN ID", func(t *testing.T) {
+		t.Parallel()
 		home := t.TempDir()
 		dbPath := filepath.Join(home, filepath.FromSlash(harness.StateDir), "brain.db")
 		if err := os.MkdirAll(filepath.Dir(dbPath), 0o700); err != nil {
@@ -106,6 +114,7 @@ func TestSpawnReleaseGuardNegativeCaveatAllowAndPositiveFailClosed(t *testing.T)
 	repo := initTestGoRepo(t)
 
 	t.Run("must-pass: active who: AI box and kickoff with non-fenced negative caveats", func(t *testing.T) {
+		t.Parallel()
 		home := t.TempDir()
 		spawnTestEnableProject(t, home, repo, nil)
 		spawnTestSeedCatalog(t, home)
@@ -134,17 +143,21 @@ func TestSpawnReleaseGuardNegativeCaveatAllowAndPositiveFailClosed(t *testing.T)
 		}
 		for _, tc := range allowPlans {
 			t.Run("plan/"+tc.name, func(t *testing.T) {
-				spawnTestAddPlan(t, home, repo, tc.id, tc.name, tc.body)
+				t.Parallel()
+				subHome := t.TempDir()
+				spawnTestEnableProject(t, subHome, repo, nil)
+				spawnTestSeedCatalog(t, subHome)
+				spawnTestAddPlan(t, subHome, repo, tc.id, tc.name, tc.body)
 				rec := brain.Record{ID: tc.id, Kind: "plan", Status: "open", Body: tc.body}
 				if got := spawnCheckReferencedPlans([]brain.Record{rec}, []string{tc.id}); got != "" {
 					t.Fatalf("spawnCheckReferencedPlans = %q, want empty (allow)", got)
 				}
 				kickoff := "Execute " + tc.id + " Phase 2 (stopping before Phase 3 who: user release step; never auto-spawn /fyr-release)."
-				if got := spawnCheckHumanOrReleaseGuard(home, repo, kickoff); got != "" {
+				if got := spawnCheckHumanOrReleaseGuard(subHome, repo, kickoff); got != "" {
 					t.Fatalf("spawnCheckHumanOrReleaseGuard = %q, want empty (allow)", got)
 				}
 				res, err := Spawn(ctx, SpawnOptions{
-					Dir: repo, Home: home, StdinPrompt: kickoff,
+					Dir: repo, Home: subHome, StdinPrompt: kickoff,
 					Getenv: spawnTestEnv(nil), DryRun: true,
 				})
 				if err != nil || !res.OK {
@@ -168,6 +181,7 @@ func TestSpawnReleaseGuardNegativeCaveatAllowAndPositiveFailClosed(t *testing.T)
 	})
 
 	t.Run("must-fail: positive directives, active who: user owner clauses, fenced /fyr-release, and smuggling", func(t *testing.T) {
+		t.Parallel()
 		home := t.TempDir()
 		spawnTestEnableProject(t, home, repo, nil)
 		spawnTestSeedCatalog(t, home)
@@ -271,17 +285,21 @@ func TestSpawnReleaseGuardNegativeCaveatAllowAndPositiveFailClosed(t *testing.T)
 		}
 		for _, tc := range failPlans {
 			t.Run("plan/"+tc.name, func(t *testing.T) {
-				spawnTestAddPlan(t, home, repo, tc.id, tc.name, tc.body)
+				t.Parallel()
+				subHome := t.TempDir()
+				spawnTestEnableProject(t, subHome, repo, nil)
+				spawnTestSeedCatalog(t, subHome)
+				spawnTestAddPlan(t, subHome, repo, tc.id, tc.name, tc.body)
 				rec := brain.Record{ID: tc.id, Kind: "plan", Status: "open", Body: tc.body}
 				if got := spawnCheckReferencedPlans([]brain.Record{rec}, []string{tc.id}); !strings.Contains(got, tc.want) {
 					t.Fatalf("spawnCheckReferencedPlans = %q, want substring %q", got, tc.want)
 				}
 				kickoff := "Execute " + tc.id + " Phase 2."
-				if got := spawnCheckHumanOrReleaseGuard(home, repo, kickoff); !strings.Contains(got, tc.want) {
+				if got := spawnCheckHumanOrReleaseGuard(subHome, repo, kickoff); !strings.Contains(got, tc.want) {
 					t.Fatalf("spawnCheckHumanOrReleaseGuard = %q, want substring %q", got, tc.want)
 				}
 				res, err := Spawn(ctx, SpawnOptions{
-					Dir: repo, Home: home, StdinPrompt: kickoff,
+					Dir: repo, Home: subHome, StdinPrompt: kickoff,
 					Getenv: spawnTestEnv(nil), DryRun: true,
 				})
 				if err == nil || res.ExitCode != SpawnExitGuard || res.Code != SpawnCodeReleaseGuard {
@@ -352,6 +370,7 @@ func TestSpawnReleaseGuardNegativeCaveatAllowAndPositiveFailClosed(t *testing.T)
 		}
 		for _, tc := range failKickoffs {
 			t.Run("kickoff/"+tc.name, func(t *testing.T) {
+				t.Parallel()
 				if got := spawnCheckHumanOrReleaseGuard(home, repo, tc.kickoff); !strings.Contains(got, tc.want) {
 					t.Fatalf("spawnCheckHumanOrReleaseGuard(%q) = %q, want substring %q", tc.kickoff, got, tc.want)
 				}
@@ -431,6 +450,7 @@ func TestSpawnPrecededByNegationPunctuation(t *testing.T) {
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
 				if got := spawnCheckHumanOrReleaseGuard(home, repo, tc.kickoff); !strings.Contains(got, tc.want) {
 					t.Fatalf("spawnCheckHumanOrReleaseGuard(%q) = %q, want substring %q", tc.kickoff, got, tc.want)
 				}

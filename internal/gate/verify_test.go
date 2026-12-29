@@ -36,16 +36,9 @@ func initTestGoRepo(t *testing.T) string {
 	writeFile(t, filepath.Join(dir, "main.go"), "package main\n\nfunc Add(a, b int) int { return a + b }\n\nfunc main() {}\n")
 	writeFile(t, filepath.Join(dir, "main_test.go"), `package main
 
-import (
-	"os"
-	"path/filepath"
-	"testing"
-)
+import "testing"
 
 func TestAdd(t *testing.T) {
-	if os.Getenv("TEST_TOUCH_GO_FILE") == "1" {
-		_ = os.WriteFile(filepath.Join(".", "touched_mid_verify.go"), []byte("package main\n"), 0o644)
-	}
 	if Add(1, 2) != 3 {
 		t.Fatal("bad sum")
 	}
@@ -71,12 +64,14 @@ func fixedNow() time.Time {
 }
 
 func TestVerifyHappyAndMustFail(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
-	repo := initTestGoRepo(t)
-	stampFile := filepath.Join(repo, filepath.FromSlash(StampRelPath))
 
 	t.Run("happy", func(t *testing.T) {
-		rep, err := Verify(ctx, VerifyOptions{Dir: repo, Now: fixedNow})
+		t.Parallel()
+		repo := initTestGoRepo(t)
+		stampFile := filepath.Join(repo, filepath.FromSlash(StampRelPath))
+		rep, err := Verify(ctx, VerifyOptions{Dir: repo, Home: t.TempDir(), Now: fixedNow})
 		if err != nil {
 			t.Fatalf("Verify happy failed: %v", err)
 		}
@@ -97,10 +92,15 @@ func TestVerifyHappyAndMustFail(t *testing.T) {
 	})
 
 	t.Run("must-fail gofmt clears stale stamp", func(t *testing.T) {
+		t.Parallel()
+		repo := initTestGoRepo(t)
+		stampFile := filepath.Join(repo, filepath.FromSlash(StampRelPath))
+		if _, err := WriteStamp(repo, Stamp{TreeSHA256: "stale", GitTreeSHA256: "stale", OK: true}); err != nil {
+			t.Fatalf("seed stale stamp: %v", err)
+		}
 		writeFile(t, filepath.Join(repo, "badfmt.go"), "package main\nfunc   badFmt(   )  {}\n")
-		t.Cleanup(func() { _ = os.Remove(filepath.Join(repo, "badfmt.go")) })
 
-		_, err := Verify(ctx, VerifyOptions{Dir: repo, Now: fixedNow})
+		_, err := Verify(ctx, VerifyOptions{Dir: repo, Home: t.TempDir(), Now: fixedNow})
 		if !errors.Is(err, ErrFailed) {
 			t.Fatalf("expected ErrFailed for gofmt, got %v", err)
 		}
@@ -110,45 +110,63 @@ func TestVerifyHappyAndMustFail(t *testing.T) {
 	})
 
 	t.Run("must-fail go vet", func(t *testing.T) {
+		t.Parallel()
+		repo := initTestGoRepo(t)
 		writeFile(t, filepath.Join(repo, "badvet.go"), "package main\n\nimport \"fmt\"\n\nfunc badVet() string {\n\treturn fmt.Sprintf(\"%d\", \"str\")\n}\n")
-		t.Cleanup(func() { _ = os.Remove(filepath.Join(repo, "badvet.go")) })
 
-		_, err := Verify(ctx, VerifyOptions{Dir: repo, Now: fixedNow})
+		_, err := Verify(ctx, VerifyOptions{Dir: repo, Home: t.TempDir(), Now: fixedNow})
 		if !errors.Is(err, ErrFailed) {
 			t.Fatalf("expected ErrFailed for go vet, got %v", err)
 		}
 	})
 
 	t.Run("must-fail go test", func(t *testing.T) {
+		t.Parallel()
+		repo := initTestGoRepo(t)
 		writeFile(t, filepath.Join(repo, "fail_test.go"), "package main\n\nimport \"testing\"\n\nfunc TestBoom(t *testing.T) { t.Fatal(\"boom\") }\n")
-		t.Cleanup(func() { _ = os.Remove(filepath.Join(repo, "fail_test.go")) })
 
-		_, err := Verify(ctx, VerifyOptions{Dir: repo, Now: fixedNow})
+		_, err := Verify(ctx, VerifyOptions{Dir: repo, Home: t.TempDir(), Now: fixedNow})
 		if !errors.Is(err, ErrFailed) {
 			t.Fatalf("expected ErrFailed for go test, got %v", err)
 		}
 	})
 
 	t.Run("must-fail fyr check", func(t *testing.T) {
+		t.Parallel()
+		repo := initTestGoRepo(t)
 		readme := filepath.Join(repo, "README.md")
 		writeFile(t, readme, "See `main.go:99`\n")
 		runGit(t, repo, "add", "README.md")
-		t.Cleanup(func() {
-			runGit(t, repo, "reset", "-q", "HEAD", "--", "README.md")
-			_ = os.Remove(readme)
-		})
 
-		_, err := Verify(ctx, VerifyOptions{Dir: repo, Now: fixedNow})
+		_, err := Verify(ctx, VerifyOptions{Dir: repo, Home: t.TempDir(), Now: fixedNow})
 		if !errors.Is(err, ErrFailed) {
 			t.Fatalf("expected ErrFailed for fyr check, got %v", err)
 		}
 	})
 
 	t.Run("must-fail mid-verify modification", func(t *testing.T) {
-		t.Setenv("TEST_TOUCH_GO_FILE", "1")
-		t.Cleanup(func() { _ = os.Remove(filepath.Join(repo, "touched_mid_verify.go")) })
+		t.Parallel()
+		repo := initTestGoRepo(t)
+		stampFile := filepath.Join(repo, filepath.FromSlash(StampRelPath))
+		if _, err := WriteStamp(repo, Stamp{TreeSHA256: "stale", GitTreeSHA256: "stale", OK: true}); err != nil {
+			t.Fatalf("seed stale stamp: %v", err)
+		}
+		writeFile(t, filepath.Join(repo, "mutate_mid_verify_test.go"), `package main
 
-		_, err := Verify(ctx, VerifyOptions{Dir: repo, Now: fixedNow})
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestTouchMidVerify(t *testing.T) {
+	if err := os.WriteFile(filepath.Join(".", "touched_mid_verify.go"), []byte("package main\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+`)
+
+		_, err := Verify(ctx, VerifyOptions{Dir: repo, Home: t.TempDir(), Now: fixedNow})
 		if !errors.Is(err, ErrRefused) {
 			t.Fatalf("expected ErrRefused for mid-verify tree mutation, got %v", err)
 		}
@@ -158,6 +176,9 @@ func TestVerifyHappyAndMustFail(t *testing.T) {
 	})
 
 	t.Run("must-fail symlink stamp", func(t *testing.T) {
+		t.Parallel()
+		repo := initTestGoRepo(t)
+		stampFile := filepath.Join(repo, filepath.FromSlash(StampRelPath))
 		outside := filepath.Join(t.TempDir(), "outside.txt")
 		writeFile(t, outside, "keep")
 		_ = os.Remove(stampFile)
@@ -165,9 +186,8 @@ func TestVerifyHappyAndMustFail(t *testing.T) {
 		if err := os.Symlink(outside, stampFile); err != nil {
 			t.Skipf("symlink unsupported: %v", err)
 		}
-		t.Cleanup(func() { _ = os.Remove(stampFile) })
 
-		_, err := Verify(ctx, VerifyOptions{Dir: repo, Now: fixedNow})
+		_, err := Verify(ctx, VerifyOptions{Dir: repo, Home: t.TempDir(), Now: fixedNow})
 		if !errors.Is(err, ErrRefused) {
 			t.Fatalf("expected ErrRefused for symlinked stamp, got %v", err)
 		}
@@ -202,6 +222,7 @@ func TestVerifyPropagatesRemoveStaleStampError(t *testing.T) {
 	stampRel := filepath.FromSlash(StampRelPath)
 
 	t.Run("joins removeStaleStamp error on runVerifySteps failure", func(t *testing.T) {
+		t.Parallel()
 		repo := initTestGoRepo(t)
 		writeFile(t, filepath.Join(repo, "corrupt_stamp_test.go"), `package main
 
@@ -220,7 +241,7 @@ func TestCorruptStampAndFail(t *testing.T) {
 	t.Fatal("boom")
 }
 `)
-		_, err := Verify(ctx, VerifyOptions{Dir: repo, Now: fixedNow})
+		_, err := Verify(ctx, VerifyOptions{Dir: repo, Home: t.TempDir(), Now: fixedNow})
 		if !errors.Is(err, ErrFailed) || !errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), "remove stale stamp") {
 			t.Fatalf("expected joined ErrFailed + ErrRefused + remove stale stamp, got %v", err)
 		}
@@ -228,6 +249,7 @@ func TestCorruptStampAndFail(t *testing.T) {
 	})
 
 	t.Run("joins removeStaleStamp error on mid-verify tree mutation", func(t *testing.T) {
+		t.Parallel()
 		repo := initTestGoRepo(t)
 		writeFile(t, filepath.Join(repo, "corrupt_stamp_mutate_test.go"), `package main
 
@@ -248,7 +270,7 @@ func TestCorruptStampAndMutate(t *testing.T) {
 	}
 }
 `)
-		_, err := Verify(ctx, VerifyOptions{Dir: repo, Now: fixedNow})
+		_, err := Verify(ctx, VerifyOptions{Dir: repo, Home: t.TempDir(), Now: fixedNow})
 		if !errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), "tree changed during verify") || !strings.Contains(err.Error(), "remove stale stamp") {
 			t.Fatalf("expected joined ErrRefused + tree changed + remove stale stamp, got %v", err)
 		}
@@ -273,7 +295,9 @@ func TestVerifyGoWorkSafeTestCmdAndNonGoDigest(t *testing.T) {
 	ctx := context.Background()
 
 	t.Run("go.work multi-module verify passes and rejects traversal/symlink", func(t *testing.T) {
+		t.Parallel()
 		repo := t.TempDir()
+		home := t.TempDir()
 		runGit(t, repo, "init", "-b", "main")
 		runGit(t, repo, "config", "user.name", "Test Operator")
 		runGit(t, repo, "config", "user.email", "test@example.com")
@@ -287,7 +311,7 @@ func TestVerifyGoWorkSafeTestCmdAndNonGoDigest(t *testing.T) {
 		runGit(t, repo, "add", ".")
 		runGit(t, repo, "commit", "-m", "init go.work")
 
-		rep, err := Verify(ctx, VerifyOptions{Dir: repo, Now: fixedNow})
+		rep, err := Verify(ctx, VerifyOptions{Dir: repo, Home: home, Now: fixedNow})
 		if err != nil || !rep.OK || rep.GitTreeSHA256 == "" {
 			t.Fatalf("go.work Verify failed: err=%v rep=%+v", err, rep)
 		}
@@ -304,7 +328,7 @@ func TestVerifyGoWorkSafeTestCmdAndNonGoDigest(t *testing.T) {
 
 		// Traversal and symlinked use dirs refuse fail-closed.
 		writeFile(t, filepath.Join(repo, "go.work"), "go 1.24\n\nuse ../outside\n")
-		if _, err := Verify(ctx, VerifyOptions{Dir: repo, Now: fixedNow}); !errors.Is(err, ErrRefused) {
+		if _, err := Verify(ctx, VerifyOptions{Dir: repo, Home: home, Now: fixedNow}); !errors.Is(err, ErrRefused) {
 			t.Fatalf("go.work traversal err = %v, want ErrRefused", err)
 		}
 		outside := t.TempDir()
@@ -312,13 +336,14 @@ func TestVerifyGoWorkSafeTestCmdAndNonGoDigest(t *testing.T) {
 		symDir := filepath.Join(repo, "modsym")
 		if err := os.Symlink(outside, symDir); err == nil {
 			writeFile(t, filepath.Join(repo, "go.work"), "go 1.24\n\nuse ./modsym\n")
-			if _, err := Verify(ctx, VerifyOptions{Dir: repo, Now: fixedNow}); !errors.Is(err, ErrRefused) {
+			if _, err := Verify(ctx, VerifyOptions{Dir: repo, Home: home, Now: fixedNow}); !errors.Is(err, ErrRefused) {
 				t.Fatalf("go.work symlink dir err = %v, want ErrRefused", err)
 			}
 		}
 	})
 
 	t.Run("safe --test argv parser rejects metacharacters, empty tokens, and unterminated quotes", func(t *testing.T) {
+		t.Parallel()
 		for _, bad := range []string{
 			"   ",
 			"echo ok; rm -rf /",
@@ -344,8 +369,9 @@ func TestVerifyGoWorkSafeTestCmdAndNonGoDigest(t *testing.T) {
 	})
 
 	t.Run("non-Go repo verifies with --test, skips .agents/scratch, and detects stale edits", func(t *testing.T) {
+		t.Parallel()
 		repo := initTestNonGoRepo(t)
-		rep, err := Verify(ctx, VerifyOptions{Dir: repo, TestCmd: "go version", Now: fixedNow})
+		rep, err := Verify(ctx, VerifyOptions{Dir: repo, Home: t.TempDir(), TestCmd: "go version", Now: fixedNow})
 		if err != nil || !rep.OK || rep.TreeSHA256 == "" || rep.TreeSHA256 != rep.GitTreeSHA256 {
 			t.Fatalf("non-Go Verify failed: err=%v rep=%+v", err, rep)
 		}
@@ -381,10 +407,12 @@ func TestVerifyGoWorkSafeTestCmdAndNonGoDigest(t *testing.T) {
 }
 
 func TestVerifyInFlightLock(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	const lockRel = ".agents/scratch/verify.lock"
 
 	t.Run("writes 0600 lock during verify and cleans up on pass", func(t *testing.T) {
+		t.Parallel()
 		repo := initTestGoRepo(t)
 		writeFile(t, filepath.Join(repo, "lock_inspect_test.go"), `package main
 
@@ -412,7 +440,7 @@ func TestInspectVerifyLock(t *testing.T) {
 	}
 }
 `)
-		rep, err := Verify(ctx, VerifyOptions{Dir: repo, Now: fixedNow})
+		rep, err := Verify(ctx, VerifyOptions{Dir: repo, Home: t.TempDir(), Now: fixedNow})
 		if err != nil {
 			t.Fatalf("Verify failed: %v", err)
 		}
@@ -444,6 +472,7 @@ func TestInspectVerifyLock(t *testing.T) {
 	})
 
 	t.Run("cleans up lock on verify failure", func(t *testing.T) {
+		t.Parallel()
 		repo := initTestGoRepo(t)
 		writeFile(t, filepath.Join(repo, "lock_fail_test.go"), `package main
 
@@ -460,7 +489,7 @@ func TestFailAfterSeeingLock(t *testing.T) {
 	t.Fatal("intentional failure")
 }
 `)
-		_, err := Verify(ctx, VerifyOptions{Dir: repo, Now: fixedNow})
+		_, err := Verify(ctx, VerifyOptions{Dir: repo, Home: t.TempDir(), Now: fixedNow})
 		if !errors.Is(err, ErrFailed) {
 			t.Fatalf("expected ErrFailed, got %v", err)
 		}
@@ -471,6 +500,7 @@ func TestFailAfterSeeingLock(t *testing.T) {
 	})
 
 	t.Run("must-fail symlinked verify.lock", func(t *testing.T) {
+		t.Parallel()
 		repo := initTestGoRepo(t)
 		outside := filepath.Join(t.TempDir(), "outside-lock.txt")
 		writeFile(t, outside, "keep")
@@ -481,7 +511,7 @@ func TestFailAfterSeeingLock(t *testing.T) {
 		if err := os.Symlink(outside, lockPath); err != nil {
 			t.Skipf("symlink unsupported: %v", err)
 		}
-		_, err := Verify(ctx, VerifyOptions{Dir: repo, Now: fixedNow})
+		_, err := Verify(ctx, VerifyOptions{Dir: repo, Home: t.TempDir(), Now: fixedNow})
 		if !errors.Is(err, ErrRefused) {
 			t.Fatalf("expected ErrRefused for symlinked verify.lock, got %v", err)
 		}
@@ -492,6 +522,7 @@ func TestFailAfterSeeingLock(t *testing.T) {
 	})
 
 	t.Run("must-fail symlinked scratch directory", func(t *testing.T) {
+		t.Parallel()
 		repo := initTestGoRepo(t)
 		outsideDir := t.TempDir()
 		agentsDir := filepath.Join(repo, ".agents")
@@ -501,7 +532,7 @@ func TestFailAfterSeeingLock(t *testing.T) {
 		if err := os.Symlink(outsideDir, filepath.Join(agentsDir, "scratch")); err != nil {
 			t.Skipf("symlink unsupported: %v", err)
 		}
-		_, err := Verify(ctx, VerifyOptions{Dir: repo, Now: fixedNow})
+		_, err := Verify(ctx, VerifyOptions{Dir: repo, Home: t.TempDir(), Now: fixedNow})
 		if !errors.Is(err, ErrRefused) {
 			t.Fatalf("expected ErrRefused for symlinked scratch dir, got %v", err)
 		}
@@ -511,6 +542,7 @@ func TestFailAfterSeeingLock(t *testing.T) {
 	})
 
 	t.Run("must-fail symlinked .agents parent directory", func(t *testing.T) {
+		t.Parallel()
 		repo := initTestGoRepo(t)
 		outsideDir := t.TempDir()
 		if err := os.Symlink(outsideDir, filepath.Join(repo, ".agents")); err != nil {
@@ -538,7 +570,7 @@ func TestFailAfterSeeingLock(t *testing.T) {
 		}
 		assertRefusal("acquireVerifyLock", err)
 
-		_, err = Verify(ctx, VerifyOptions{Dir: repo, Now: fixedNow})
+		_, err = Verify(ctx, VerifyOptions{Dir: repo, Home: t.TempDir(), Now: fixedNow})
 		assertRefusal("Verify", err)
 
 		if _, statErr := os.Lstat(filepath.Join(outsideDir, "scratch", "verify.lock")); !errors.Is(statErr, os.ErrNotExist) {
@@ -547,6 +579,7 @@ func TestFailAfterSeeingLock(t *testing.T) {
 	})
 
 	t.Run("release skips lock replaced by newer inode", func(t *testing.T) {
+		t.Parallel()
 		repo := initTestGoRepo(t)
 		release1, err := acquireVerifyLock(repo, "sha-one", fixedNow)
 		if err != nil {

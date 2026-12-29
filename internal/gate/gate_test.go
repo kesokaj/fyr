@@ -31,10 +31,12 @@ func hasFinding(rep GateReport, check, substr string) bool {
 }
 
 func TestGateChecksAndMustFail(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
-	repo := initTestGoRepo(t)
 
 	t.Run("happy worktree and lease-file", func(t *testing.T) {
+		t.Parallel()
+		repo := initTestGoRepo(t)
 		wt := addWorktreeBranch(t, repo, "feat-ok")
 		writeFile(t, filepath.Join(wt, "pkg", "ok.go"), "package pkg\n\nfunc Ok() int { return 1 }\n")
 		runGit(t, wt, "add", "pkg/ok.go")
@@ -53,6 +55,8 @@ func TestGateChecksAndMustFail(t *testing.T) {
 	})
 
 	t.Run("must-fail dirty worktree", func(t *testing.T) {
+		t.Parallel()
+		repo := initTestGoRepo(t)
 		wt := addWorktreeBranch(t, repo, "feat-dirty")
 		writeFile(t, filepath.Join(wt, "untracked.txt"), "dirty")
 		_, err := Gate(ctx, GateOptions{Dir: repo, Target: wt})
@@ -62,6 +66,8 @@ func TestGateChecksAndMustFail(t *testing.T) {
 	})
 
 	t.Run("must-fail out of lease", func(t *testing.T) {
+		t.Parallel()
+		repo := initTestGoRepo(t)
 		wt := addWorktreeBranch(t, repo, "feat-lease")
 		writeFile(t, filepath.Join(wt, "outside.go"), "package main\n")
 		runGit(t, wt, "add", "outside.go")
@@ -74,6 +80,8 @@ func TestGateChecksAndMustFail(t *testing.T) {
 	})
 
 	t.Run("must-fail symlink mode 120000", func(t *testing.T) {
+		t.Parallel()
+		repo := initTestGoRepo(t)
 		wt := addWorktreeBranch(t, repo, "feat-symlink")
 		linkPath := filepath.Join(wt, "pkg", "sym")
 		_ = os.MkdirAll(filepath.Dir(linkPath), 0o755)
@@ -90,6 +98,8 @@ func TestGateChecksAndMustFail(t *testing.T) {
 	})
 
 	t.Run("must-fail binary diff", func(t *testing.T) {
+		t.Parallel()
+		repo := initTestGoRepo(t)
 		wt := addWorktreeBranch(t, repo, "feat-bin")
 		binPath := filepath.Join(wt, "pkg", "blob.bin")
 		_ = os.MkdirAll(filepath.Dir(binPath), 0o755)
@@ -106,6 +116,8 @@ func TestGateChecksAndMustFail(t *testing.T) {
 	})
 
 	t.Run("must-fail max-files and max-lines", func(t *testing.T) {
+		t.Parallel()
+		repo := initTestGoRepo(t)
 		wt := addWorktreeBranch(t, repo, "feat-size")
 		var lines strings.Builder
 		for i := range 10 {
@@ -123,6 +135,8 @@ func TestGateChecksAndMustFail(t *testing.T) {
 	})
 
 	t.Run("must-fail secret filename", func(t *testing.T) {
+		t.Parallel()
+		repo := initTestGoRepo(t)
 		wt := addWorktreeBranch(t, repo, "feat-env")
 		writeFile(t, filepath.Join(wt, ".env.local"), "PLAIN=hello\n")
 		runGit(t, wt, "add", "-f", ".env.local")
@@ -135,6 +149,8 @@ func TestGateChecksAndMustFail(t *testing.T) {
 	})
 
 	t.Run("must-fail added secret line without leaking secret", func(t *testing.T) {
+		t.Parallel()
+		repo := initTestGoRepo(t)
 		wt := addWorktreeBranch(t, repo, "feat-secret")
 		pat := "ghp_" + "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
 		pem := "-----BEGIN RSA " + "PRIVATE KEY-----"
@@ -157,6 +173,8 @@ func TestGateChecksAndMustFail(t *testing.T) {
 	})
 
 	t.Run("must-fail commit trailers", func(t *testing.T) {
+		t.Parallel()
+		repo := initTestGoRepo(t)
 		wt := addWorktreeBranch(t, repo, "feat-trailer")
 		writeFile(t, filepath.Join(wt, "x.txt"), "hi\n")
 		runGit(t, wt, "add", "x.txt")
@@ -179,6 +197,8 @@ func TestGateChecksAndMustFail(t *testing.T) {
 	})
 
 	t.Run("must-fail added ++ line with secret and preserve path", func(t *testing.T) {
+		t.Parallel()
+		repo := initTestGoRepo(t)
 		wt := addWorktreeBranch(t, repo, "feat-plusplus-secret")
 		pat := "ghp_" + "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
 		writeFile(t, filepath.Join(wt, "cfg.txt"), "++ innocent-heading\n++ "+pat+"\n")
@@ -202,6 +222,8 @@ func TestGateChecksAndMustFail(t *testing.T) {
 	})
 
 	t.Run("must-fail default ssh private key name while allowing .pub", func(t *testing.T) {
+		t.Parallel()
+		repo := initTestGoRepo(t)
 		wt := addWorktreeBranch(t, repo, "feat-ssh-priv")
 		writeFile(t, filepath.Join(wt, "keys", "id_ed25519"), "non-pem-body\n")
 		runGit(t, wt, "add", "keys/id_ed25519")
@@ -224,6 +246,8 @@ func TestGateChecksAndMustFail(t *testing.T) {
 	})
 
 	t.Run("branch matching local directory name resolves branch not dir", func(t *testing.T) {
+		t.Parallel()
+		repo := initTestGoRepo(t)
 		writeFile(t, filepath.Join(repo, "rules", "base.md"), "base\n")
 		runGit(t, repo, "add", "rules/base.md")
 		runGit(t, repo, "commit", "-m", "add rules dir")
@@ -234,7 +258,6 @@ func TestGateChecksAndMustFail(t *testing.T) {
 		runGit(t, wt, "commit", "-m", "add branch rule")
 		runGit(t, repo, "worktree", "remove", wt)
 
-		t.Chdir(repo)
 		rep, err := Gate(ctx, GateOptions{Dir: repo, Target: "rules", Lease: []string{"rules/**"}})
 		if err != nil || !rep.OK || rep.Branch != "rules" || rep.FilesChanged != 1 {
 			t.Fatalf("expected branch rules to gate cleanly, err=%v rep=%+v", err, rep)
@@ -242,6 +265,8 @@ func TestGateChecksAndMustFail(t *testing.T) {
 	})
 
 	t.Run("comma-separated lease patterns work alongside repeated flags", func(t *testing.T) {
+		t.Parallel()
+		repo := initTestGoRepo(t)
 		wt := addWorktreeBranch(t, repo, "feat-comma-lease")
 		writeFile(t, filepath.Join(wt, "pkg", "a.go"), "package pkg\n")
 		writeFile(t, filepath.Join(wt, "other", "b.go"), "package other\n")
@@ -264,6 +289,8 @@ func TestGateChecksAndMustFail(t *testing.T) {
 	})
 
 	t.Run("gate_checks edge cases: empty diff, mode 160000, secret names, quoted secret path", func(t *testing.T) {
+		t.Parallel()
+		repo := initTestGoRepo(t)
 		wtEmpty := addWorktreeBranch(t, repo, "feat-empty")
 		repEmpty, errEmpty := Gate(ctx, GateOptions{Dir: repo, Target: wtEmpty})
 		if !errors.Is(errEmpty, ErrFailed) || !hasFinding(repEmpty, "numstat", "empty diff") {
@@ -308,6 +335,7 @@ func TestGateChecksAndMustFail(t *testing.T) {
 	})
 
 	t.Run("ReadStamp refuses symlinked stamp, symlinked scratch, and directory stamp", func(t *testing.T) {
+		t.Parallel()
 		badRepo := initTestGoRepo(t)
 		stampPath := filepath.Join(badRepo, filepath.FromSlash(StampRelPath))
 		scratchDir := filepath.Dir(stampPath)
@@ -342,6 +370,7 @@ func TestGateChecksAndMustFail(t *testing.T) {
 func TestParseLeaseAndMarkdownFilesSection(t *testing.T) {
 	t.Parallel()
 	t.Run("markdown heading with blank lines stops at heading or paragraph", func(t *testing.T) {
+		t.Parallel()
 		brief := strings.Join([]string{
 			"# Brief",
 			"",
@@ -372,6 +401,7 @@ func TestParseLeaseAndMarkdownFilesSection(t *testing.T) {
 	})
 
 	t.Run("plain list keeps comment and blank-line skipping", func(t *testing.T) {
+		t.Parallel()
 		plain := "# plain lease\n\npkg/*.go\n- docs/*.md\n"
 		got, err := ParseLease(plain)
 		if err != nil {
@@ -384,6 +414,7 @@ func TestParseLeaseAndMarkdownFilesSection(t *testing.T) {
 	})
 
 	t.Run("Gate uses markdown ## Files: lease file with blank lines", func(t *testing.T) {
+		t.Parallel()
 		ctx := context.Background()
 		repo := initTestGoRepo(t)
 		wt := addWorktreeBranch(t, repo, "feat-md-lease")
@@ -404,16 +435,20 @@ func TestParseLeaseAndMarkdownFilesSection(t *testing.T) {
 func TestGateBinaryDiffCases(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	repo := initTestGoRepo(t)
-	baseBin := filepath.Join(repo, "pkg", "existing.bin")
-	if err := os.MkdirAll(filepath.Dir(baseBin), 0o755); err != nil {
-		t.Fatal(err)
+	initBinRepo := func(t *testing.T) string {
+		t.Helper()
+		repo := initTestGoRepo(t)
+		baseBin := filepath.Join(repo, "pkg", "existing.bin")
+		if err := os.MkdirAll(filepath.Dir(baseBin), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(baseBin, []byte{0, 1, 2, 0, 255}, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		runGit(t, repo, "add", "pkg/existing.bin")
+		runGit(t, repo, "commit", "-m", "add base binary")
+		return repo
 	}
-	if err := os.WriteFile(baseBin, []byte{0, 1, 2, 0, 255}, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	runGit(t, repo, "add", "pkg/existing.bin")
-	runGit(t, repo, "commit", "-m", "add base binary")
 
 	cases := []struct {
 		name      string
@@ -479,6 +514,8 @@ func TestGateBinaryDiffCases(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			repo := initBinRepo(t)
 			wt := addWorktreeBranch(t, repo, tc.branch)
 			tc.mutate(t, wt)
 			runGit(t, wt, "commit", "-m", tc.name)
