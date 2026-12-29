@@ -127,11 +127,12 @@ func TestVocabularyVerbsAndFlags(t *testing.T) {
 // reaches its case, and an unlisted word gets the refusal text it had
 // before the lists (D14).
 func TestVocabularySubverbListsMatchDispatchers(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
-	t.Chdir(t.TempDir())
+	nonGit := t.TempDir()
 	call := func(args ...string) string {
 		var out bytes.Buffer
-		run(append(args, "--home", home), &out)
+		run(append(args, "-C", nonGit, "--home", home), &out)
 		return out.String()
 	}
 	metricsSynopsis := strings.Join(pages["metrics"].synopsis, "\n") + "\n"
@@ -174,11 +175,11 @@ func TestVocabularySubverbListsMatchDispatchers(t *testing.T) {
 	}
 }
 
-// checkRepo is a committed scratch checkout holding files, the working
-// directory moved into it.
-func checkRepo(t *testing.T, files map[string]string) string {
+// checkRepoDir is a committed scratch checkout holding files without changing
+// the process working directory.
+func checkRepoDir(t *testing.T, files map[string]string) string {
 	t.Helper()
-	root := recordRepo(t)
+	root := recordRepoDir(t)
 	for p, body := range files {
 		full := filepath.Join(root, filepath.FromSlash(p))
 		os.MkdirAll(filepath.Dir(full), 0o755)
@@ -191,6 +192,15 @@ func checkRepo(t *testing.T, files map[string]string) string {
 			t.Fatalf("git %v: %v\n%s", args, err, out)
 		}
 	}
+	return root
+}
+
+// checkRepo is a committed scratch checkout holding files, the working
+// directory moved into it.
+func checkRepo(t *testing.T, files map[string]string) string {
+	t.Helper()
+	root := checkRepoDir(t, files)
+	t.Chdir(root)
 	return root
 }
 
@@ -207,8 +217,16 @@ func gitStatus(t *testing.T, root string) string {
 func checkCmd(t *testing.T, args ...string) (out, errOut string, code int) {
 	t.Helper()
 	var o, e bytes.Buffer
-	stderr = &e
-	defer func() { stderr = os.Stderr }()
+	if home := cliHomeArg(args); home != "" {
+		restore := withCLITestOverride(home, func(ov *cliTestOverride) {
+			ov.stderr = &e
+		})
+		defer restore()
+	} else {
+		prev := stderr
+		stderr = &e
+		defer func() { stderr = prev }()
+	}
 	err := run(append([]string{"check"}, args...), &o)
 	return o.String(), e.String(), exitOf(err)
 }
@@ -217,22 +235,33 @@ func checkCmd(t *testing.T, args ...string) (out, errOut string, code int) {
 // no summary and the reason on stderr for a refusal, 2 for a positional
 // word; the checkout and the --home directory are unchanged (ADR-064).
 func TestCheckVerb(t *testing.T) {
-	home := t.TempDir()
+	t.Parallel()
+	assertEmptyHome := func(t *testing.T, home string) {
+		t.Helper()
+		if entries, _ := os.ReadDir(home); len(entries) != 0 {
+			t.Errorf("check wrote under --home: %v", entries)
+		}
+	}
 	t.Run("clean", func(t *testing.T) {
-		root := checkRepo(t, map[string]string{"README.md": "run `fyr check` and `fyr record get --global`\n", "internal/a.go": "package a\n"})
+		t.Parallel()
+		home := t.TempDir()
+		root := checkRepoDir(t, map[string]string{"README.md": "run `fyr check` and `fyr record get --global`\n", "internal/a.go": "package a\n"})
 		before := gitStatus(t, root)
-		out, errOut, code := checkCmd(t, "--home", home)
+		out, errOut, code := checkCmd(t, "-C", root, "--home", home)
 		if code != 0 || !strings.Contains(out, "check: 0 findings (docs 0, specs 0, requirements 0, traces 0); fyr ") || errOut != "" {
 			t.Errorf("clean: exit %d, out %q, stderr %q", code, out, errOut)
 		}
 		if after := gitStatus(t, root); after != before {
 			t.Errorf("check changed the checkout:\n%s\nwas:\n%s", after, before)
 		}
+		assertEmptyHome(t, home)
 	})
 	t.Run("findings", func(t *testing.T) {
-		root := checkRepo(t, map[string]string{"README.md": "x\n`fyr frobnicate` `internal/gone.go`\n", "internal/a.go": "package a\n"})
+		t.Parallel()
+		home := t.TempDir()
+		root := checkRepoDir(t, map[string]string{"README.md": "x\n`fyr frobnicate` `internal/gone.go`\n", "internal/a.go": "package a\n"})
 		before := gitStatus(t, root)
-		out, _, code := checkCmd(t, "--home", home)
+		out, _, code := checkCmd(t, "-C", root, "--home", home)
 		want := "README.md:2  path  `internal/gone.go`: internal/gone.go does not exist\nREADME.md:2  verb  `fyr frobnicate`: fyr has no verb frobnicate\n"
 		if code != 1 || !strings.HasPrefix(out, want) || !strings.Contains(out, "\ncheck: 2 findings (docs 2, specs 0, requirements 0, traces 0); fyr ") {
 			t.Errorf("findings: exit %d, out %q", code, out)
@@ -240,30 +269,36 @@ func TestCheckVerb(t *testing.T) {
 		if after := gitStatus(t, root); after != before {
 			t.Errorf("check changed the checkout:\n%s\nwas:\n%s", after, before)
 		}
+		assertEmptyHome(t, home)
 	})
 	t.Run("not a checkout", func(t *testing.T) {
-		t.Chdir(t.TempDir())
-		out, errOut, code := checkCmd(t, "--home", home)
+		t.Parallel()
+		home := t.TempDir()
+		out, errOut, code := checkCmd(t, "-C", t.TempDir(), "--home", home)
 		if code != 1 || out != "" || !strings.HasPrefix(errOut, "check: ") || !strings.Contains(errOut, "is not a git checkout") {
 			t.Errorf("not a checkout: exit %d, out %q, stderr %q", code, out, errOut)
 		}
+		assertEmptyHome(t, home)
 	})
 	t.Run("broken trail", func(t *testing.T) {
-		checkRepo(t, map[string]string{".agents/trail.jsonl": "{\"id\": \n"})
-		out, errOut, code := checkCmd(t, "--home", home)
+		t.Parallel()
+		home := t.TempDir()
+		root := checkRepoDir(t, map[string]string{".agents/trail.jsonl": "{\"id\": \n"})
+		out, errOut, code := checkCmd(t, "-C", root, "--home", home)
 		if code != 1 || strings.Contains(out, "check:") || !strings.Contains(errOut, "line 1") {
 			t.Errorf("broken trail: exit %d, out %q, stderr %q", code, out, errOut)
 		}
+		assertEmptyHome(t, home)
 	})
 	t.Run("positional word", func(t *testing.T) {
-		checkRepo(t, map[string]string{"a.txt": "a\n"})
-		if _, _, code := checkCmd(t, "--home", home, "extra"); code != 2 {
+		t.Parallel()
+		home := t.TempDir()
+		root := checkRepoDir(t, map[string]string{"a.txt": "a\n"})
+		if _, _, code := checkCmd(t, "-C", root, "--home", home, "extra"); code != 2 {
 			t.Errorf("check extra: exit %d, want 2", code)
 		}
+		assertEmptyHome(t, home)
 	})
-	if entries, _ := os.ReadDir(home); len(entries) != 0 {
-		t.Errorf("check wrote under --home: %v", entries)
-	}
 }
 
 // The summary counts each rule group in its place: one finding of each
@@ -282,15 +317,16 @@ func TestPrintCheckSummaryOrder(t *testing.T) {
 }
 
 func TestResumeVerb(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
-	root := checkRepo(t, map[string]string{
+	root := checkRepoDir(t, map[string]string{
 		"AGENTS.md": "# AGENTS.md\n",
 		"PRD.md":    "# PRD.md\n",
 		"TODO.md":   "# TODO.md\n\n## Now\n\n- [ ] Task 1\n",
 	})
 	before := gitStatus(t, root)
 	var out bytes.Buffer
-	err := run([]string{"resume", "--home", home}, &out)
+	err := run([]string{"resume", "-C", root, "--home", home}, &out)
 	if code := exitOf(err); code != 0 {
 		t.Fatalf("resume: exit %d, out %q", code, out.String())
 	}
@@ -312,7 +348,7 @@ func TestResumeVerb(t *testing.T) {
 	}
 
 	out.Reset()
-	err = run([]string{"resume", "--full", "--home", home}, &out)
+	err = run([]string{"resume", "--full", "-C", root, "--home", home}, &out)
 	if code := exitOf(err); code != 0 {
 		t.Fatalf("resume --full: exit %d, out %q", code, out.String())
 	}
@@ -326,22 +362,22 @@ func TestResumeVerb(t *testing.T) {
 		t.Errorf("resume wrote under --home: %v", entries)
 	}
 
-	t.Chdir(t.TempDir())
 	out.Reset()
-	err = run([]string{"resume", "--home", home}, &out)
+	err = run([]string{"resume", "-C", t.TempDir(), "--home", home}, &out)
 	if code := exitOf(err); code != 2 || !strings.Contains(out.String(), "is not a git checkout") {
 		t.Errorf("resume outside checkout: exit %d, out %q", code, out.String())
 	}
 }
 
 func TestGitCheckVerb(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
-	root := checkRepo(t, map[string]string{"README.md": "hello\n"})
+	root := checkRepoDir(t, map[string]string{"README.md": "hello\n"})
 	if err := os.WriteFile(filepath.Join(root, "untracked.txt"), []byte("new\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	var out bytes.Buffer
-	err := run([]string{"git-check", "--home", home}, &out)
+	err := run([]string{"git-check", "-C", root, "--home", home}, &out)
 	if code := exitOf(err); code != 0 {
 		t.Fatalf("git-check: exit %d, out %q", code, out.String())
 	}
@@ -358,9 +394,8 @@ func TestGitCheckVerb(t *testing.T) {
 		t.Errorf("git-check wrote under --home: %v", entries)
 	}
 
-	t.Chdir(t.TempDir())
 	out.Reset()
-	err = run([]string{"git-check", "--home", home}, &out)
+	err = run([]string{"git-check", "-C", t.TempDir(), "--home", home}, &out)
 	if code := exitOf(err); code != 2 || !strings.Contains(out.String(), "is not a git checkout") {
 		t.Errorf("git-check outside checkout: exit %d, out %q", code, out.String())
 	}
@@ -410,6 +445,7 @@ func TestVocabularyMetricsRecordRunFlags(t *testing.T) {
 }
 
 func TestVocabularyMemorySubverbFlags(t *testing.T) {
+	t.Parallel()
 	v := vocabulary()
 	mem := v["memory"]
 	add := mem.Subverbs["add"]
@@ -449,13 +485,13 @@ func TestVocabularyMemorySubverbFlags(t *testing.T) {
 		}
 	}
 	// End-to-end check.Run: valid subverb flags pass; cross-subverb misuse fails.
-	good := checkRepo(t, map[string]string{
+	good := checkRepoDir(t, map[string]string{
 		"README.md": "Use `fyr memory add --type procedural --name k --description d --provenance operator --global` and `fyr memory show --global --include-low --limit 5 --json`.\n",
 	})
 	if rep, err := check.Run(good, v); err != nil || len(rep.Findings) != 0 {
 		t.Fatalf("good memory docs: err=%v findings=%+v", err, rep.Findings)
 	}
-	bad := checkRepo(t, map[string]string{
+	bad := checkRepoDir(t, map[string]string{
 		"README.md": "Bad: `fyr memory add --json` and `fyr memory show --type semantic`.\n",
 	})
 	rep, err := check.Run(bad, v)
@@ -468,7 +504,7 @@ func TestVocabularyMemorySubverbFlags(t *testing.T) {
 }
 
 func TestCheckDocsStyleBudgetAndSpecStructureCLI(t *testing.T) {
-	home := t.TempDir()
+	t.Parallel()
 	specJSON := func(id, body string) string {
 		b, err := json.Marshal(map[string]string{
 			"date": "2026-11-24", "id": id, "kind": "spec", "status": "current",
@@ -481,11 +517,13 @@ func TestCheckDocsStyleBudgetAndSpecStructureCLI(t *testing.T) {
 	}
 
 	t.Run("findings_text_and_json", func(t *testing.T) {
-		checkRepo(t, map[string]string{
+		t.Parallel()
+		home := t.TempDir()
+		root := checkRepoDir(t, map[string]string{
 			"internal/a.go": "package a\n", "README.md": "A seamless workflow.\n",
 			"AGENTS.md": strings.Repeat("a", 4501), ".agents/trail.jsonl": specJSON("SPEC-bad", "Code `internal/a.go`.\n"),
 		})
-		out, errOut, code := checkCmd(t, "--home", home)
+		out, errOut, code := checkCmd(t, "-C", root, "--home", home)
 		if code != 1 || errOut != "" {
 			t.Fatalf("text check: exit %d, stderr %q, out:\n%s", code, errOut, out)
 		}
@@ -498,7 +536,7 @@ func TestCheckDocsStyleBudgetAndSpecStructureCLI(t *testing.T) {
 				t.Errorf("text output missing %q:\n%s", want, out)
 			}
 		}
-		jout, jerr, jcode := checkCmd(t, "--json", "--home", home)
+		jout, jerr, jcode := checkCmd(t, "--json", "-C", root, "--home", home)
 		var rep checkReportJSON
 		if jcode != 1 || jerr != "" || json.Unmarshal([]byte(jout), &rep) != nil {
 			t.Fatalf("json check: exit %d, stderr %q, out:\n%s", jcode, jerr, jout)
@@ -518,6 +556,8 @@ func TestCheckDocsStyleBudgetAndSpecStructureCLI(t *testing.T) {
 	})
 
 	t.Run("advisory_notes_exit_0_text_and_json", func(t *testing.T) {
+		t.Parallel()
+		home := t.TempDir()
 		specBody := "Code `internal/a.go`.\n## Purpose\nx\n## Interfaces\nx\n## Data\nx\n## Failure modes\nProse only.\n## Verification\nx\n"
 		longLine := "This prose sentence intentionally exceeds twenty five words by adding many extra words and clauses to trigger the advisory style note without causing a hard error.\n"
 		recJSON := func(id, kind, body string) string {
@@ -530,14 +570,14 @@ func TestCheckDocsStyleBudgetAndSpecStructureCLI(t *testing.T) {
 			}
 			return string(b) + "\n"
 		}
-		checkRepo(t, map[string]string{
+		root := checkRepoDir(t, map[string]string{
 			"internal/a.go": "package a\n", "README.md": longLine + "Use whitelist here.\n",
 			".agents/glossary.json": `{"whitelist":"allowlist"}`,
 			".agents/trail.jsonl": specJSON("SPEC-ok", specBody) +
 				recJSON("GUIDE-agent", "guide", longLine+"Seamless e.g. whitelist.\n") +
 				recJSON("DEPLOY-agent", "deploy", longLine+"Zero-ops etc.\n"),
 		})
-		out, errOut, code := checkCmd(t, "--home", home)
+		out, errOut, code := checkCmd(t, "-C", root, "--home", home)
 		if code != 0 || errOut != "" || !strings.Contains(out, "check: 0 findings (docs 0, specs 0, requirements 0, traces 0);") {
 			t.Fatalf("advisory text check: exit %d, stderr %q, out:\n%s", code, errOut, out)
 		}
@@ -551,7 +591,7 @@ func TestCheckDocsStyleBudgetAndSpecStructureCLI(t *testing.T) {
 				t.Errorf("agent-only DB record %s must not emit docs-style findings or notes:\n%s", forbid, out)
 			}
 		}
-		jout, jerr, jcode := checkCmd(t, "--json", "--home", home)
+		jout, jerr, jcode := checkCmd(t, "--json", "-C", root, "--home", home)
 		var rep checkReportJSON
 		if jcode != 0 || jerr != "" || json.Unmarshal([]byte(jout), &rep) != nil || !rep.OK || rep.Counts.Total != 0 || len(rep.Notes) < 3 {
 			t.Fatalf("advisory json: exit %d, stderr %q, rep=%+v\n%s", jcode, jerr, rep, jout)
@@ -559,6 +599,8 @@ func TestCheckDocsStyleBudgetAndSpecStructureCLI(t *testing.T) {
 	})
 
 	t.Run("agent_db_safety_guards_still_fail", func(t *testing.T) {
+		t.Parallel()
+		home := t.TempDir()
 		deployBad, err := json.Marshal(map[string]string{
 			"date": "2026-11-24", "id": "DEPLOY-bad", "kind": "deploy", "status": "current",
 			"title": "DEPLOY-bad", "updated": "2026-11-24T10:00:00Z",
@@ -567,8 +609,8 @@ func TestCheckDocsStyleBudgetAndSpecStructureCLI(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		checkRepo(t, map[string]string{".agents/trail.jsonl": string(deployBad) + "\n"})
-		out, errOut, code := checkCmd(t, "--home", home)
+		root := checkRepoDir(t, map[string]string{".agents/trail.jsonl": string(deployBad) + "\n"})
+		out, errOut, code := checkCmd(t, "-C", root, "--home", home)
 		if code != 1 || errOut != "" || !strings.Contains(out, "DEPLOY-bad:1  docs-style") || !strings.Contains(out, "DEPLOY-bad:6  docs-style") {
 			t.Fatalf("agent db safety guard check: exit %d, stderr %q, out:\n%s", code, errOut, out)
 		}

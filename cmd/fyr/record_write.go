@@ -35,7 +35,7 @@ func recordAdd(c *runtimeCtx, o brain.Options, kind string, set map[string]bool)
 		closeBody()
 		finishRecordBodyFile(o, opts, set)
 		fmt.Fprintln(c.out, id)
-		warnRedactable(opts.id, opts.title, seen.String())
+		warnRedactableTo(cliStderr(c.home), opts.id, opts.title, seen.String())
 	}
 	return recordErr(c, err)
 }
@@ -44,7 +44,7 @@ func (c *runtimeCtx) resolveRecordAddInput(set map[string]bool) (io.Reader, func
 	opts := recordOptsOf(c)
 	noop := func() {}
 	if opts.jsonIn {
-		doc, err := brain.ParseRecordJSON(stdin)
+		doc, err := brain.ParseRecordJSON(cliStdin(c.home))
 		if err != nil {
 			return nil, noop, recordErr(c, err)
 		}
@@ -54,7 +54,7 @@ func (c *runtimeCtx) resolveRecordAddInput(set map[string]bool) (io.Reader, func
 	if err := c.resolveRecordAddTitle(opts, set); err != nil {
 		return nil, noop, err
 	}
-	body, closeBody, err := openBodyReader(opts.bodyFile, set["body-file"])
+	body, closeBody, err := openBodyReaderFor(c.home, opts.bodyFile, set["body-file"])
 	if err != nil {
 		return nil, noop, recordErr(c, err)
 	}
@@ -137,9 +137,9 @@ func recordEdit(c *runtimeCtx, o brain.Options, id string, set map[string]bool) 
 		if in.Title != nil {
 			title = *in.Title
 		}
-		warnRedactable("", title, seen.String())
+		warnRedactableTo(cliStderr(c.home), "", title, seen.String())
 		if serr := cliTodoSyncAfterProposalEdit(o, id, in.Status); serr != nil {
-			fmt.Fprintln(stderr, search.Printable("fyr record edit: warning: "+serr.Error()))
+			fmt.Fprintln(cliStderr(c.home), search.Printable("fyr record edit: warning: "+serr.Error()))
 		}
 	}
 	return recordErr(c, err)
@@ -286,7 +286,7 @@ func (c *runtimeCtx) resolveRecordEditInput(in *brain.EditInput, seen *strings.B
 	if !opts.body && !set["body-file"] {
 		return noop, nil
 	}
-	body, closeBody, err := openBodyReader(opts.bodyFile, set["body-file"])
+	body, closeBody, err := openBodyReaderFor(c.home, opts.bodyFile, set["body-file"])
 	if err != nil {
 		return noop, recordErr(c, err)
 	}
@@ -303,7 +303,7 @@ func (c *runtimeCtx) resolveRecordEditInput(in *brain.EditInput, seen *strings.B
 }
 
 func (c *runtimeCtx) resolveRecordEditJSON(in *brain.EditInput, seen *strings.Builder) error {
-	doc, err := brain.ParseRecordEditJSON(stdin)
+	doc, err := brain.ParseRecordEditJSON(cliStdin(c.home))
 	if err != nil {
 		return recordErr(c, err)
 	}
@@ -368,10 +368,15 @@ func teeBodyFrom(r io.Reader, seen *strings.Builder) io.Reader { return io.TeeRe
 // --body-file was not set, or the regular file at path when it was, refusing
 // piped stdin alongside --body-file.
 func openBodyReader(path string, set bool) (io.Reader, func(), error) {
+	return openBodyReaderFor("", path, set)
+}
+
+func openBodyReaderFor(home, path string, set bool) (io.Reader, func(), error) {
+	in := cliStdin(home)
 	if !set {
-		return stdin, func() {}, nil
+		return in, func() {}, nil
 	}
-	if brain.StdinPiped(stdin) {
+	if brain.StdinPiped(in) {
 		return nil, nil, brain.RefusePipedBodyFile()
 	}
 	f, err := brain.OpenBodyFile(path)
@@ -382,27 +387,24 @@ func openBodyReader(path string, set bool) (io.Reader, func(), error) {
 }
 
 // warnRedactable names on stderr, after the store, an ID given with --id, a
-// title or a body that holds text the redactor would change: a project's
-// records reach .agents/trail.jsonl when exported, and the operator chose a
-// warning over a refusal (SD42 of the 2026-10-27 audit; the ID, ledger D31
-// 3b). The record stays stored and the exit status is kept. The text itself
-// is never printed, the ID's neither (stdout still prints it, as add's
-// output): for the body, only its first line, as read from stdin, where the
-// redacted body differs. A field that was not set is passed as "" and never
-// warns.
-func warnRedactable(id, title, body string) {
+// title or a body that holds text the redactor would change, without printing
+// the secret text itself. A field that was not set is passed as "" and never warns.
+func warnRedactable(id, title, body string) { warnRedactableTo(stderr, id, title, body) }
+
+func warnRedactableTo(w io.Writer, id, title, body string) {
 	if redact.Redact(id) != id {
-		fmt.Fprintln(stderr, "fyr record: warning: the ID holds text the redactor would change; stored as written")
+		fmt.Fprintln(w, "fyr record: warning: the ID holds text the redactor would change; stored as written")
 	}
 	if redact.Redact(title) != title {
-		fmt.Fprintln(stderr, "fyr record: warning: the title holds text the redactor would change; stored as written")
+		fmt.Fprintln(w, "fyr record: warning: the title holds text the redactor would change; stored as written")
 	}
 	if n := firstRedacted(body); n > 0 {
-		fmt.Fprintf(stderr, "fyr record: warning: the body holds text the redactor would change (first at line %d); stored as written\n", n)
+		fmt.Fprintf(w, "fyr record: warning: the body holds text the redactor would change (first at line %d); stored as written\n", n)
 	}
 }
 
 type redactWarnTarget struct {
+	out          io.Writer
 	sub          string
 	id           string
 	extraID      string
@@ -416,6 +418,10 @@ type redactWarnTarget struct {
 // warnRecordRedactable emits per-record ID/title/body redaction warnings to
 // stderr without printing any secret text.
 func warnRecordRedactable(t redactWarnTarget) {
+	w := t.out
+	if w == nil {
+		w = stderr
+	}
 	idHot := redact.Redact(t.id) != t.id || (t.extraID != "" && redact.Redact(t.extraID) != t.extraID)
 	titleHot := redact.Redact(t.title) != t.title
 	name := t.id
@@ -423,7 +429,7 @@ func warnRecordRedactable(t redactWarnTarget) {
 		name = t.fallbackName
 	}
 	warn := func(what, where string) {
-		fmt.Fprintf(stderr, "fyr record %s: warning: %s: %s holds text the redactor would change%s%s\n", t.sub, name, what, where, t.tail)
+		fmt.Fprintf(w, "fyr record %s: warning: %s: %s holds text the redactor would change%s%s\n", t.sub, name, what, where, t.tail)
 	}
 	if idHot {
 		warn(t.idLabel, "")
@@ -436,46 +442,33 @@ func warnRecordRedactable(t redactWarnTarget) {
 	}
 }
 
-// warnImportRedactable is warnRedactable for `record import`: one line per
-// record it stored (or, in a dry run, would store) whose ID, source path,
-// title or body holds text the redactor would change, never printing that
-// text (ledger item 47). An ID is made from the file name or, for a global
-// log line, the title, and slugging can hide a secret from the redactor, so
-// a record whose ID, path or title trips it is named by its place in the
-// list printImport printed, never by its ID (the phase's security review,
-// rounds 1 and 2); any other is named by its ID. The exit status is kept.
-func warnImportRedactable(res *brain.ImportResult, dryRun bool) {
+// warnImportRedactable emits one warning line per imported record whose ID,
+// source path, title, or body holds redactable text, without printing that text.
+func warnImportRedactable(home string, res *brain.ImportResult, dryRun bool) {
 	tail := "; stored as written"
 	if dryRun {
 		tail = ""
 	}
+	out := cliStderr(home)
 	for i, r := range res.Records {
 		title, body := r.Text()
 		warnRecordRedactable(redactWarnTarget{
-			sub:          "import",
-			id:           r.ID,
-			extraID:      r.Path,
+			out: out, sub: "import", id: r.ID, extraID: r.Path,
 			fallbackName: fmt.Sprintf("record %d in the list above", i+1),
-			idLabel:      "the ID or the source path",
-			title:        title,
-			body:         body,
-			tail:         tail,
+			idLabel:      "the ID or the source path", title: title, body: body, tail: tail,
 		})
 	}
 }
 
 // warnSyncRedactable warns on stderr when a record loaded by `record sync`
 // holds text the redactor would change, without printing the text itself.
-func warnSyncRedactable(recs []brain.Record) {
+func warnSyncRedactable(home string, recs []brain.Record) {
+	out := cliStderr(home)
 	for i, r := range recs {
 		warnRecordRedactable(redactWarnTarget{
-			sub:          "sync",
-			id:           r.ID,
+			out: out, sub: "sync", id: r.ID,
 			fallbackName: fmt.Sprintf("record %d in .agents/trail.jsonl", i+1),
-			idLabel:      "the ID",
-			title:        r.Title,
-			body:         r.Body,
-			tail:         "; stored as written",
+			idLabel:      "the ID", title: r.Title, body: r.Body, tail: "; stored as written",
 		})
 	}
 }
@@ -517,9 +510,9 @@ func recordSync(c *runtimeCtx, o brain.Options) error {
 	recs, err := brain.Sync(o)
 	if err == nil {
 		fmt.Fprintf(c.out, "sync: %d records loaded from .agents/trail.jsonl\n", len(recs))
-		warnSyncRedactable(recs)
+		warnSyncRedactable(c.home, recs)
 		if priorCount > len(recs) {
-			fmt.Fprintf(stderr, "fyr record sync: hint: brain.db had %d exported records for this project vs %d in .agents/trail.jsonl; run `fyr record export` when brain.db is newer\n", priorCount, len(recs))
+			fmt.Fprintf(cliStderr(c.home), "fyr record sync: hint: brain.db had %d exported records for this project vs %d in .agents/trail.jsonl; run `fyr record export` when brain.db is newer\n", priorCount, len(recs))
 		}
 	}
 	return recordErr(c, err)
@@ -562,7 +555,7 @@ func recordImport(c *runtimeCtx, o brain.Options, rest []string) error {
 	}
 	if err == nil {
 		printImport(c, res)
-		warnImportRedactable(res, opts.dryRun)
+		warnImportRedactable(c.home, res, opts.dryRun)
 	}
 	return recordErr(c, err)
 }

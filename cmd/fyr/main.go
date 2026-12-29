@@ -48,8 +48,10 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"runtime/debug"
 	"strings"
+	"sync"
 
 	"github.com/kesokaj/fyr/internal/harness"
 	fyrisolate "github.com/kesokaj/fyr/internal/isolate"
@@ -64,6 +66,76 @@ var stderr io.Writer = os.Stderr
 // version is set by a release build, -ldflags "-X main.version=vX.Y.Z"; empty
 // otherwise, and buildVersion reads the build info instead.
 var version string
+
+// cliTestHomes holds per-home test overrides keyed by cliHomeKey(home) so
+// parallel cmd/fyr tests stay isolated without mutating package globals.
+var cliTestHomes sync.Map // cliHomeKey(home) -> cliTestOverride
+
+type cliTestOverride struct {
+	stderr             io.Writer
+	stdin              io.Reader
+	version            string
+	indexSpawnDetached func(home, root string) error
+	env                map[string]string
+}
+
+func cliHomeKey(home string) string {
+	if home == "" {
+		return ""
+	}
+	if abs, err := filepath.Abs(home); err == nil {
+		return abs
+	}
+	return filepath.Clean(home)
+}
+
+func cliTestOverrideFor(home string) (cliTestOverride, bool) {
+	key := cliHomeKey(home)
+	if key == "" {
+		return cliTestOverride{}, false
+	}
+	if v, ok := cliTestHomes.Load(key); ok {
+		return v.(cliTestOverride), true
+	}
+	return cliTestOverride{}, false
+}
+
+func cliStderr(home string) io.Writer {
+	if ov, ok := cliTestOverrideFor(home); ok && ov.stderr != nil {
+		return ov.stderr
+	}
+	return stderr
+}
+
+func cliStdin(home string) io.Reader {
+	if ov, ok := cliTestOverrideFor(home); ok && ov.stdin != nil {
+		return ov.stdin
+	}
+	return stdin
+}
+
+func cliVersion(home string) string {
+	if ov, ok := cliTestOverrideFor(home); ok && ov.version != "" {
+		return ov.version
+	}
+	return buildVersion()
+}
+
+func cliEnv(home, key string) string {
+	if ov, ok := cliTestOverrideFor(home); ok && ov.env != nil {
+		if val, exists := ov.env[key]; exists {
+			return val
+		}
+	}
+	return os.Getenv(key)
+}
+
+func cliIndexSpawnDetached(home, root string) error {
+	if ov, ok := cliTestOverrideFor(home); ok && ov.indexSpawnDetached != nil {
+		return ov.indexSpawnDetached(home, root)
+	}
+	return indexSpawnDetached(home, root)
+}
 
 func main() {
 	fyrisolate.MaybeRunInit()

@@ -4,10 +4,15 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -18,11 +23,144 @@ import (
 	"github.com/kesokaj/fyr/internal/metrics"
 )
 
+func cliHomeArg(args []string) string {
+	var raw string
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			break
+		}
+		if a == "--home" || a == "-home" {
+			if i+1 < len(args) {
+				raw = args[i+1]
+				i++
+			}
+			continue
+		}
+		if v, ok := strings.CutPrefix(a, "--home="); ok {
+			raw = v
+		} else if v, ok := strings.CutPrefix(a, "-home="); ok {
+			raw = v
+		}
+	}
+	if raw == "" {
+		return ""
+	}
+	if expanded, err := expandHomeFlag(raw); err == nil {
+		return expanded
+	}
+	return raw
+}
+
+func withCLITestOverride(home string, mutate func(*cliTestOverride)) func() {
+	key := cliHomeKey(home)
+	if key == "" {
+		return func() {}
+	}
+	prev, hadPrev := cliTestHomes.Load(key)
+	var ov cliTestOverride
+	if hadPrev {
+		ov = prev.(cliTestOverride)
+	}
+	mutate(&ov)
+	cliTestHomes.Store(key, ov)
+	return func() {
+		if hadPrev {
+			cliTestHomes.Store(key, prev)
+		} else {
+			cliTestHomes.Delete(key)
+		}
+	}
+}
+
+var (
+	legacyStderrOnce sync.Once
+	legacyStderrMap  map[string]bool
+)
+
+func verbUsesLegacyStderr(cmd string) bool {
+	legacyStderrOnce.Do(func() {
+		legacyStderrMap = map[string]bool{}
+		_, thisFile, _, ok := runtime.Caller(0)
+		if !ok {
+			return
+		}
+		dir := filepath.Dir(thisFile)
+		fileVerbs := map[string][]string{
+			"verb_gate.go":         {"gate", "land", "verify", "close"},
+			"verb_check_intent.go": {"check-intent"},
+			"verb_continue.go":     {"continue"},
+			"verb_graph.go":        {"graph"},
+			"verb_models.go":       {"models"},
+			"verb_ops.go":          {"watch"},
+			"verb_report.go":       {"report"},
+		}
+		for file, verbs := range fileVerbs {
+			if fileReadsGlobalStderr(filepath.Join(dir, file)) {
+				for _, v := range verbs {
+					legacyStderrMap[v] = true
+				}
+			}
+		}
+	})
+	return legacyStderrMap[cmd]
+}
+
+func fileReadsGlobalStderr(path string) bool {
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, path, nil, 0)
+	if err != nil {
+		return false
+	}
+	found := false
+	var walk func(ast.Node)
+	walk = func(n ast.Node) {
+		if n == nil || found {
+			return
+		}
+		switch x := n.(type) {
+		case *ast.Ident:
+			if x.Name == "stderr" {
+				found = true
+			}
+			return
+		case *ast.SelectorExpr:
+			walk(x.X)
+			return
+		case *ast.KeyValueExpr:
+			walk(x.Value)
+			return
+		case *ast.Field:
+			walk(x.Type)
+			return
+		}
+		ast.Inspect(n, func(child ast.Node) bool {
+			if child == nil || child == n || found {
+				return child == n && !found
+			}
+			walk(child)
+			return false
+		})
+	}
+	walk(f)
+	return found
+}
+
 func runCLIWithErr(args ...string) (stdoutStr, stderrStr string, code int) {
 	var outBuf, errBuf bytes.Buffer
-	prevErr := stderr
-	stderr = &errBuf
-	defer func() { stderr = prevErr }()
+	home := cliHomeArg(args)
+	cmd, _, _ := splitLeadingVerb(args)
+	if home != "" {
+		restore := withCLITestOverride(home, func(ov *cliTestOverride) {
+			ov.stderr = &errBuf
+		})
+		defer restore()
+	}
+	if home == "" || verbUsesLegacyStderr(cmd) {
+		prevErr := stderr
+		stderr = &errBuf
+		defer func() { stderr = prevErr }()
+	}
 	err := run(args, &outBuf)
 	return outBuf.String(), errBuf.String(), exitOf(err)
 }
@@ -683,6 +821,7 @@ func TestCloseWritesLogAndSyncsTodo(t *testing.T) {
 }
 
 func TestJudgeVerdictRecordPopulatesFailureCause(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	repo := initCLITestRepo(t)
 	recFn := recordGateJudgeVerdict(home)

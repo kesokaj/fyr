@@ -205,7 +205,7 @@ func recordList(c *runtimeCtx, o brain.Options, set map[string]bool) error {
 	if opts.jsonOut {
 		js, jerr := brain.FormatRecordsJSON(recs, false)
 		if jerr != nil {
-			return recordErrTo(stderr, jerr)
+			return recordErrTo(cliStderr(c.home), jerr)
 		}
 		fmt.Fprint(c.out, js)
 		return nil
@@ -323,14 +323,15 @@ func recordGetFull(c *runtimeCtx, o brain.Options, recs []brain.Record, err erro
 		return recordErr(c, writeRecordScratchOut(o.Dir, opts.out, recs[0].Body))
 	}
 	if opts.jsonOut {
+		errW := cliStderr(c.home)
 		if len(recs) > 0 || err == nil {
 			js, jerr := brain.FormatRecordsJSON(recs, true)
 			if jerr != nil {
-				return recordErrTo(stderr, jerr)
+				return recordErrTo(errW, jerr)
 			}
 			fmt.Fprint(c.out, js)
 		}
-		return recordErrTo(stderr, err)
+		return recordErrTo(errW, err)
 	}
 	for i, r := range recs {
 		if i > 0 {
@@ -350,14 +351,15 @@ func recordGetTOC(c *runtimeCtx, o brain.Options, recs []brain.Record, err error
 		return recordErr(c, writeRecordScratchOut(o.Dir, opts.out, brain.FormatRecordTOCBody(recs[0].Body)))
 	}
 	if opts.jsonOut {
+		errW := cliStderr(c.home)
 		if len(recs) > 0 || err == nil {
 			js, jerr := brain.FormatRecordTOCJSON(recs)
 			if jerr != nil {
-				return recordErrTo(stderr, jerr)
+				return recordErrTo(errW, jerr)
 			}
 			fmt.Fprint(c.out, js)
 		}
-		return recordErrTo(stderr, err)
+		return recordErrTo(errW, err)
 	}
 	for i, r := range recs {
 		if i > 0 {
@@ -418,21 +420,22 @@ func recordGetSectionJSON(c *runtimeCtx, recs []brain.Record, err error, heading
 			missed = append(missed, r)
 		}
 	}
+	errW := cliStderr(c.home)
 	if len(matched) > 0 || (err == nil && len(missed) == 0) {
 		js, jerr := brain.FormatRecordsJSON(matched, true)
 		if jerr != nil {
-			return recordErrTo(stderr, jerr)
+			return recordErrTo(errW, jerr)
 		}
 		fmt.Fprint(c.out, js)
 	}
 	missedIDs := make([]string, len(missed))
 	for i, r := range missed {
-		fmt.Fprint(stderr, brain.FormatRecordTOC(r))
+		fmt.Fprint(errW, brain.FormatRecordTOC(r))
 		missedIDs[i] = r.ID
 	}
-	getRes := recordErrTo(stderr, err)
+	getRes := recordErrTo(errW, err)
 	if len(missedIDs) > 0 {
-		return recordSectionMissErr(stderr, heading, missedIDs)
+		return recordSectionMissErr(errW, heading, missedIDs)
 	}
 	return getRes
 }
@@ -501,7 +504,7 @@ func finishRecordBodyFile(o brain.Options, opts *recordOpts, set map[string]bool
 	}
 	if opts.rmBodyFile {
 		if _, rerr := gc.RemoveFileSafe(filepath.Join(top, ".agents", "scratch"), strings.Join(segs, "/")); rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
-			fmt.Fprintln(stderr, search.Printable("fyr record: warning: --rm-body-file: "+rerr.Error()))
+			fmt.Fprintln(cliStderr(o.Home), search.Printable("fyr record: warning: --rm-body-file: "+rerr.Error()))
 			return
 		}
 		_ = gc.RemoveManifestEntry(top, target)
@@ -554,7 +557,7 @@ func recordLogRead(c *runtimeCtx, o brain.Options, opts *recordOpts, set map[str
 		if entries == nil {
 			entries = []brain.ActivityLogEntry{}
 		}
-		return recordErrTo(stderr, writeVerbJSON(c.out, entries))
+		return recordErrTo(cliStderr(c.home), writeVerbJSON(c.out, entries))
 	}
 	for _, e := range entries {
 		fmt.Fprintln(c.out, search.Printable(fmt.Sprintf("%s %s · [%s] %s (%s)", e.Date, e.Time, e.Tag, e.Summary, e.RefID)))
@@ -575,12 +578,12 @@ func recordLogAdd(c *runtimeCtx, o brain.Options, opts *recordOpts, set map[stri
 		return recordErr(c, err)
 	}
 	if inserted {
-		warnLogRedact("--id", refID)
-		warnLogRedact("--summary", opts.summary)
+		warnLogRedact(c.home, "--id", refID)
+		warnLogRedact(c.home, "--summary", opts.summary)
 	}
 	outID := brain.NormalizeActivityRefID(refID)
 	if opts.jsonOut {
-		return recordErrTo(stderr, writeVerbJSON(c.out, struct {
+		return recordErrTo(cliStderr(c.home), writeVerbJSON(c.out, struct {
 			Inserted bool   `json:"inserted"`
 			RefID    string `json:"ref_id"`
 		}{Inserted: inserted, RefID: outID}))
@@ -589,8 +592,8 @@ func recordLogAdd(c *runtimeCtx, o brain.Options, opts *recordOpts, set map[stri
 	return nil
 }
 
-func warnLogRedact(flagName, val string) {
+func warnLogRedact(home, flagName, val string) {
 	if redact.Redact(val) != val {
-		fmt.Fprintf(stderr, "fyr record log: warning: %s held redactable text; redacted before storage\n", flagName)
+		fmt.Fprintf(cliStderr(home), "fyr record log: warning: %s held redactable text; redacted before storage\n", flagName)
 	}
 }

@@ -20,7 +20,8 @@ import (
 )
 
 func TestTurnBrainCacheMemoizesAndExtractsActionableSkillDigest(t *testing.T) {
-	dir := recordRepo(t)
+	t.Parallel()
+	dir := recordRepoDir(t)
 	home := t.TempDir()
 	bo := brain.Options{Home: home, Dir: dir}
 	adrID, err := brain.Add(bo, brain.AddInput{
@@ -83,7 +84,8 @@ func TestTurnBrainCacheMemoizesAndExtractsActionableSkillDigest(t *testing.T) {
 }
 
 func TestPreInvocationProgressiveMemory(t *testing.T) {
-	dir := recordRepo(t)
+	t.Parallel()
+	dir := recordRepoDir(t)
 	home := t.TempDir()
 	svcPath := filepath.Join(dir, "service.go")
 	if err := os.WriteFile(svcPath, []byte("package svc\n"), 0o600); err != nil {
@@ -229,8 +231,9 @@ func TestExtractSkillDescription(t *testing.T) {
 }
 
 func TestMakeBrainReprime(t *testing.T) {
+	t.Parallel()
 	reprime := makeBrainReprime()
-	dir := recordRepo(t)
+	dir := recordRepoDir(t)
 
 	if got := reprime(dir, ""); got != "" {
 		t.Errorf("empty home: got %q, want empty", got)
@@ -301,7 +304,8 @@ func TestMakeBrainReprime(t *testing.T) {
 }
 
 func TestSearchHookRecordsFTSAndStopwords(t *testing.T) {
-	dir := recordRepo(t)
+	t.Parallel()
+	dir := recordRepoDir(t)
 	home := t.TempDir()
 	bo := brain.Options{Home: home, Dir: dir}
 
@@ -369,7 +373,8 @@ func TestSearchHookRecordsFTSAndStopwords(t *testing.T) {
 }
 
 func TestTurnBrainCacheConcurrentRace(t *testing.T) {
-	dir := recordRepo(t)
+	t.Parallel()
+	dir := recordRepoDir(t)
 	home := t.TempDir()
 	bo := brain.Options{Home: home, Dir: dir}
 	adrID, err := brain.Add(bo, brain.AddInput{
@@ -430,7 +435,8 @@ func TestTurnBrainCacheConcurrentRace(t *testing.T) {
 }
 
 func TestVerbSearchHookWarm1143RecordsAndContextBudget(t *testing.T) {
-	dir := recordRepo(t)
+	t.Parallel()
+	dir := recordRepoDir(t)
 	home := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "service.go"), []byte("package sample\n\nfunc ReconcileProjectIndex(root string) error { return nil }\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -548,7 +554,8 @@ func TestVerbSearchHookWarm1143RecordsAndContextBudget(t *testing.T) {
 }
 
 func TestTurnBrainCacheDoesNotLeakPartialBodiesToBrainRefs(t *testing.T) {
-	dir := recordRepo(t)
+	t.Parallel()
+	dir := recordRepoDir(t)
 	home := t.TempDir()
 	bo := brain.Options{Home: home, Dir: dir}
 	oldestADR, err := brain.Add(bo, brain.AddInput{

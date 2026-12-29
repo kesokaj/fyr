@@ -17,9 +17,9 @@ import (
 	"github.com/kesokaj/fyr/internal/trail"
 )
 
-// recordRepo is a git checkout with the scratch directory ignored, as
-// /init-project leaves it, and the working directory moved into it.
-func recordRepo(t *testing.T) string {
+// recordRepoDir is a git checkout with the scratch directory ignored, as
+// /init-project leaves it, without changing the process working directory.
+func recordRepoDir(t *testing.T) string {
 	t.Helper()
 	root := t.TempDir()
 	for _, args := range [][]string{
@@ -33,14 +33,30 @@ func recordRepo(t *testing.T) string {
 		}
 	}
 	os.WriteFile(filepath.Join(root, ".gitignore"), []byte(".agents/scratch/*\n"), 0o644)
+	return root
+}
+
+// recordRepo is a git checkout with the scratch directory ignored, as
+// /init-project leaves it, and the working directory moved into it.
+func recordRepo(t *testing.T) string {
+	t.Helper()
+	root := recordRepoDir(t)
 	t.Chdir(root)
 	return root
 }
 
 func recordCmd(t *testing.T, body string, args ...string) (string, error) {
 	t.Helper()
-	stdin = strings.NewReader(body)
-	defer func() { stdin = os.Stdin }()
+	if home := cliHomeArg(args); home != "" {
+		restore := withCLITestOverride(home, func(ov *cliTestOverride) {
+			ov.stdin = strings.NewReader(body)
+		})
+		defer restore()
+	} else if body != "" {
+		prev := stdin
+		stdin = strings.NewReader(body)
+		defer func() { stdin = prev }()
+	}
 	var out bytes.Buffer
 	err := run(args, &out)
 	return out.String(), err
@@ -123,17 +139,18 @@ func TestRecordVerb(t *testing.T) {
 // 5); what text may hold and a terminal still acts on (a C1 CSI, a line
 // separator, a bidi override) is filtered on the way out.
 func TestRecordGetIsPrintable(t *testing.T) {
-	recordRepo(t)
+	t.Parallel()
+	root := recordRepoDir(t)
 	home := t.TempDir()
-	if out, err := recordCmd(t, "evil \x1b[2J\x1b]0;pwned\x07 body\n", "record", "add", "learning", "--title", "t", "--home", home); exitOf(err) != 1 {
+	if out, err := recordCmd(t, "evil \x1b[2J\x1b]0;pwned\x07 body\n", "record", "add", "learning", "--title", "t", "-C", root, "--home", home); exitOf(err) != 1 {
 		t.Fatalf("a body with ESC must be refused: %q %v", out, err)
 	}
-	if out, err := recordCmd(t, "evil \u009b2J \u2028 body\n", "record", "add", "learning", "--title", "t\u202eitle", "--home", home); err != nil {
+	if out, err := recordCmd(t, "evil \u009b2J \u2028 body\n", "record", "add", "learning", "--title", "t\u202eitle", "-C", root, "--home", home); err != nil {
 		t.Fatalf("add: %q %v", out, err)
 	}
-	list, _ := recordCmd(t, "", "record", "list", "--home", home)
+	list, _ := recordCmd(t, "", "record", "list", "-C", root, "--home", home)
 	id := strings.Fields(list)[0]
-	out, err := recordCmd(t, "", "record", "get", id, "--home", home)
+	out, err := recordCmd(t, "", "record", "get", id, "-C", root, "--home", home)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -145,8 +162,8 @@ func TestRecordGetIsPrintable(t *testing.T) {
 // Exit codes: 0 with or without output, 1 a refusal (its reason on the
 // writer), 2 a usage error.
 func TestRecordExitCodes(t *testing.T) {
-	recordRepo(t)
-	home := t.TempDir()
+	t.Parallel()
+	root := recordRepoDir(t)
 	for name, tc := range map[string]struct {
 		body string
 		args []string
@@ -174,7 +191,9 @@ func TestRecordExitCodes(t *testing.T) {
 		"sync without trail.jsonl":    {"", []string{"record", "sync"}, 1, "no .agents/trail.jsonl"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			out, err := recordCmd(t, tc.body, append(tc.args, "--home", home)...)
+			t.Parallel()
+			home := t.TempDir()
+			out, err := recordCmd(t, tc.body, append(append([]string(nil), tc.args...), "-C", root, "--home", home)...)
 			if got := exitOf(err); got != tc.code {
 				t.Fatalf("%v: exit %d (%v), want %d\n%s", tc.args, got, err, tc.code, out)
 			}
@@ -189,12 +208,13 @@ func TestRecordExitCodes(t *testing.T) {
 // 1, as it did before --out; get --out with a missing ID writes no file
 // (TestRecordBodyFileAndOut).
 func TestRecordGetPrintsFoundBeforeMissing(t *testing.T) {
-	recordRepo(t)
+	t.Parallel()
+	root := recordRepoDir(t)
 	home := t.TempDir()
-	if out, err := recordCmd(t, "Symptom: x.\n", "record", "add", "bug", "--title", "found", "--home", home); err != nil || out != "BUG-001\n" {
+	if out, err := recordCmd(t, "Symptom: x.\n", "record", "add", "bug", "--title", "found", "-C", root, "--home", home); err != nil || out != "BUG-001\n" {
 		t.Fatalf("add: %q %v", out, err)
 	}
-	out, err := recordCmd(t, "", "record", "get", "BUG-001", "BUG-404", "--home", home)
+	out, err := recordCmd(t, "", "record", "get", "BUG-001", "BUG-404", "-C", root, "--home", home)
 	if exitOf(err) != 1 {
 		t.Fatalf("get of a found and a missing id: exit %d (%v), want 1\n%s", exitOf(err), err, out)
 	}
@@ -207,12 +227,13 @@ func TestRecordGetPrintsFoundBeforeMissing(t *testing.T) {
 // D16 through the verb: an unmigrated project refuses with exit 1 and names
 // the import command.
 func TestRecordUnmigratedRefusal(t *testing.T) {
-	root := recordRepo(t)
+	t.Parallel()
+	root := recordRepoDir(t)
 	os.MkdirAll(filepath.Join(root, ".agents", "docs", "plans"), 0o755)
 	if err := os.WriteFile(filepath.Join(root, ".agents", "docs", "plans", "PLAN-2026-01-01-open.md"), []byte("# Legacy plan\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	out, err := recordCmd(t, "", "record", "list", "--home", t.TempDir())
+	out, err := recordCmd(t, "", "record", "list", "-C", root, "--home", t.TempDir())
 	if exitOf(err) != 1 || !strings.Contains(out, "fyr record import") {
 		t.Fatalf("list in an unmigrated project: %q exit %d", out, exitOf(err))
 	}
@@ -221,13 +242,14 @@ func TestRecordUnmigratedRefusal(t *testing.T) {
 // fyr search prints record hits first, then file hits: a record outranks a
 // file however well the file matches.
 func TestSearchRanksARecordAboveAFile(t *testing.T) {
-	root := recordRepo(t)
+	t.Parallel()
+	root := recordRepoDir(t)
 	home := t.TempDir()
 	os.WriteFile(filepath.Join(root, "notes.md"), []byte("# Marmot trailer\n\nmarmot trailer marmot trailer marmot trailer\n"), 0o644)
-	if out, err := recordCmd(t, "Rule: no marmot trailer.\n", "record", "add", "bug", "--title", "the marmot trailer", "--home", home); err != nil {
+	if out, err := recordCmd(t, "Rule: no marmot trailer.\n", "record", "add", "bug", "--title", "the marmot trailer", "-C", root, "--home", home); err != nil {
 		t.Fatalf("add: %q %v", out, err)
 	}
-	out, err := recordCmd(t, "", "search", "marmot", "trailer", "--home", home)
+	out, err := recordCmd(t, "", "search", "marmot", "trailer", "-C", root, "--home", home)
 	if err != nil {
 		t.Fatalf("search: %v\n%s", err, out)
 	}
@@ -239,15 +261,15 @@ func TestSearchRanksARecordAboveAFile(t *testing.T) {
 		t.Errorf("no records header:\n%s", out)
 	}
 	// A usage error is still exit 2 with no record printed first.
-	out, err = recordCmd(t, "", "search", "--limit", "99", "marmot", "--home", home)
+	out, err = recordCmd(t, "", "search", "--limit", "99", "marmot", "-C", root, "--home", home)
 	if exitOf(err) != 2 || strings.Contains(out, "BUG-001") {
 		t.Errorf("search --limit 99: exit %d\n%s", exitOf(err), out)
 	}
 	// No store and no trail: search prints only what it printed before.
-	other := recordRepo(t)
+	other := recordRepoDir(t)
 	os.WriteFile(filepath.Join(other, "notes.md"), []byte("marmot\n"), 0o644)
 	fresh := t.TempDir()
-	out, err = recordCmd(t, "", "search", "marmot", "--home", fresh)
+	out, err = recordCmd(t, "", "search", "marmot", "-C", other, "--home", fresh)
 	if err != nil || strings.Contains(out, "records:") {
 		t.Errorf("search with no records: %v\n%s", err, out)
 	}
@@ -296,7 +318,8 @@ func TestRecordErrFiltersOtherErrors(t *testing.T) {
 // to remove and writes nothing; the real run stores them and prints the
 // same list, which the caller removes by name (D13).
 func TestRecordImport(t *testing.T) {
-	root := recordRepo(t)
+	t.Parallel()
+	root := recordRepoDir(t)
 	home := t.TempDir()
 	for rel, text := range map[string]string{
 		".agents/docs/plans/2026-01-01-open.md":     "# Open plan\n\n- [ ] left\n",
@@ -311,7 +334,7 @@ func TestRecordImport(t *testing.T) {
 			t.Fatalf("git %v: %v\n%s", args, err, out)
 		}
 	}
-	out, err := recordCmd(t, "", "record", "import", "--dry-run", "--home", home)
+	out, err := recordCmd(t, "", "record", "import", "--dry-run", "-C", root, "--home", home)
 	if err != nil {
 		t.Fatalf("dry run: %v\n%s", err, out)
 	}
@@ -326,15 +349,15 @@ func TestRecordImport(t *testing.T) {
 	if _, err := os.Lstat(filepath.Join(root, ".agents", "trail.jsonl")); !os.IsNotExist(err) {
 		t.Fatal("the dry run wrote trail.jsonl")
 	}
-	out, err = recordCmd(t, "", "record", "import", "--home", home)
+	out, err = recordCmd(t, "", "record", "import", "-C", root, "--home", home)
 	if err != nil || strings.Contains(out, "dry run") {
 		t.Fatalf("import: %v\n%s", err, out)
 	}
-	list, _ := recordCmd(t, "", "record", "list", "--open", "--home", home)
+	list, _ := recordCmd(t, "", "record", "list", "--open", "-C", root, "--home", home)
 	if !strings.Contains(list, "PLAN-2026-01-01-open") {
 		t.Errorf("after the import, list --open shows the plan: %q", list)
 	}
-	if out, err := recordCmd(t, "", "record", "import", "--open", "--home", home); exitOf(err) != 2 {
+	if out, err := recordCmd(t, "", "record", "import", "--open", "-C", root, "--home", home); exitOf(err) != 2 {
 		t.Errorf("import --open must be a usage error: %v %q", err, out)
 	}
 }
@@ -342,72 +365,75 @@ func TestRecordImport(t *testing.T) {
 // D30: search --refs and --open print the records first, as a words search
 // does.
 func TestSearchRefsAndOpenPrintRecords(t *testing.T) {
-	recordRepo(t)
+	t.Parallel()
+	root := recordRepoDir(t)
 	home := t.TempDir()
-	if out, err := recordCmd(t, "Broke in `cmd/fyr/zebra.go`.\n", "record", "add", "bug", "--title", "zebra broke", "--home", home); err != nil {
+	if out, err := recordCmd(t, "Broke in `cmd/fyr/zebra.go`.\n", "record", "add", "bug", "--title", "zebra broke", "-C", root, "--home", home); err != nil {
 		t.Fatalf("add: %q %v", out, err)
 	}
-	out, err := recordCmd(t, "", "search", "--refs", "cmd/fyr/zebra.go", "--kind", "bug", "--home", home)
+	out, err := recordCmd(t, "", "search", "--refs", "cmd/fyr/zebra.go", "--kind", "bug", "-C", root, "--home", home)
 	if err != nil || !strings.Contains(out, "BUG-001") || !strings.Contains(out, "records: 1 naming") {
 		t.Errorf("search --refs: %q %v", out, err)
 	}
-	out, err = recordCmd(t, "", "search", "--open", "--home", home)
+	out, err = recordCmd(t, "", "search", "--open", "-C", root, "--home", home)
 	if err != nil || !strings.Contains(out, "BUG-001") || !strings.Contains(out, "records: 1 open") {
 		t.Errorf("search --open: %q %v", out, err)
 	}
 }
 
 func TestRecordStdinHeadersJSONAndLimit(t *testing.T) {
-	recordRepo(t)
+	t.Parallel()
+	root := recordRepoDir(t)
 	home := t.TempDir()
 
 	// 1-call stdin headers on record add.
-	out, err := recordCmd(t, "Title: Header bug one\nStatus: open\nID: BUG-010\n\nSymptom: a.\nRule: b.\n", "record", "add", "bug", "--home", home)
+	out, err := recordCmd(t, "Title: Header bug one\nStatus: open\nID: BUG-010\n\nSymptom: a.\nRule: b.\n", "record", "add", "bug", "-C", root, "--home", home)
 	if err != nil || out != "BUG-010\n" {
 		t.Fatalf("record add via stdin headers: %q %v", out, err)
 	}
 
 	// --json-in on record edit (performed before adding BUG-011 so BUG-011 is
 	// always monotonically >= BUG-010 in (date, updated, id) across second ticks).
-	if out, err = recordCmd(t, `{"status":"fixed","title":"Header bug one fixed","body":"Symptom: a.\nRule: b2.\n"}`, "record", "edit", "BUG-010", "--json-in", "--home", home); err != nil {
+	if out, err = recordCmd(t, `{"status":"fixed","title":"Header bug one fixed","body":"Symptom: a.\nRule: b2.\n"}`, "record", "edit", "BUG-010", "--json-in", "-C", root, "--home", home); err != nil {
 		t.Fatalf("record edit --json-in: %q %v", out, err)
 	}
-	if out, err = recordCmd(t, `{"bogus":"x"}`, "record", "edit", "BUG-010", "--json-in", "--home", home); exitOf(err) != 2 {
+	if out, err = recordCmd(t, `{"bogus":"x"}`, "record", "edit", "BUG-010", "--json-in", "-C", root, "--home", home); exitOf(err) != 2 {
 		t.Errorf("record edit --json-in unknown field: exit %d, want 2 (%q)", exitOf(err), out)
 	}
 
 	// --json-in on record add.
-	out, err = recordCmd(t, `{"title":"JSON bug two","status":"fixed","id":"BUG-011","body":"Symptom: c.\nRule: d.\n"}`, "record", "add", "bug", "--json-in", "--home", home)
+	out, err = recordCmd(t, `{"title":"JSON bug two","status":"fixed","id":"BUG-011","body":"Symptom: c.\nRule: d.\n"}`, "record", "add", "bug", "--json-in", "-C", root, "--home", home)
 	if err != nil || out != "BUG-011\n" {
 		t.Fatalf("record add --json-in: %q %v", out, err)
 	}
 
 	// Must-fail: --json-in unknown field exits 2.
-	if out, err = recordCmd(t, `{"title":"bad","unknown":1}`, "record", "add", "bug", "--json-in", "--home", home); exitOf(err) != 2 {
+	if out, err = recordCmd(t, `{"title":"bad","unknown":1}`, "record", "add", "bug", "--json-in", "-C", root, "--home", home); exitOf(err) != 2 {
 		t.Errorf("record add --json-in unknown field: exit %d, want 2 (%q)", exitOf(err), out)
 	}
 
 	// record list --limit N and --json.
-	out, err = recordCmd(t, "", "record", "list", "--limit", "1", "--json", "--home", home)
+	out, err = recordCmd(t, "", "record", "list", "--limit", "1", "--json", "-C", root, "--home", home)
 	if err != nil || !strings.Contains(out, `"id": "BUG-011"`) || strings.Contains(out, `"id": "BUG-010"`) {
 		t.Errorf("record list --limit 1 --json: %q %v", out, err)
 	}
-	if out, err = recordCmd(t, "", "record", "list", "--limit", "0", "--home", home); exitOf(err) != 2 {
+	if out, err = recordCmd(t, "", "record", "list", "--limit", "0", "-C", root, "--home", home); exitOf(err) != 2 {
 		t.Errorf("record list --limit 0: exit %d, want 2 (%q)", exitOf(err), out)
 	}
 
 	// record get --json and --out + --json refusal.
-	out, err = recordCmd(t, "", "record", "get", "BUG-010", "--json", "--home", home)
+	out, err = recordCmd(t, "", "record", "get", "BUG-010", "--json", "-C", root, "--home", home)
 	if err != nil || !strings.Contains(out, `"title": "Header bug one fixed"`) || !strings.Contains(out, `"body": "Symptom: a.\nRule: b2."`) {
 		t.Errorf("record get --json: %q %v", out, err)
 	}
-	if out, err = recordCmd(t, "", "record", "get", "BUG-010", "--out", ".agents/scratch/x.md", "--json", "--home", home); exitOf(err) != 2 {
+	if out, err = recordCmd(t, "", "record", "get", "BUG-010", "--out", ".agents/scratch/x.md", "--json", "-C", root, "--home", home); exitOf(err) != 2 {
 		t.Errorf("record get --out --json: exit %d, want 2 (%q)", exitOf(err), out)
 	}
 }
 
 func TestRecordGetJSONPartialToStderrAndListCurrentUpdated(t *testing.T) {
-	dir := recordRepo(t)
+	t.Parallel()
+	dir := recordRepoDir(t)
 	home := t.TempDir()
 	day1 := time.Date(2026, 11, 3, 10, 0, 0, 0, time.UTC)
 	day2 := time.Date(2026, 11, 10, 10, 0, 0, 0, time.UTC)
@@ -434,7 +460,7 @@ func TestRecordGetJSONPartialToStderrAndListCurrentUpdated(t *testing.T) {
 	}
 
 	// TR27: edited current record sorts by updated ahead of mid-date open plan and prints updated alongside date.
-	outStr, errStr, code := runCLIWithErr("record", "list", "--open", "--home", home)
+	outStr, errStr, code := runCLIWithErr("record", "list", "--open", "-C", dir, "--home", home)
 	if code != 0 || errStr != "" {
 		t.Fatalf("record list --open: code=%d out=%q err=%q", code, outStr, errStr)
 	}
@@ -446,13 +472,13 @@ func TestRecordGetJSONPartialToStderrAndListCurrentUpdated(t *testing.T) {
 	if !strings.Contains(outStr, "2026-11-03 (updated 2026-11-19)") {
 		t.Errorf("expected updated date alongside creation date:\n%s", outStr)
 	}
-	outStr, _, code = runCLIWithErr("record", "list", "--open", "--limit", "1", "--home", home)
+	outStr, _, code = runCLIWithErr("record", "list", "--open", "--limit", "1", "-C", dir, "--home", home)
 	if code != 0 || !strings.Contains(outStr, "GUIDE-old") || strings.Contains(outStr, planID) {
 		t.Errorf("record list --open --limit 1: code=%d out=%q", code, outStr)
 	}
 
 	// IN74: record get --json with partial hits emits valid JSON on stdout and error on stderr.
-	outStr, errStr, code = runCLIWithErr("record", "get", "GUIDE-old", "BUG-999", "--json", "--home", home)
+	outStr, errStr, code = runCLIWithErr("record", "get", "GUIDE-old", "BUG-999", "--json", "-C", dir, "--home", home)
 	if code != 1 || !strings.Contains(errStr, "BUG-999") {
 		t.Fatalf("partial record get --json: code=%d out=%q err=%q", code, outStr, errStr)
 	}
@@ -460,7 +486,7 @@ func TestRecordGetJSONPartialToStderrAndListCurrentUpdated(t *testing.T) {
 	if err := json.Unmarshal([]byte(outStr), &got); err != nil || len(got) != 1 || got[0].ID != "GUIDE-old" {
 		t.Fatalf("stdout must be pure JSON for partial get: err=%v got=%+v out=%q", err, got, outStr)
 	}
-	outStr, errStr, code = runCLIWithErr("record", "get", "BUG-999", "--json", "--home", home)
+	outStr, errStr, code = runCLIWithErr("record", "get", "BUG-999", "--json", "-C", dir, "--home", home)
 	if code != 1 || outStr != "" || !strings.Contains(errStr, "BUG-999") {
 		t.Fatalf("missing record get --json: code=%d out=%q err=%q", code, outStr, errStr)
 	}
@@ -750,7 +776,8 @@ func TestRecordEditProposalPreflightsBeforeBrainEditAndPropagatesSyncErrors(t *t
 }
 
 func TestRecordGetTocAndSection(t *testing.T) {
-	root := recordRepo(t)
+	t.Parallel()
+	root := recordRepoDir(t)
 	home := t.TempDir()
 
 	specBody := strings.Join([]string{
@@ -774,15 +801,15 @@ func TestRecordGetTocAndSection(t *testing.T) {
 		"## Where things stand",
 		"Current release notes.",
 	}, "\n")
-	if out, err := recordCmd(t, specBody+"\n", "record", "add", "spec", "--id", "SPEC-demo-delivery", "--title", "Delivery spec", "--home", home); err != nil || out != "SPEC-demo-delivery\n" {
+	if out, err := recordCmd(t, specBody+"\n", "record", "add", "spec", "--id", "SPEC-demo-delivery", "--title", "Delivery spec", "-C", root, "--home", home); err != nil || out != "SPEC-demo-delivery\n" {
 		t.Fatalf("add spec: %q %v", out, err)
 	}
-	if out, err := recordCmd(t, "Plain text line 1.\nPlain text line 2.\n", "record", "add", "bug", "--title", "Plain bug", "--home", home); err != nil || out != "BUG-001\n" {
+	if out, err := recordCmd(t, "Plain text line 1.\nPlain text line 2.\n", "record", "add", "bug", "--title", "Plain bug", "-C", root, "--home", home); err != nil || out != "BUG-001\n" {
 		t.Fatalf("add bug: %q %v", out, err)
 	}
 
 	// 1. --toc prints Markdown heading line ranges and byte sizes, ignoring fenced comments.
-	tocOut, err := recordCmd(t, "", "record", "get", "SPEC-demo-delivery", "--toc", "--home", home)
+	tocOut, err := recordCmd(t, "", "record", "get", "SPEC-demo-delivery", "--toc", "-C", root, "--home", home)
 	if err != nil {
 		t.Fatalf("record get --toc: %v\n%s", err, tocOut)
 	}
@@ -796,13 +823,13 @@ func TestRecordGetTocAndSection(t *testing.T) {
 	}
 
 	// 2. --toc on plain body without headings succeeds cleanly.
-	plainToc, err := recordCmd(t, "", "record", "get", "BUG-001", "--toc", "--home", home)
+	plainToc, err := recordCmd(t, "", "record", "get", "BUG-001", "--toc", "-C", root, "--home", home)
 	if err != nil || !strings.Contains(plainToc, "BUG-001") || !strings.Contains(plainToc, "no markdown headings") {
 		t.Fatalf("plain --toc: %v\n%s", err, plainToc)
 	}
 
 	// 3. --section matches case-insensitively and returns only matching section (with subsections).
-	secOut, err := recordCmd(t, "", "record", "get", "SPEC-demo-delivery", "--section", "the model", "--home", home)
+	secOut, err := recordCmd(t, "", "record", "get", "SPEC-demo-delivery", "--section", "the model", "-C", root, "--home", home)
 	if err != nil {
 		t.Fatalf("record get --section: %v\n%s", err, secOut)
 	}
@@ -818,13 +845,13 @@ func TestRecordGetTocAndSection(t *testing.T) {
 	}
 
 	// 4. --section targeting a subsection returns only that subsection.
-	subOut, err := recordCmd(t, "", "record", "get", "SPEC-demo-delivery", "--section", "SUB MODEL", "--home", home)
+	subOut, err := recordCmd(t, "", "record", "get", "SPEC-demo-delivery", "--section", "SUB MODEL", "-C", root, "--home", home)
 	if err != nil || !strings.Contains(subOut, "### Sub model") || strings.Contains(subOut, "Model paragraph.") {
 		t.Fatalf("--section 'SUB MODEL': %v\n%s", err, subOut)
 	}
 
 	// 5. --toc --json and --section --json emit valid JSON.
-	tocJSON, err := recordCmd(t, "", "record", "get", "SPEC-demo-delivery", "--toc", "--json", "--home", home)
+	tocJSON, err := recordCmd(t, "", "record", "get", "SPEC-demo-delivery", "--toc", "--json", "-C", root, "--home", home)
 	if err != nil {
 		t.Fatalf("--toc --json: %v\n%s", err, tocJSON)
 	}
@@ -836,7 +863,7 @@ func TestRecordGetTocAndSection(t *testing.T) {
 		t.Errorf("--toc --json sections = %v, want 5", tocRows[0]["sections"])
 	}
 
-	secJSON, err := recordCmd(t, "", "record", "get", "SPEC-demo-delivery", "--section", "Where things stand", "--json", "--home", home)
+	secJSON, err := recordCmd(t, "", "record", "get", "SPEC-demo-delivery", "--section", "Where things stand", "--json", "-C", root, "--home", home)
 	if err != nil {
 		t.Fatalf("--section --json: %v\n%s", err, secJSON)
 	}
@@ -847,7 +874,7 @@ func TestRecordGetTocAndSection(t *testing.T) {
 
 	// 6. --section --out writes only the extracted section to scratch.
 	outRel := ".agents/scratch/section-model.md"
-	if out, err := recordCmd(t, "", "record", "get", "SPEC-demo-delivery", "--section", "The model", "--out", outRel, "--home", home); err != nil || out != "" {
+	if out, err := recordCmd(t, "", "record", "get", "SPEC-demo-delivery", "--section", "The model", "--out", outRel, "-C", root, "--home", home); err != nil || out != "" {
 		t.Fatalf("--section --out: %v %q", err, out)
 	}
 	written, err := os.ReadFile(filepath.Join(root, outRel))
@@ -856,7 +883,7 @@ func TestRecordGetTocAndSection(t *testing.T) {
 	}
 
 	// 7. Miss on --section exits 1 and prints the TOC.
-	missOut, err := recordCmd(t, "", "record", "get", "SPEC-demo-delivery", "--section", "Nonexistent Heading", "--home", home)
+	missOut, err := recordCmd(t, "", "record", "get", "SPEC-demo-delivery", "--section", "Nonexistent Heading", "-C", root, "--home", home)
 	if exitOf(err) != 1 {
 		t.Fatalf("--section miss: exit %d (%v), want 1\n%s", exitOf(err), err, missOut)
 	}
@@ -867,13 +894,13 @@ func TestRecordGetTocAndSection(t *testing.T) {
 	}
 
 	// 8. Fenced heading must miss (exit 1) and never match.
-	if fenceOut, err := recordCmd(t, "", "record", "get", "SPEC-demo-delivery", "--section", "Fenced comment is not a heading", "--home", home); exitOf(err) != 1 {
+	if fenceOut, err := recordCmd(t, "", "record", "get", "SPEC-demo-delivery", "--section", "Fenced comment is not a heading", "-C", root, "--home", home); exitOf(err) != 1 {
 		t.Fatalf("--section fenced heading: exit %d (%v), want 1\n%s", exitOf(err), err, fenceOut)
 	}
 
 	// 9. --section miss with --out must NOT create the output file.
 	missFile := ".agents/scratch/section-miss.md"
-	if _, err := recordCmd(t, "", "record", "get", "SPEC-demo-delivery", "--section", "Missing", "--out", missFile, "--home", home); exitOf(err) != 1 {
+	if _, err := recordCmd(t, "", "record", "get", "SPEC-demo-delivery", "--section", "Missing", "--out", missFile, "-C", root, "--home", home); exitOf(err) != 1 {
 		t.Fatalf("--section miss --out: exit %d, want 1", exitOf(err))
 	}
 	if _, err := os.Stat(filepath.Join(root, missFile)); !errors.Is(err, os.ErrNotExist) {
@@ -881,28 +908,28 @@ func TestRecordGetTocAndSection(t *testing.T) {
 	}
 
 	// 10. Mutual exclusion (--toc + --section) and empty --section exit 2.
-	if out, err := recordCmd(t, "", "record", "get", "SPEC-demo-delivery", "--toc", "--section", "Overview", "--home", home); exitOf(err) != 2 || !strings.Contains(out, "--toc") || !strings.Contains(out, "--section") {
+	if out, err := recordCmd(t, "", "record", "get", "SPEC-demo-delivery", "--toc", "--section", "Overview", "-C", root, "--home", home); exitOf(err) != 2 || !strings.Contains(out, "--toc") || !strings.Contains(out, "--section") {
 		t.Errorf("--toc --section: exit %d (%v) out=%q, want 2", exitOf(err), err, out)
 	}
-	if out, err := recordCmd(t, "", "record", "get", "SPEC-demo-delivery", "--section", "   ", "--home", home); exitOf(err) != 2 {
+	if out, err := recordCmd(t, "", "record", "get", "SPEC-demo-delivery", "--section", "   ", "-C", root, "--home", home); exitOf(err) != 2 {
 		t.Errorf("--section blank: exit %d (%v) out=%q, want 2", exitOf(err), err, out)
 	}
-	if out, err := recordCmd(t, "", "record", "list", "--toc", "--home", home); exitOf(err) != 2 || !strings.Contains(out, "--toc") {
+	if out, err := recordCmd(t, "", "record", "list", "--toc", "-C", root, "--home", home); exitOf(err) != 2 || !strings.Contains(out, "--toc") {
 		t.Errorf("record list --toc: exit %d (%v) out=%q, want 2", exitOf(err), err, out)
 	}
-	if out, err := recordCmd(t, "", "record", "list", "--section", "Overview", "--home", home); exitOf(err) != 2 || !strings.Contains(out, "--section") {
+	if out, err := recordCmd(t, "", "record", "list", "--section", "Overview", "-C", root, "--home", home); exitOf(err) != 2 || !strings.Contains(out, "--section") {
 		t.Errorf("record list --section: exit %d (%v) out=%q, want 2", exitOf(err), err, out)
 	}
 
 	// 11. Printable sanitization applies to --toc and --section output.
-	if out, err := recordCmd(t, "## Evil\u202eHead\nline \u009b2J body\n", "record", "add", "spec", "--id", "SPEC-ctrl-check", "--title", "ctrl", "--home", home); err != nil || out != "SPEC-ctrl-check\n" {
+	if out, err := recordCmd(t, "## Evil\u202eHead\nline \u009b2J body\n", "record", "add", "spec", "--id", "SPEC-ctrl-check", "--title", "ctrl", "-C", root, "--home", home); err != nil || out != "SPEC-ctrl-check\n" {
 		t.Fatalf("add ctrl spec: %q %v", out, err)
 	}
-	ctrlToc, err := recordCmd(t, "", "record", "get", "SPEC-ctrl-check", "--toc", "--home", home)
+	ctrlToc, err := recordCmd(t, "", "record", "get", "SPEC-ctrl-check", "--toc", "-C", root, "--home", home)
 	if err != nil || strings.ContainsAny(ctrlToc, "\u202e\u009b") {
 		t.Errorf("--toc leaked control chars: err=%v out=%q", err, ctrlToc)
 	}
-	ctrlSec, err := recordCmd(t, "", "record", "get", "SPEC-ctrl-check", "--section", "Evil", "--home", home)
+	ctrlSec, err := recordCmd(t, "", "record", "get", "SPEC-ctrl-check", "--section", "Evil", "-C", root, "--home", home)
 	if err != nil || strings.ContainsAny(ctrlSec, "\u202e\u009b") {
 		t.Errorf("--section leaked control chars: err=%v out=%q", err, ctrlSec)
 	}

@@ -19,17 +19,19 @@ import (
 // spaces, the body on stdin. The memory is a record in the brain store
 // under --home (D14), and nothing is written into the checkout.
 func TestMemoryVerb(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	if out, err := exec.Command("git", "-C", root, "init", "-q").CombinedOutput(); err != nil {
 		t.Fatalf("git init: %v\n%s", err, out)
 	}
-	t.Chdir(root)
 	home := t.TempDir()
-	stdin = strings.NewReader("We deploy on Fridays.\n")
-	defer func() { stdin = os.Stdin }()
+	restore := withCLITestOverride(home, func(ov *cliTestOverride) {
+		ov.stdin = strings.NewReader("We deploy on Fridays.\n")
+	})
+	defer restore()
 
 	var out bytes.Buffer
-	args := []string{"memory", "add", "--type", "project", "--name", "deploy-day", "--description", "we deploy on Fridays", "--home", home}
+	args := []string{"memory", "add", "--type", "project", "--name", "deploy-day", "--description", "we deploy on Fridays", "-C", root, "--home", home}
 	if err := run(args, &out); err != nil {
 		t.Fatalf("memory add: %v\n%s", err, out.String())
 	}
@@ -41,7 +43,7 @@ func TestMemoryVerb(t *testing.T) {
 	}
 
 	out.Reset()
-	if err := run([]string{"memory", "show", "--home", home}, &out); err != nil {
+	if err := run([]string{"memory", "show", "-C", root, "--home", home}, &out); err != nil {
 		t.Fatalf("memory show: %v", err)
 	}
 	if got := out.String(); got != "- deploy-day (semantic, 1.00) — we deploy on Fridays\n" {
@@ -53,23 +55,28 @@ func TestMemoryVerb(t *testing.T) {
 // operator is the default, derived is accepted, anything else (including
 // unknown or empty) is refused with exit 2, and memory show refuses the flag.
 func TestMemoryProvenanceFlag(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	if out, err := exec.Command("git", "-C", root, "init", "-q").CombinedOutput(); err != nil {
 		t.Fatalf("git init: %v\n%s", err, out)
 	}
-	t.Chdir(root)
 	home := t.TempDir()
-	defer func() { stdin = os.Stdin }()
+	setStdin := func(s string) {
+		restore := withCLITestOverride(home, func(ov *cliTestOverride) {
+			ov.stdin = strings.NewReader(s)
+		})
+		t.Cleanup(restore)
+	}
 
 	var out bytes.Buffer
-	stdin = strings.NewReader("Operator fact.\n")
-	if err := run([]string{"memory", "add", "--type", "user", "--name", "op-fact", "--description", "from operator", "--home", home}, &out); err != nil {
+	setStdin("Operator fact.\n")
+	if err := run([]string{"memory", "add", "--type", "user", "--name", "op-fact", "--description", "from operator", "-C", root, "--home", home}, &out); err != nil {
 		t.Fatalf("memory add default: %v\n%s", err, out.String())
 	}
 
 	out.Reset()
-	stdin = strings.NewReader("Derived fact.\n")
-	if err := run([]string{"memory", "add", "--type", "project", "--name", "der-fact", "--description", "from file", "--provenance", "derived", "--home", home}, &out); err != nil {
+	setStdin("Derived fact.\n")
+	if err := run([]string{"memory", "add", "--type", "project", "--name", "der-fact", "--description", "from file", "--provenance", "derived", "-C", root, "--home", home}, &out); err != nil {
 		t.Fatalf("memory add --provenance derived: %v\n%s", err, out.String())
 	}
 
@@ -87,8 +94,8 @@ func TestMemoryProvenanceFlag(t *testing.T) {
 
 	for _, bad := range []string{"unknown", "bogus", ""} {
 		out.Reset()
-		stdin = strings.NewReader("Bad fact.\n")
-		err := run([]string{"memory", "add", "--type", "project", "--name", "bad", "--description", "d", "--provenance", bad, "--home", home}, &out)
+		setStdin("Bad fact.\n")
+		err := run([]string{"memory", "add", "--type", "project", "--name", "bad", "--description", "d", "--provenance", bad, "-C", root, "--home", home}, &out)
 		var code exitCode
 		if !errors.As(err, &code) || code != 2 {
 			t.Errorf("memory add --provenance %q: %v (%q), want exit 2", bad, err, out.String())
@@ -97,13 +104,13 @@ func TestMemoryProvenanceFlag(t *testing.T) {
 
 	// A subsequent add without --provenance does not inherit "derived" from the
 	// previous call's FlagSet.
-	stdin = strings.NewReader("operator fact\n")
+	setStdin("operator fact\n")
 	out.Reset()
-	if err := run([]string{"memory", "add", "--type", "user", "--name", "after-derived", "--description", "fresh default", "--home", home}, &out); err != nil {
+	if err := run([]string{"memory", "add", "--type", "user", "--name", "after-derived", "--description", "fresh default", "-C", root, "--home", home}, &out); err != nil {
 		t.Fatalf("memory add after derived: %v (%s)", err, out.String())
 	}
 	out.Reset()
-	if err := run([]string{"record", "get", "MEMORY-after-derived", "--home", home}, &out); err != nil {
+	if err := run([]string{"record", "get", "MEMORY-after-derived", "-C", root, "--home", home}, &out); err != nil {
 		t.Fatalf("record get MEMORY-after-derived: %v", err)
 	}
 	if !strings.Contains(out.String(), "(provenance operator)") {
@@ -111,7 +118,7 @@ func TestMemoryProvenanceFlag(t *testing.T) {
 	}
 
 	out.Reset()
-	err = run([]string{"memory", "show", "--provenance", "derived", "--home", home}, &out)
+	err = run([]string{"memory", "show", "--provenance", "derived", "-C", root, "--home", home}, &out)
 	var code exitCode
 	if !errors.As(err, &code) || code != 2 {
 		t.Errorf("memory show --provenance: %v (%q), want exit 2", err, out.String())
@@ -121,10 +128,14 @@ func TestMemoryProvenanceFlag(t *testing.T) {
 // TestMemoryRefusalExitsTwo: a refusal is exit 2, not an error the session
 // would read as a crash.
 func TestMemoryRefusalExitsTwo(t *testing.T) {
-	t.Chdir(t.TempDir()) // not a git checkout
-	stdin = strings.NewReader("fact\n")
-	defer func() { stdin = os.Stdin }()
-	err := run([]string{"memory", "add", "--type", "user", "--name", "x", "--description", "d", "--home", t.TempDir()}, &bytes.Buffer{})
+	t.Parallel()
+	nonGit := t.TempDir() // not a git checkout
+	home := t.TempDir()
+	restore := withCLITestOverride(home, func(ov *cliTestOverride) {
+		ov.stdin = strings.NewReader("fact\n")
+	})
+	defer restore()
+	err := run([]string{"memory", "add", "--type", "user", "--name", "x", "--description", "d", "-C", nonGit, "--home", home}, &bytes.Buffer{})
 	var code exitCode
 	if !errors.As(err, &code) || code != 2 {
 		t.Fatalf("err = %v, want exit 2", err)
@@ -428,67 +439,68 @@ func dreamAgy(t *testing.T) {
 }
 
 func TestMemoryStdinHeadersAndJSON(t *testing.T) {
-	recordRepo(t)
+	t.Parallel()
+	root := recordRepoDir(t)
 	home := t.TempDir()
 
 	// 1-call stdin headers on memory add.
-	out, err := recordCmd(t, "Type: feedback\nName: header-mem\nDescription: via stdin headers\nProvenance: derived\n\nBody from stdin headers.\n", "memory", "add", "--home", home)
+	out, err := recordCmd(t, "Type: feedback\nName: header-mem\nDescription: via stdin headers\nProvenance: derived\n\nBody from stdin headers.\n", "memory", "add", "-C", root, "--home", home)
 	if err != nil || out != "saved MEMORY-header-mem\n" {
 		t.Fatalf("memory add stdin headers: %q %v", out, err)
 	}
 
 	// --json-in on memory add.
-	out, err = recordCmd(t, `{"type":"project","name":"json-mem","description":"via json-in","provenance":"operator","body":"Body from JSON.\n"}`, "memory", "add", "--json-in", "--home", home)
+	out, err = recordCmd(t, `{"type":"project","name":"json-mem","description":"via json-in","provenance":"operator","body":"Body from JSON.\n"}`, "memory", "add", "--json-in", "-C", root, "--home", home)
 	if err != nil || out != "saved MEMORY-json-mem\n" {
 		t.Fatalf("memory add --json-in: %q %v", out, err)
 	}
 
 	// Must-fail: unknown field on memory add --json-in exits 2.
-	if out, err = recordCmd(t, `{"type":"project","unknown":1}`, "memory", "add", "--json-in", "--home", home); exitOf(err) != 2 {
+	if out, err = recordCmd(t, `{"type":"project","unknown":1}`, "memory", "add", "--json-in", "-C", root, "--home", home); exitOf(err) != 2 {
 		t.Errorf("memory add --json-in unknown field: exit %d, want 2 (%q)", exitOf(err), out)
 	}
 
 	// memory show --json.
-	out, err = recordCmd(t, "", "memory", "show", "--json", "--home", home)
+	out, err = recordCmd(t, "", "memory", "show", "--json", "-C", root, "--home", home)
 	if err != nil || !strings.Contains(out, `"name": "header-mem"`) || !strings.Contains(out, `"provenance": "derived"`) || !strings.Contains(out, `"name": "json-mem"`) {
 		t.Errorf("memory show --json: %q %v", out, err)
 	}
 
 	// Must-fail: memory add --json and memory show --json-in exit 2.
-	if out, err = recordCmd(t, "body\n", "memory", "add", "--type", "user", "--name", "x", "--description", "d", "--json", "--home", home); exitOf(err) != 2 {
+	if out, err = recordCmd(t, "body\n", "memory", "add", "--type", "user", "--name", "x", "--description", "d", "--json", "-C", root, "--home", home); exitOf(err) != 2 {
 		t.Errorf("memory add --json: exit %d, want 2 (%q)", exitOf(err), out)
 	}
-	if out, err = recordCmd(t, "", "memory", "show", "--json-in", "--home", home); exitOf(err) != 2 {
+	if out, err = recordCmd(t, "", "memory", "show", "--json-in", "-C", root, "--home", home); exitOf(err) != 2 {
 		t.Errorf("memory show --json-in: exit %d, want 2 (%q)", exitOf(err), out)
 	}
 }
 
 func TestMemoryGlobalAndIncludeLowFlags(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	nonGit := t.TempDir()
-	t.Chdir(nonGit)
 
 	// --global works outside a git checkout for add and show.
-	out, err := recordCmd(t, "Shared procedural rule.\n", "memory", "add", "--global", "--type", "procedural", "--name", "shared-proc", "--description", "global procedural card", "--home", home)
+	out, err := recordCmd(t, "Shared procedural rule.\n", "memory", "add", "--global", "--type", "procedural", "--name", "shared-proc", "--description", "global procedural card", "-C", nonGit, "--home", home)
 	if err != nil || out != "saved MEMORY-shared-proc\n" {
 		t.Fatalf("memory add --global outside git: %q %v", out, err)
 	}
-	out, err = recordCmd(t, `{"type":"semantic","name":"shared-json","description":"global json","global":true,"body":"Shared JSON body.\n"}`, "memory", "add", "--json-in", "--home", home)
+	out, err = recordCmd(t, `{"type":"semantic","name":"shared-json","description":"global json","global":true,"body":"Shared JSON body.\n"}`, "memory", "add", "--json-in", "-C", nonGit, "--home", home)
 	if err != nil || out != "saved MEMORY-shared-json\n" {
 		t.Fatalf("memory add --json-in global: %q %v", out, err)
 	}
-	show, err := recordCmd(t, "", "memory", "show", "--global", "--home", home)
+	show, err := recordCmd(t, "", "memory", "show", "--global", "-C", nonGit, "--home", home)
 	if err != nil || !strings.Contains(show, "shared-proc (procedural, 1.00) [global]") || !strings.Contains(show, "shared-json (semantic, 1.00) [global]") {
 		t.Fatalf("memory show --global: %q %v", show, err)
 	}
 
 	// Must-fail: memory add --include-low exits 2.
-	if out, err = recordCmd(t, "body\n", "memory", "add", "--type", "semantic", "--name", "bad-flag", "--description", "d", "--include-low", "--home", home); exitOf(err) != 2 {
+	if out, err = recordCmd(t, "body\n", "memory", "add", "--type", "semantic", "--name", "bad-flag", "--description", "d", "--include-low", "-C", nonGit, "--home", home); exitOf(err) != 2 {
 		t.Errorf("memory add --include-low: exit %d, want 2 (%q)", exitOf(err), out)
 	}
 
 	// memory show --include-low succeeds and returns cards.
-	showAll, err := recordCmd(t, "", "memory", "show", "--global", "--include-low", "--home", home)
+	showAll, err := recordCmd(t, "", "memory", "show", "--global", "--include-low", "-C", nonGit, "--home", home)
 	if err != nil || !strings.Contains(showAll, "shared-proc") {
 		t.Errorf("memory show --global --include-low: %q %v", showAll, err)
 	}

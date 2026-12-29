@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/kesokaj/fyr/internal/brain"
@@ -113,7 +114,7 @@ func TestReorder(t *testing.T) {
 // flag that belongs to another verb is a usage error — exit 2, named on the
 // caller's writer — instead of being parsed and silently ignored.
 func TestVerbRefusesAnotherVerbsFlag(t *testing.T) {
-	t.Setenv(harness.ChildEnv, "1")
+	t.Parallel()
 	repo, err := filepath.Abs("../..")
 	if err != nil {
 		t.Fatal(err)
@@ -135,8 +136,12 @@ func TestVerbRefusesAnotherVerbsFlag(t *testing.T) {
 		{"search", "--daily-digest", "x"},
 	} {
 		home := t.TempDir()
+		restore := withCLITestOverride(home, func(ov *cliTestOverride) {
+			ov.env = map[string]string{harness.ChildEnv: "1"}
+		})
 		var out bytes.Buffer
 		err := run(append(args, "--repo", repo, "--home", home), &out)
+		restore()
 		var code exitCode
 		if !errors.As(err, &code) || code != 2 {
 			t.Errorf("%q: err = %v, want exit 2", args, err)
@@ -153,6 +158,10 @@ func TestVerbRefusesAnotherVerbsFlag(t *testing.T) {
 	}
 	// The verb's own flags still parse, in any order around positionals.
 	home := t.TempDir()
+	restore := withCLITestOverride(home, func(ov *cliTestOverride) {
+		ov.env = map[string]string{harness.ChildEnv: "1"}
+	})
+	defer restore()
 	var out bytes.Buffer
 	if err := run([]string{"list", "--repo", repo, "--home", home}, &out); err != nil {
 		t.Fatalf("list with only global flags: %v\n%s", err, out.String())
@@ -257,28 +266,24 @@ func TestOneRepositoryName(t *testing.T) {
 }
 
 func TestSearchGraphModesCLI(t *testing.T) {
-	t.Setenv(harness.ChildEnv, "1")
-	repo, _ := gitFixture(t)
+	t.Parallel()
+	repo := checkRepoDir(t, map[string]string{
+		".gitignore": ".agents/scratch/*\n",
+		"svc.go":     "package main\n\n// Reconcile runs sync (BUG-007).\nfunc Reconcile() error {\n\treturn Helper()\n}\n\nfunc Helper() error {\n\treturn nil\n}\n",
+	})
 	home := t.TempDir()
-	if err := os.WriteFile(filepath.Join(repo, ".gitignore"), []byte(".agents/scratch/*\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(repo, "svc.go"), []byte("package main\n\n// Reconcile runs sync (BUG-007).\nfunc Reconcile() error {\n\treturn Helper()\n}\n\nfunc Helper() error {\n\treturn nil\n}\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
 
-	t.Chdir(repo)
 	for _, tc := range []struct {
 		args []string
 		want string
 	}{
-		{[]string{"ast", "--slice", "Reconcile", "--budget", "1800", "--home", home}, "[Hop 0]"},
-		{[]string{"ast", "--skeleton", "svc.go", "--home", home}, "4-6  func Reconcile() error"},
-		{[]string{"ast", "--path", "Reconcile", "--to", "Helper", "--home", home}, "Reconcile -> Helper"},
-		{[]string{"ast", "--path", "Reconcile", "Helper", "--home", home}, "Reconcile -> Helper"},
-		{[]string{"ast", "--affected", "Helper", "--home", home}, "direct_callers:"},
-		{[]string{"ast", "--map", "--home", home}, "god_nodes"},
-		{[]string{"vet", "Fix panic in Reconcile in svc.go", "--home", home}, "[FYR_TURN_CONTRACT]"},
+		{[]string{"ast", "--slice", "Reconcile", "--budget", "1800", "-C", repo, "--home", home}, "[Hop 0]"},
+		{[]string{"ast", "--skeleton", "svc.go", "-C", repo, "--home", home}, "4-6  func Reconcile() error"},
+		{[]string{"ast", "--path", "Reconcile", "--to", "Helper", "-C", repo, "--home", home}, "Reconcile -> Helper"},
+		{[]string{"ast", "--path", "Reconcile", "Helper", "-C", repo, "--home", home}, "Reconcile -> Helper"},
+		{[]string{"ast", "--affected", "Helper", "-C", repo, "--home", home}, "direct_callers:"},
+		{[]string{"ast", "--map", "-C", repo, "--home", home}, "god_nodes"},
+		{[]string{"vet", "Fix panic in Reconcile in svc.go", "-C", repo, "--home", home}, "[FYR_TURN_CONTRACT]"},
 	} {
 		var out bytes.Buffer
 		if err := run(tc.args, &out); err != nil {
@@ -289,11 +294,12 @@ func TestSearchGraphModesCLI(t *testing.T) {
 		}
 	}
 
-	origStdin := stdin
-	t.Cleanup(func() { stdin = origStdin })
-	stdin = strings.NewReader(`{"conversationId":"cli-hook","workspacePaths":["` + filepath.ToSlash(repo) + `"],"invocationNum":1,"lastUserInput":"Fix Reconcile behavior in svc.go"}`)
+	restore := withCLITestOverride(home, func(ov *cliTestOverride) {
+		ov.stdin = strings.NewReader(`{"conversationId":"cli-hook","workspacePaths":["` + filepath.ToSlash(repo) + `"],"invocationNum":1,"lastUserInput":"Fix Reconcile behavior in svc.go"}`)
+	})
+	defer restore()
 	var hookOut bytes.Buffer
-	if err := run([]string{"hook", "pre-invocation", "--home", home}, &hookOut); err != nil {
+	if err := run([]string{"hook", "pre-invocation", "-C", repo, "--home", home}, &hookOut); err != nil {
 		t.Fatalf("hook pre-invocation: %v\n%s", err, hookOut.String())
 	}
 	if !strings.Contains(hookOut.String(), `"injectSteps"`) || !strings.Contains(hookOut.String(), "[FYR_TURN_CONTRACT] PRE_INVOCATION") || !strings.Contains(hookOut.String(), "svc.go") {
@@ -407,12 +413,16 @@ func TestProjectDirFlagAcrossVerbs(t *testing.T) {
 }
 
 func TestStatusJSON(t *testing.T) {
-	t.Setenv(harness.ChildEnv, "1")
+	t.Parallel()
 	repo, err := filepath.Abs("../..")
 	if err != nil {
 		t.Fatal(err)
 	}
 	home := t.TempDir()
+	restore := withCLITestOverride(home, func(ov *cliTestOverride) {
+		ov.env = map[string]string{harness.ChildEnv: "1"}
+	})
+	defer restore()
 	var out bytes.Buffer
 	err = run([]string{"status", "--json", "--repo", repo, "--home", home}, &out)
 	if exitOf(err) != 1 {
@@ -437,13 +447,17 @@ func TestV910CLIErgonomicsAndCloseStdin(t *testing.T) {
 }
 
 func testV910LeadingGlobalFlags(t *testing.T) {
-	t.Setenv(harness.ChildEnv, "1")
+	t.Parallel()
 	repoRoot, err := filepath.Abs("../..")
 	if err != nil {
 		t.Fatal(err)
 	}
-	proj := recordRepo(t)
+	proj := recordRepoDir(t)
 	home := t.TempDir()
+	restore := withCLITestOverride(home, func(ov *cliTestOverride) {
+		ov.env = map[string]string{harness.ChildEnv: "1"}
+	})
+	defer restore()
 	out, err := recordCmd(t, "Title: Lead flag bug\n\nBody.\n", "-C", proj, "--home", home, "record", "add", "bug")
 	if err != nil || out != "BUG-001\n" {
 		t.Fatalf("leading -C --home record add: %q %v", out, err)
@@ -495,6 +509,7 @@ func testV910LeadingGlobalFlags(t *testing.T) {
 }
 
 func testV910AutoLogAndMemoryShowLimit(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	logPath := filepath.Join(home, harness.StateDir, "auto", "auto.log")
 	if err := os.MkdirAll(filepath.Dir(logPath), 0o700); err != nil {
@@ -524,7 +539,7 @@ func testV910AutoLogAndMemoryShowLimit(t *testing.T) {
 		}
 	}
 
-	proj := recordRepo(t)
+	proj := recordRepoDir(t)
 	for _, n := range []string{"m-one", "m-two", "m-three"} {
 		if got, err := recordCmd(t, "body "+n+"\n", "memory", "add", "--type", "semantic", "--name", n, "--description", "desc "+n, "-C", proj, "--home", home); err != nil {
 			t.Fatalf("memory add %s: %v %q", n, err, got)
@@ -615,7 +630,8 @@ func testV910ReportAutoIngest(t *testing.T) {
 }
 
 func testV910RecordSyncStaleHint(t *testing.T) {
-	proj := recordRepo(t)
+	t.Parallel()
+	proj := recordRepoDir(t)
 	home := t.TempDir()
 	if _, err := recordCmd(t, "body 1\n", "record", "add", "bug", "--title", "bug one", "-C", proj, "--home", home); err != nil {
 		t.Fatal(err)
@@ -730,31 +746,27 @@ func TestRecordAndReportOptsOfCacheOnNil(t *testing.T) {
 }
 
 func TestD1ASTVetHookVerbsAndShims(t *testing.T) {
-	t.Setenv(harness.ChildEnv, "1")
-	repo, _ := gitFixture(t)
+	t.Parallel()
+	repo := checkRepoDir(t, map[string]string{
+		".gitignore": ".agents/scratch/*\n",
+		"svc.go":     "package main\n\n// Reconcile runs sync (BUG-007).\nfunc Reconcile() error {\n\treturn Helper()\n}\n\nfunc Helper() error {\n\treturn nil\n}\n",
+	})
 	home := t.TempDir()
-	if err := os.WriteFile(filepath.Join(repo, ".gitignore"), []byte(".agents/scratch/*\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(repo, "svc.go"), []byte("package main\n\n// Reconcile runs sync (BUG-007).\nfunc Reconcile() error {\n\treturn Helper()\n}\n\nfunc Helper() error {\n\treturn nil\n}\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	t.Chdir(repo)
 
 	for _, tc := range []struct {
 		args []string
 		want string
 	}{
-		{[]string{"ast", "--map", "--home", home}, "god_nodes"},
-		{[]string{"ast", "--skeleton", "svc.go", "--home", home}, "4-6  func Reconcile() error"},
-		{[]string{"ast", "--symbol", "svc.go", "--home", home}, "# symbol: svc.go (exported, budget: 2000 tokens)"},
-		{[]string{"ast", "--symbol", "svc.go", "Helper", "Reconcile", "--home", home}, "[Symbol] svc.go:8-10 (Helper)  func"},
-		{[]string{"ast", "--symbol", "svc.go", "Reconcile", "--budget", "60", "--home", home}, "# symbol: svc.go (Reconcile, budget: 60 tokens)"},
-		{[]string{"ast", "--slice", "Reconcile", "--budget", "1800", "--home", home}, "[Hop 0]"},
-		{[]string{"ast", "--path", "Reconcile", "Helper", "--home", home}, "Reconcile -> Helper"},
-		{[]string{"ast", "--affected", "Helper", "--home", home}, "direct_callers:"},
-		{[]string{"vet", "Fix panic in Reconcile in svc.go", "--home", home}, "[FYR_TURN_CONTRACT]"},
-		{[]string{"vet", "Fix", "panic", "in", "Reconcile", "--home", home}, "[FYR_TURN_CONTRACT]"},
+		{[]string{"ast", "--map", "-C", repo, "--home", home}, "god_nodes"},
+		{[]string{"ast", "--skeleton", "svc.go", "-C", repo, "--home", home}, "4-6  func Reconcile() error"},
+		{[]string{"ast", "--symbol", "svc.go", "-C", repo, "--home", home}, "# symbol: svc.go (exported, budget: 2000 tokens)"},
+		{[]string{"ast", "--symbol", "svc.go", "Helper", "Reconcile", "-C", repo, "--home", home}, "[Symbol] svc.go:8-10 (Helper)  func"},
+		{[]string{"ast", "--symbol", "svc.go", "Reconcile", "--budget", "60", "-C", repo, "--home", home}, "# symbol: svc.go (Reconcile, budget: 60 tokens)"},
+		{[]string{"ast", "--slice", "Reconcile", "--budget", "1800", "-C", repo, "--home", home}, "[Hop 0]"},
+		{[]string{"ast", "--path", "Reconcile", "Helper", "-C", repo, "--home", home}, "Reconcile -> Helper"},
+		{[]string{"ast", "--affected", "Helper", "-C", repo, "--home", home}, "direct_callers:"},
+		{[]string{"vet", "Fix panic in Reconcile in svc.go", "-C", repo, "--home", home}, "[FYR_TURN_CONTRACT]"},
+		{[]string{"vet", "Fix", "panic", "in", "Reconcile", "-C", repo, "--home", home}, "[FYR_TURN_CONTRACT]"},
 	} {
 		var out bytes.Buffer
 		if err := run(tc.args, &out); err != nil {
@@ -765,16 +777,18 @@ func TestD1ASTVetHookVerbsAndShims(t *testing.T) {
 		}
 	}
 
-	origStdin := stdin
-	t.Cleanup(func() { stdin = origStdin })
 	for i, args := range [][]string{
-		{"hook", "pre-invocation", "--home", home},
-		{"hook", "pre-invocation", "--json", "--home", home},
+		{"hook", "pre-invocation", "-C", repo, "--home", home},
+		{"hook", "pre-invocation", "--json", "-C", repo, "--home", home},
 	} {
 		hookPayload := fmt.Sprintf(`{"conversationId":"d1-hook-%d","workspacePaths":[%q],"invocationNum":1,"lastUserInput":"Fix Reconcile behavior in svc.go"}`, i, filepath.ToSlash(repo))
-		stdin = strings.NewReader(hookPayload)
+		restore := withCLITestOverride(home, func(ov *cliTestOverride) {
+			ov.stdin = strings.NewReader(hookPayload)
+		})
 		var out bytes.Buffer
-		if err := run(args, &out); err != nil {
+		err := run(args, &out)
+		restore()
+		if err != nil {
 			t.Fatalf("run(%v): %v\n%s", args, err, out.String())
 		}
 		if !strings.Contains(out.String(), `"injectSteps"`) || !strings.Contains(out.String(), "[FYR_TURN_CONTRACT] PRE_INVOCATION") || !strings.Contains(out.String(), "svc.go") {
@@ -792,7 +806,7 @@ func TestD1ASTVetHookVerbsAndShims(t *testing.T) {
 			t.Fatalf("isGraphSearchMode(Symbol) = false, want true")
 		}
 		var batchOut bytes.Buffer
-		if err := run([]string{"ast", "--symbol", "svc.go", "Helper", "Reconcile", "--home", home}, &batchOut); err != nil {
+		if err := run([]string{"ast", "--symbol", "svc.go", "Helper", "Reconcile", "-C", repo, "--home", home}, &batchOut); err != nil {
 			t.Fatalf("run(ast --symbol batch): %v\n%s", err, batchOut.String())
 		}
 		for _, want := range []string{"[Symbol] svc.go:4-6 (Reconcile)  func", "[Symbol] svc.go:8-10 (Helper)  func"} {
@@ -801,7 +815,7 @@ func TestD1ASTVetHookVerbsAndShims(t *testing.T) {
 			}
 		}
 		var out bytes.Buffer
-		if err := run([]string{"ast", "--symbol", "svc.go", "Reconcile", "--json", "--home", home}, &out); err != nil {
+		if err := run([]string{"ast", "--symbol", "svc.go", "Reconcile", "--json", "-C", repo, "--home", home}, &out); err != nil {
 			t.Fatalf("run(ast --symbol --json): %v\n%s", err, out.String())
 		}
 		var obj struct {
@@ -822,8 +836,8 @@ func TestD1ASTVetHookVerbsAndShims(t *testing.T) {
 		args []string
 		want string
 	}{
-		{[]string{"ast", "--symbol", "svc.go", "NoSuchSymbol", "--home", home}, "no symbol matching"},
-		{[]string{"ast", "--symbol", "missing.go", "--home", home}, "no indexed symbols"},
+		{[]string{"ast", "--symbol", "svc.go", "NoSuchSymbol", "-C", repo, "--home", home}, "no symbol matching"},
+		{[]string{"ast", "--symbol", "missing.go", "-C", repo, "--home", home}, "no indexed symbols"},
 	} {
 		var out bytes.Buffer
 		err := run(tc.args, &out)
@@ -837,15 +851,15 @@ func TestD1ASTVetHookVerbsAndShims(t *testing.T) {
 		args []string
 		want string
 	}{
-		{[]string{"ast", "--home", home}, "fyr ast: give --slice, --contracts, --skeleton, --symbol, --path, --affected, --impact, --impact-diff or --map"},
-		{[]string{"ast", "Reconcile", "--home", home}, "fyr ast: give --slice, --contracts, --skeleton, --symbol, --path, --affected, --impact, --impact-diff or --map"},
-		{[]string{"ast", "--map", "--skeleton", "svc.go", "--home", home}, "exclude each other"},
-		{[]string{"ast", "--symbol", "svc.go", "--skeleton", "svc.go", "--home", home}, "exclude each other"},
-		{[]string{"ast", "--symbol", "svc.go", "--budget", "10", "--home", home}, "at least 50"},
-		{[]string{"vet", "--home", home}, "usage: fyr vet"},
-		{[]string{"hook", "--home", home}, "usage: fyr hook"},
-		{[]string{"hook", "session-start", "extra", "--home", home}, "usage: fyr hook"},
-		{[]string{"hook", "not-an-event", "--home", home}, "must be one of"},
+		{[]string{"ast", "-C", repo, "--home", home}, "fyr ast: give --slice, --contracts, --skeleton, --symbol, --path, --affected, --impact, --impact-diff or --map"},
+		{[]string{"ast", "Reconcile", "-C", repo, "--home", home}, "fyr ast: give --slice, --contracts, --skeleton, --symbol, --path, --affected, --impact, --impact-diff or --map"},
+		{[]string{"ast", "--map", "--skeleton", "svc.go", "-C", repo, "--home", home}, "exclude each other"},
+		{[]string{"ast", "--symbol", "svc.go", "--skeleton", "svc.go", "-C", repo, "--home", home}, "exclude each other"},
+		{[]string{"ast", "--symbol", "svc.go", "--budget", "10", "-C", repo, "--home", home}, "at least 50"},
+		{[]string{"vet", "-C", repo, "--home", home}, "usage: fyr vet"},
+		{[]string{"hook", "-C", repo, "--home", home}, "usage: fyr hook"},
+		{[]string{"hook", "session-start", "extra", "-C", repo, "--home", home}, "usage: fyr hook"},
+		{[]string{"hook", "not-an-event", "-C", repo, "--home", home}, "must be one of"},
 	} {
 		var out bytes.Buffer
 		err := run(tc.args, &out)
@@ -870,5 +884,113 @@ func TestD1ASTVetHookVerbsAndShims(t *testing.T) {
 	}
 	if _ = vetOptsOf(fc); fc.opts != foreign {
 		t.Fatalf("vetOptsOf overwrote foreign opts")
+	}
+}
+
+func TestMainIOHomeOverrideParallelSeam(t *testing.T) {
+	t.Parallel()
+
+	// Fallback when unset or empty.
+	unsetHome := t.TempDir()
+	for _, h := range []string{"", unsetHome} {
+		if got := cliStderr(h); got != stderr {
+			t.Errorf("cliStderr(%q) = %v, want package stderr", h, got)
+		}
+		if got := cliStdin(h); got != stdin {
+			t.Errorf("cliStdin(%q) = %v, want package stdin", h, got)
+		}
+		if got := cliVersion(h); got != buildVersion() {
+			t.Errorf("cliVersion(%q) = %q, want %q", h, got, buildVersion())
+		}
+		if got := cliEnv(h, "PATH"); got != os.Getenv("PATH") {
+			t.Errorf("cliEnv(%q, PATH) = %q, want os.Getenv", h, got)
+		}
+		if err := cliIndexSpawnDetached(h, unsetHome); err != nil {
+			t.Errorf("cliIndexSpawnDetached(%q) = %v, want nil", h, err)
+		}
+	}
+
+	// Non-clean path key normalizes identically to filepath.Abs(home).
+	normHome := t.TempDir()
+	var normErr bytes.Buffer
+	cliTestHomes.Store(cliHomeKey(normHome+string(filepath.Separator)+"."), cliTestOverride{
+		stderr:  &normErr,
+		version: "v9.9.9-norm",
+	})
+	t.Cleanup(func() { cliTestHomes.Delete(cliHomeKey(normHome)) })
+	if cliStderr(normHome) != &normErr || cliVersion(normHome) != "v9.9.9-norm" {
+		t.Fatalf("normalized key lookup failed: version=%q", cliVersion(normHome))
+	}
+
+	// Concurrent isolated overrides across goroutines + end-to-end version/check/runCLIWithErr.
+	const workers = 8
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	errCh := make(chan string, workers*4)
+	for i := range workers {
+		home := t.TempDir()
+		nonGit := t.TempDir()
+		wg.Add(1)
+		go func(id int, home, nonGit string) {
+			defer wg.Done()
+			<-start
+			var errBuf bytes.Buffer
+			wantVer := fmt.Sprintf("v0.0.test-%d", id)
+			wantVal := fmt.Sprintf("val-%d", id)
+			var spawnedRoot string
+			inReader := strings.NewReader(fmt.Sprintf("stdin-%d", id))
+			key := cliHomeKey(home)
+			cliTestHomes.Store(key, cliTestOverride{
+				stderr:  &errBuf,
+				stdin:   inReader,
+				version: wantVer,
+				env: map[string]string{
+					harness.ChildEnv: "1",
+					"FYR_TEST_KEY":   wantVal,
+					"PATH":           "",
+				},
+				indexSpawnDetached: func(h, r string) error {
+					spawnedRoot = h + "|" + r
+					return nil
+				},
+			})
+			defer cliTestHomes.Delete(key)
+
+			if cliStderr(home) != &errBuf {
+				errCh <- fmt.Sprintf("worker %d: cliStderr mismatch", id)
+			}
+			if cliStdin(home) != inReader {
+				errCh <- fmt.Sprintf("worker %d: cliStdin mismatch", id)
+			}
+			if got := cliVersion(home); got != wantVer {
+				errCh <- fmt.Sprintf("worker %d: cliVersion=%q want %q", id, got, wantVer)
+			}
+			if got := cliEnv(home, "FYR_TEST_KEY"); got != wantVal {
+				errCh <- fmt.Sprintf("worker %d: cliEnv=%q want %q", id, got, wantVal)
+			}
+			if got := cliEnv(home, "PATH"); got != "" {
+				errCh <- fmt.Sprintf("worker %d: cliEnv(PATH)=%q want empty override", id, got)
+			}
+			if err := cliIndexSpawnDetached(home, nonGit); err != nil || spawnedRoot != home+"|"+nonGit {
+				errCh <- fmt.Sprintf("worker %d: cliIndexSpawnDetached got %q err=%v", id, spawnedRoot, err)
+			}
+			var verOut bytes.Buffer
+			if err := run([]string{"version", "--home", home}, &verOut); err != nil || verOut.String() != "fyr "+wantVer+"\n" {
+				errCh <- fmt.Sprintf("worker %d: run(version) got %q err=%v", id, verOut.String(), err)
+			}
+			_, checkErr, code := runCLIWithErr("check", "-C", nonGit, "--home", home)
+			if code != 1 || !strings.Contains(checkErr, "is not a git checkout") {
+				errCh <- fmt.Sprintf("worker %d: runCLIWithErr(check) code=%d err=%q", id, code, checkErr)
+			}
+			if cliStderr(home) != &errBuf {
+				errCh <- fmt.Sprintf("worker %d: runCLIWithErr clobbered prior cliStderr", id)
+			}
+		}(i, home, nonGit)
+	}
+	close(start)
+	wg.Wait()
+	close(errCh)
+	for msg := range errCh {
+		t.Error(msg)
 	}
 }

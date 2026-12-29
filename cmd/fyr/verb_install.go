@@ -57,7 +57,7 @@ func runInstallBody(c *runtimeCtx) error {
 	// tree, the tree may be read-only, and git cannot update it (BUG-015).
 	_, goErr := exec.LookPath("go")
 	own := harness.IsCheckout(repo)
-	rebuild := shouldRebuild(goErr == nil, os.Getenv(harness.ChildEnv) == "1", own)
+	rebuild := shouldRebuild(goErr == nil, cliEnv(c.home, harness.ChildEnv) == "1", own)
 	if dryRun && rebuild {
 		fmt.Fprintf(c.out, "[dry-run] the binary would be rebuilt from %s\n", repo)
 	} else if rebuild {
@@ -235,10 +235,11 @@ func findEnclosingScratchDir(absPath string) (repoRoot, scratchDir string, ok bo
 }
 
 func runVersion(c *runtimeCtx) error {
+	ver := cliVersion(c.home)
 	if jsonOptsOf(c).jsonOut {
-		return writeVerbJSON(c.out, versionJSON{Version: buildVersion()})
+		return writeVerbJSON(c.out, versionJSON{Version: ver})
 	}
-	fmt.Fprintln(c.out, "fyr", buildVersion())
+	fmt.Fprintln(c.out, "fyr", ver)
 	return nil
 }
 

@@ -66,7 +66,7 @@ func (c *runtimeCtx) execute(v verb, rest []string) error {
 // verb ends here, with err as its result: the source did not resolve, or a
 // zip place answered without one (BUG-203).
 func (c *runtimeCtx) resolveSource() (done bool, err error) {
-	src, err := harness.ResolveSource(c.repoFlag, c.home, buildVersion())
+	src, err := harness.ResolveSource(c.repoFlag, c.home, cliVersion(c.home))
 	if err != nil {
 		if handled, zerr := c.zipPlaceWithoutSource(); handled {
 			return true, zerr
@@ -113,7 +113,11 @@ func (c *runtimeCtx) parse(v verb, rest []string) (stop bool, err error) {
 // audit).
 func (c *runtimeCtx) warnIgnoredRepo(v verb) {
 	if c.repoFlag != "" && !v.source && !v.readsRepo {
-		fmt.Fprintf(stderr, "fyr: warning: --repo is ignored by %s\n", c.cmd)
+		home := c.home
+		if home == "" && c.homeFlag != "" {
+			home, _ = expandHomeFlag(c.homeFlag)
+		}
+		fmt.Fprintf(cliStderr(home), "fyr: warning: --repo is ignored by %s\n", c.cmd)
 	}
 }
 

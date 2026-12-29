@@ -134,7 +134,7 @@ func (c *runtimeCtx) runMemoryAdd(o brain.Options, given map[string]bool) error 
 	if mo.jsonIn {
 		return c.runMemoryAddJSON(o, e, given)
 	}
-	body, closeBody, err := openBodyReader(mo.memBodyFile, given["body-file"])
+	body, closeBody, err := openBodyReaderFor(c.home, mo.memBodyFile, given["body-file"])
 	if err != nil {
 		fmt.Fprintln(c.out, search.Printable("fyr memory: "+err.Error()))
 		return exitCode(2)
@@ -156,7 +156,7 @@ func (c *runtimeCtx) runMemoryAddJSON(o brain.Options, e brain.MemoryEntry, give
 		fmt.Fprintln(c.out, "fyr memory: --json-in and --body-file cannot be used together")
 		return exitCode(2)
 	}
-	parsed, body, err := brain.ParseMemoryJSON(stdin)
+	parsed, body, err := brain.ParseMemoryJSON(cliStdin(c.home))
 	if err != nil {
 		return memoryFinish(err, "", c.out)
 	}
@@ -296,7 +296,7 @@ func triggerHookIndexSpawn(ctx context.Context, home, root string, now time.Time
 		return
 	}
 	// Fail-open: hooks must never block or fail if detached index spawn fails.
-	_ = indexSpawnDetached(home, root)
+	_ = cliIndexSpawnDetached(home, root)
 }
 
 // runIndexVerb serves `index`; it needs no harness tree, and a release-binary
@@ -352,7 +352,7 @@ func buildSearchOptions(c *runtimeCtx, wd string, o search.Options) search.Optio
 	cache := newTurnBrainCache(c.home, o.Global)
 	o.Dir = wd
 	o.Home = c.home
-	o.HookIn = stdin
+	o.HookIn = cliStdin(c.home)
 	o.BrainRefs = makeBrainRefs(cache, wd)
 	o.BrainRefsForDir = makeBrainRefsForDir(cache)
 	o.BrainReprime = makeBrainReprime()

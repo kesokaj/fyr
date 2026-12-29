@@ -20,7 +20,8 @@ import (
 // refusals, piped-stdin refusal, size and redactor parity with stdin, and
 // round-trip editing without the get header line.
 func TestRecordBodyFileAndOut(t *testing.T) {
-	root := recordRepo(t)
+	t.Parallel()
+	root := recordRepoDir(t)
 	home := t.TempDir()
 	dir := t.TempDir()
 	writeFile := func(name, text string) string {
@@ -34,7 +35,7 @@ func TestRecordBodyFileAndOut(t *testing.T) {
 
 	body1 := "# Plan\n\n- [ ] first box\n"
 	good := writeFile("plan.md", body1)
-	id, err := recordCmd(t, "", "record", "add", "plan", "--id", "PLAN-2026-11-03-speed", "--title", "Speed plan", "--body-file", good, "--home", home)
+	id, err := recordCmd(t, "", "record", "add", "plan", "--id", "PLAN-2026-11-03-speed", "--title", "Speed plan", "--body-file", good, "-C", root, "--home", home)
 	if err != nil || strings.TrimSpace(id) != "PLAN-2026-11-03-speed" {
 		t.Fatalf("add --body-file: %v %q", err, id)
 	}
@@ -42,7 +43,7 @@ func TestRecordBodyFileAndOut(t *testing.T) {
 	// record get --out writes the body only, creating subdirectories under
 	// .agents/scratch/, and round-trips through record edit --body-file.
 	relOut := ".agents/scratch/sub/plan.md"
-	if out, err := recordCmd(t, "", "record", "get", "PLAN-2026-11-03-speed", "--out", relOut, "--home", home); err != nil || out != "" {
+	if out, err := recordCmd(t, "", "record", "get", "PLAN-2026-11-03-speed", "--out", relOut, "-C", root, "--home", home); err != nil || out != "" {
 		t.Fatalf("get --out relative: %v %q", err, out)
 	}
 	gotBytes, err := os.ReadFile(filepath.Join(root, relOut))
@@ -60,10 +61,10 @@ func TestRecordBodyFileAndOut(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, relOut), []byte(edited), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if out, err := recordCmd(t, "", "record", "edit", "PLAN-2026-11-03-speed", "--body-file", filepath.Join(root, relOut), "--home", home); err != nil {
+	if out, err := recordCmd(t, "", "record", "edit", "PLAN-2026-11-03-speed", "--body-file", filepath.Join(root, relOut), "-C", root, "--home", home); err != nil {
 		t.Fatalf("edit --body-file: %v %q", err, out)
 	}
-	if out, err := recordCmd(t, "", "record", "get", "PLAN-2026-11-03-speed", "--out", absOut, "--home", home); err != nil || out != "" {
+	if out, err := recordCmd(t, "", "record", "get", "PLAN-2026-11-03-speed", "--out", absOut, "-C", root, "--home", home); err != nil || out != "" {
 		t.Fatalf("get --out absolute: %v %q", err, out)
 	}
 	if b, err := os.ReadFile(absOut); err != nil || string(b) != edited {
@@ -78,7 +79,7 @@ func TestRecordBodyFileAndOut(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if out, err := recordCmd(t, "", "record", "get", "PLAN-2026-11-03-speed", "--out", absOut, "--home", home); err != nil || out != "" {
+	if out, err := recordCmd(t, "", "record", "get", "PLAN-2026-11-03-speed", "--out", absOut, "-C", root, "--home", home); err != nil || out != "" {
 		t.Fatalf("get --out overwrite: %v %q", err, out)
 	}
 	if newFi, err := os.Lstat(absOut); err != nil || os.SameFile(oldFi, newFi) {
@@ -87,18 +88,17 @@ func TestRecordBodyFileAndOut(t *testing.T) {
 
 	// Redactor warning parity with stdin on both add and edit.
 	var warnBuf bytes.Buffer
-	oldStderr := stderr
-	stderr = &warnBuf
-	defer func() { stderr = oldStderr }()
+	restoreWarn := withCLITestOverride(home, func(ov *cliTestOverride) { ov.stderr = &warnBuf })
+	defer restoreWarn()
 	secretFile := writeFile("secret.md", "line one\n-----BEGIN OPENSSH PRIVATE KEY-----\n")
-	if out, err := recordCmd(t, "", "record", "add", "change", "--title", "c", "--body-file", secretFile, "--home", home); err != nil {
+	if out, err := recordCmd(t, "", "record", "add", "change", "--title", "c", "--body-file", secretFile, "-C", root, "--home", home); err != nil {
 		t.Fatalf("add with redactable body-file: %v %q", err, out)
 	}
 	if !strings.Contains(warnBuf.String(), "first at line 2") {
 		t.Errorf("add --body-file did not warn on redactable body: %q", warnBuf.String())
 	}
 	warnBuf.Reset()
-	if out, err := recordCmd(t, "", "record", "edit", "PLAN-2026-11-03-speed", "--body-file", secretFile, "--home", home); err != nil {
+	if out, err := recordCmd(t, "", "record", "edit", "PLAN-2026-11-03-speed", "--body-file", secretFile, "-C", root, "--home", home); err != nil {
 		t.Fatalf("edit with redactable body-file: %v %q", err, out)
 	}
 	if !strings.Contains(warnBuf.String(), "first at line 2") {
@@ -127,17 +127,17 @@ func TestRecordBodyFileAndOut(t *testing.T) {
 		"ctrl char": writeFile("ctrl.md", "hello\x07world\n"),
 		"empty arg": "",
 	} {
-		if out, err := recordCmd(t, "", "record", "add", "bug", "--title", "t", "--body-file", p, "--home", home); err == nil {
+		if out, err := recordCmd(t, "", "record", "add", "bug", "--title", "t", "--body-file", p, "-C", root, "--home", home); err == nil {
 			t.Errorf("add --body-file %s: succeeded with %q", name, out)
 		}
-		if out, err := recordCmd(t, "", "record", "edit", "PLAN-2026-11-03-speed", "--body-file", p, "--home", home); err == nil {
+		if out, err := recordCmd(t, "", "record", "edit", "PLAN-2026-11-03-speed", "--body-file", p, "-C", root, "--home", home); err == nil {
 			t.Errorf("edit --body-file %s: succeeded with %q", name, out)
 		}
 	}
-	if out, err := recordCmd(t, "piped stdin\n", "record", "add", "bug", "--title", "t", "--body-file", good, "--home", home); exitOf(err) != 1 || !strings.Contains(out, "piped stdin") {
+	if out, err := recordCmd(t, "piped stdin\n", "record", "add", "bug", "--title", "t", "--body-file", good, "-C", root, "--home", home); exitOf(err) != 1 || !strings.Contains(out, "piped stdin") {
 		t.Errorf("add --body-file with piped stdin: exit %d %q", exitOf(err), out)
 	}
-	if out, err := recordCmd(t, "piped stdin\n", "record", "edit", "PLAN-2026-11-03-speed", "--body-file", good, "--home", home); exitOf(err) != 1 || !strings.Contains(out, "piped stdin") {
+	if out, err := recordCmd(t, "piped stdin\n", "record", "edit", "PLAN-2026-11-03-speed", "--body-file", good, "-C", root, "--home", home); exitOf(err) != 1 || !strings.Contains(out, "piped stdin") {
 		t.Errorf("edit --body-file with piped stdin: exit %d %q", exitOf(err), out)
 	}
 	// Redirected regular file on stdin (even empty) is also refused with --body-file.
@@ -147,12 +147,12 @@ func TestRecordBodyFileAndOut(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer rf.Close()
-	stdin = rf
+	restoreRF := withCLITestOverride(home, func(ov *cliTestOverride) { ov.stdin = rf })
 	var redirectOut bytes.Buffer
-	if rerr := run([]string{"record", "add", "bug", "--title", "t", "--body-file", good, "--home", home}, &redirectOut); exitOf(rerr) != 1 || !strings.Contains(redirectOut.String(), "piped stdin") {
+	if rerr := run([]string{"record", "add", "bug", "--title", "t", "--body-file", good, "-C", root, "--home", home}, &redirectOut); exitOf(rerr) != 1 || !strings.Contains(redirectOut.String(), "piped stdin") {
 		t.Errorf("add --body-file with redirected file stdin: exit %d %q", exitOf(rerr), redirectOut.String())
 	}
-	stdin = os.Stdin
+	restoreRF()
 
 	// An open pipe on stdin with no bytes written must not block --body-file.
 	// Keep the write end open until run completes (guarded by a generous deadlock
@@ -162,11 +162,11 @@ func TestRecordBodyFileAndOut(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer pr.Close()
-	stdin = pr
+	restorePipe := withCLITestOverride(home, func(ov *cliTestOverride) { ov.stdin = pr })
 	var pipeOut bytes.Buffer
 	pipeDone := make(chan error, 1)
 	go func() {
-		pipeDone <- run([]string{"record", "add", "change", "--title", "idle-pipe", "--body-file", good, "--home", home}, &pipeOut)
+		pipeDone <- run([]string{"record", "add", "change", "--title", "idle-pipe", "--body-file", good, "-C", root, "--home", home}, &pipeOut)
 	}()
 	var pipeErr error
 	select {
@@ -177,25 +177,25 @@ func TestRecordBodyFileAndOut(t *testing.T) {
 		pipeErr = <-pipeDone
 		t.Errorf("add --body-file blocked on idle open pipe on stdin until writer closed: err=%v out=%q", pipeErr, pipeOut.String())
 	}
-	stdin = os.Stdin
+	restorePipe()
 	if pipeErr != nil {
 		t.Errorf("add --body-file with idle open pipe on stdin: err=%v out=%q", pipeErr, pipeOut.String())
 	}
 
-	if out, err := recordCmd(t, "", "record", "edit", "PLAN-2026-11-03-speed", "--body", "--body-file", good, "--home", home); exitOf(err) != 2 || !strings.Contains(out, "not both") {
+	if out, err := recordCmd(t, "", "record", "edit", "PLAN-2026-11-03-speed", "--body", "--body-file", good, "-C", root, "--home", home); exitOf(err) != 2 || !strings.Contains(out, "not both") {
 		t.Errorf("edit --body and --body-file: exit %d %q", exitOf(err), out)
 	}
-	if out, _ := recordCmd(t, "", "record", "list", "--kind", "bug", "--home", home); strings.TrimSpace(out) != "" {
+	if out, _ := recordCmd(t, "", "record", "list", "--kind", "bug", "-C", root, "--home", home); strings.TrimSpace(out) != "" {
 		t.Errorf("refused add stored a bug record: %q", out)
 	}
 
 	// Refusals for record get --out: multiple IDs, missing ID (creates no file),
 	// paths outside .agents/scratch/, .. traversal, and symlinks at every level.
-	if out, err := recordCmd(t, "", "record", "get", "PLAN-2026-11-03-speed", "CHANGE-001", "--out", ".agents/scratch/two.md", "--home", home); exitOf(err) != 2 {
+	if out, err := recordCmd(t, "", "record", "get", "PLAN-2026-11-03-speed", "CHANGE-001", "--out", ".agents/scratch/two.md", "-C", root, "--home", home); exitOf(err) != 2 {
 		t.Errorf("get --out with two IDs: exit %d %q", exitOf(err), out)
 	}
 	noSuchOut := filepath.Join(root, ".agents", "scratch", "nosuch.md")
-	if out, err := recordCmd(t, "", "record", "get", "BUG-404", "--out", ".agents/scratch/nosuch.md", "--home", home); exitOf(err) != 1 {
+	if out, err := recordCmd(t, "", "record", "get", "BUG-404", "--out", ".agents/scratch/nosuch.md", "-C", root, "--home", home); exitOf(err) != 1 {
 		t.Errorf("get --out missing ID: exit %d %q", exitOf(err), out)
 	}
 	if _, err := os.Lstat(noSuchOut); !os.IsNotExist(err) {
@@ -229,7 +229,7 @@ func TestRecordBodyFileAndOut(t *testing.T) {
 		"hardlink target": ".agents/scratch/hardlink.md",
 		"existing subdir": ".agents/scratch/sub",
 	} {
-		if out, err := recordCmd(t, "", "record", "get", "PLAN-2026-11-03-speed", "--out", badOut, "--home", home); err == nil {
+		if out, err := recordCmd(t, "", "record", "get", "PLAN-2026-11-03-speed", "--out", badOut, "-C", root, "--home", home); err == nil {
 			t.Errorf("get --out %s (%q): succeeded with %q", name, badOut, out)
 		}
 	}
@@ -247,7 +247,7 @@ func TestRecordBodyFileAndOut(t *testing.T) {
 	if err := os.Symlink(dir, filepath.Join(root, ".agents", "scratch")); err != nil {
 		t.Fatal(err)
 	}
-	if out, err := recordCmd(t, "", "record", "get", "PLAN-2026-11-03-speed", "--out", ".agents/scratch/escaped.md", "--home", home); exitOf(err) != 1 {
+	if out, err := recordCmd(t, "", "record", "get", "PLAN-2026-11-03-speed", "--out", ".agents/scratch/escaped.md", "-C", root, "--home", home); exitOf(err) != 1 {
 		t.Errorf("get --out through symlinked .agents/scratch: exit %d %q", exitOf(err), out)
 	}
 	if _, err := os.Lstat(filepath.Join(dir, "escaped.md")); !os.IsNotExist(err) {
@@ -258,18 +258,19 @@ func TestRecordBodyFileAndOut(t *testing.T) {
 // TestMemoryAddBodyFile tests --body-file on fyr memory add and its refusals on
 // memory add and memory show.
 func TestMemoryAddBodyFile(t *testing.T) {
-	recordRepo(t)
+	t.Parallel()
+	root := recordRepoDir(t)
 	home := t.TempDir()
 	dir := t.TempDir()
 	bodyFile := filepath.Join(dir, "mem.md")
 	if err := os.WriteFile(bodyFile, []byte("Integration tests use the real database.\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	out, err := recordCmd(t, "", "memory", "add", "--type", "feedback", "--name", "no-db-mocks", "--description", "integration tests hit the real database", "--body-file", bodyFile, "--home", home)
+	out, err := recordCmd(t, "", "memory", "add", "--type", "feedback", "--name", "no-db-mocks", "--description", "integration tests hit the real database", "--body-file", bodyFile, "-C", root, "--home", home)
 	if err != nil || out != "saved MEMORY-no-db-mocks\n" {
 		t.Fatalf("memory add --body-file: %v %q", err, out)
 	}
-	show, err := recordCmd(t, "", "memory", "show", "--home", home)
+	show, err := recordCmd(t, "", "memory", "show", "-C", root, "--home", home)
 	if err != nil || !strings.Contains(show, "no-db-mocks (procedural, 1.00)") {
 		t.Fatalf("memory show: %v %q", err, show)
 	}
@@ -278,16 +279,16 @@ func TestMemoryAddBodyFile(t *testing.T) {
 	if err := os.Symlink(bodyFile, linkFile); err != nil {
 		t.Fatal(err)
 	}
-	if out, err := recordCmd(t, "", "memory", "add", "--type", "feedback", "--name", "bad-link", "--description", "d", "--body-file", linkFile, "--home", home); exitOf(err) != 2 {
+	if out, err := recordCmd(t, "", "memory", "add", "--type", "feedback", "--name", "bad-link", "--description", "d", "--body-file", linkFile, "-C", root, "--home", home); exitOf(err) != 2 {
 		t.Errorf("memory add symlink --body-file: exit %d %q", exitOf(err), out)
 	}
-	if out, err := recordCmd(t, "piped\n", "memory", "add", "--type", "feedback", "--name", "bad-pipe", "--description", "d", "--body-file", bodyFile, "--home", home); exitOf(err) != 2 || !strings.Contains(out, "piped stdin") {
+	if out, err := recordCmd(t, "piped\n", "memory", "add", "--type", "feedback", "--name", "bad-pipe", "--description", "d", "--body-file", bodyFile, "-C", root, "--home", home); exitOf(err) != 2 || !strings.Contains(out, "piped stdin") {
 		t.Errorf("memory add piped stdin + --body-file: exit %d %q", exitOf(err), out)
 	}
-	if out, err := recordCmd(t, "", "memory", "show", "--body-file", bodyFile, "--home", home); exitOf(err) != 2 {
+	if out, err := recordCmd(t, "", "memory", "show", "--body-file", bodyFile, "-C", root, "--home", home); exitOf(err) != 2 {
 		t.Errorf("memory show --body-file: exit %d %q", exitOf(err), out)
 	}
-	if out, err := recordCmd(t, "", "memory", "bogus", "--body-file", filepath.Join(dir, "missing.md"), "--home", home); exitOf(err) != 2 || !strings.Contains(out, "usage: fyr memory") {
+	if out, err := recordCmd(t, "", "memory", "bogus", "--body-file", filepath.Join(dir, "missing.md"), "-C", root, "--home", home); exitOf(err) != 2 || !strings.Contains(out, "usage: fyr memory") {
 		t.Errorf("memory bogus --body-file: exit %d %q, want usage error before opening file", exitOf(err), out)
 	}
 }
@@ -406,7 +407,8 @@ func BenchmarkRecordAddBodyFileIdlePipe(b *testing.B) {
 }
 
 func TestRecordBodyFileGCAndRemove(t *testing.T) {
-	root := recordRepo(t)
+	t.Parallel()
+	root := recordRepoDir(t)
 	home := t.TempDir()
 	scratch := filepath.Join(root, ".agents", "scratch")
 	if err := os.MkdirAll(filepath.Join(scratch, "sub"), 0o755); err != nil {
@@ -423,7 +425,7 @@ func TestRecordBodyFileGCAndRemove(t *testing.T) {
 
 	// record add --body-file inside .agents/scratch/ auto-labels in .gc-manifest.json.
 	draftAdd := writeScratch("draft-add.md", "# Draft\n\n## Alpha\nBody.\n")
-	if out, err := recordCmd(t, "", "record", "add", "plan", "--id", "PLAN-2026-12-15-gc-body", "--title", "GC body", "--body-file", draftAdd, "--home", home); err != nil {
+	if out, err := recordCmd(t, "", "record", "add", "plan", "--id", "PLAN-2026-12-15-gc-body", "--title", "GC body", "--body-file", draftAdd, "-C", root, "--home", home); err != nil {
 		t.Fatalf("add scratch --body-file: %v (%s)", err, out)
 	}
 	m, found, err := gc.ReadManifest(root)
@@ -439,9 +441,9 @@ func TestRecordBodyFileGCAndRemove(t *testing.T) {
 		rel  string
 		args []string
 	}{
-		{"sub/full.md", []string{"record", "get", "PLAN-2026-12-15-gc-body", "--out", ".agents/scratch/sub/full.md", "--home", home}},
-		{"sub/toc.md", []string{"record", "get", "PLAN-2026-12-15-gc-body", "--toc", "--out", ".agents/scratch/sub/toc.md", "--home", home}},
-		{"sub/sec.md", []string{"record", "get", "PLAN-2026-12-15-gc-body", "--section", "Alpha", "--out", ".agents/scratch/sub/sec.md", "--home", home}},
+		{"sub/full.md", []string{"record", "get", "PLAN-2026-12-15-gc-body", "--out", ".agents/scratch/sub/full.md", "-C", root, "--home", home}},
+		{"sub/toc.md", []string{"record", "get", "PLAN-2026-12-15-gc-body", "--toc", "--out", ".agents/scratch/sub/toc.md", "-C", root, "--home", home}},
+		{"sub/sec.md", []string{"record", "get", "PLAN-2026-12-15-gc-body", "--section", "Alpha", "--out", ".agents/scratch/sub/sec.md", "-C", root, "--home", home}},
 	} {
 		if out, err := recordCmd(t, "", tc.args...); err != nil {
 			t.Fatalf("get --out %s: %v (%s)", tc.rel, err, out)
@@ -457,7 +459,7 @@ func TestRecordBodyFileGCAndRemove(t *testing.T) {
 
 	// record add/edit --body-file --rm-body-file removes scratch file and prunes manifest.
 	rmAdd := writeScratch("rm-add.md", "# Remove on add\n")
-	if out, err := recordCmd(t, "", "record", "add", "change", "--id", "CHANGE-2026-12-15-rm", "--title", "RM add", "--body-file", rmAdd, "--rm-body-file", "--home", home); err != nil {
+	if out, err := recordCmd(t, "", "record", "add", "change", "--id", "CHANGE-2026-12-15-rm", "--title", "RM add", "--body-file", rmAdd, "--rm-body-file", "-C", root, "--home", home); err != nil {
 		t.Fatalf("add --rm-body-file: %v (%s)", err, out)
 	}
 	if _, err := os.Lstat(rmAdd); !os.IsNotExist(err) {
@@ -467,7 +469,7 @@ func TestRecordBodyFileGCAndRemove(t *testing.T) {
 	if err := gc.MarkFile(root, rmEdit, gc.ManifestEntry{Producer: "record-get", TTL: gc.TTLDraft}); err != nil {
 		t.Fatal(err)
 	}
-	if out, err := recordCmd(t, "", "record", "edit", "PLAN-2026-12-15-gc-body", "--body-file", rmEdit, "--rm-body-file", "--home", home); err != nil {
+	if out, err := recordCmd(t, "", "record", "edit", "PLAN-2026-12-15-gc-body", "--body-file", rmEdit, "--rm-body-file", "-C", root, "--home", home); err != nil {
 		t.Fatalf("edit --rm-body-file: %v (%s)", err, out)
 	}
 	if _, err := os.Lstat(rmEdit); !os.IsNotExist(err) {
@@ -480,7 +482,7 @@ func TestRecordBodyFileGCAndRemove(t *testing.T) {
 
 	// Failed write (duplicate ID) must NEVER remove --body-file even with --rm-body-file.
 	dupDraft := writeScratch("dup.md", "# Duplicate\n")
-	if out, err := recordCmd(t, "", "record", "add", "change", "--id", "CHANGE-2026-12-15-rm", "--title", "Dup", "--body-file", dupDraft, "--rm-body-file", "--home", home); exitOf(err) != 1 {
+	if out, err := recordCmd(t, "", "record", "add", "change", "--id", "CHANGE-2026-12-15-rm", "--title", "Dup", "--body-file", dupDraft, "--rm-body-file", "-C", root, "--home", home); exitOf(err) != 1 {
 		t.Fatalf("duplicate add exit=%d out=%q, want 1", exitOf(err), out)
 	}
 	if _, err := os.Lstat(dupDraft); err != nil {
@@ -488,14 +490,14 @@ func TestRecordBodyFileGCAndRemove(t *testing.T) {
 	}
 
 	// --rm-body-file without --body-file and --json-in + --body-file + --rm-body-file are exit 2 usage errors.
-	if out, err := recordCmd(t, "# body\n", "record", "add", "change", "--title", "No file", "--rm-body-file", "--home", home); exitOf(err) != 2 {
+	if out, err := recordCmd(t, "# body\n", "record", "add", "change", "--title", "No file", "--rm-body-file", "-C", root, "--home", home); exitOf(err) != 2 {
 		t.Errorf("--rm-body-file without --body-file: exit=%d out=%q, want 2", exitOf(err), out)
 	}
 	outside := filepath.Join(t.TempDir(), "outside.md")
 	if err := os.WriteFile(outside, []byte("# Outside\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if out, err := recordCmd(t, `{"title":"x","body":"y"}`, "record", "add", "change", "--json-in", "--body-file", outside, "--rm-body-file", "--home", home); exitOf(err) != 2 {
+	if out, err := recordCmd(t, `{"title":"x","body":"y"}`, "record", "add", "change", "--json-in", "--body-file", outside, "--rm-body-file", "-C", root, "--home", home); exitOf(err) != 2 {
 		t.Errorf("--json-in --body-file --rm-body-file: exit=%d out=%q, want 2", exitOf(err), out)
 	}
 
@@ -530,7 +532,7 @@ func TestRecordBodyFileGCAndRemove(t *testing.T) {
 		"symlink_leaf":    symLeaf,
 		"symlinkdir":      filepath.Join(symDir, "escape.md"),
 	} {
-		if out, err := recordCmd(t, "", "record", "add", "change", "--title", "Refuse "+name, "--body-file", path, "--rm-body-file", "--home", home); exitOf(err) != 1 {
+		if out, err := recordCmd(t, "", "record", "add", "change", "--title", "Refuse "+name, "--body-file", path, "--rm-body-file", "-C", root, "--home", home); exitOf(err) != 1 {
 			t.Errorf("--rm-body-file %s: exit=%d out=%q, want 1", name, exitOf(err), out)
 		}
 		if _, err := os.Lstat(path); err != nil {

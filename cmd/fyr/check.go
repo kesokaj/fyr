@@ -96,7 +96,7 @@ func runCheck(c *runtimeCtx) error {
 	}
 	rep, err := check.Run(wd, vocabulary(), c.home)
 	if errors.Is(err, check.ErrRefused) {
-		fmt.Fprintln(stderr, search.Printable("check: "+err.Error()))
+		fmt.Fprintln(cliStderr(c.home), search.Printable("check: "+err.Error()))
 		return exitCode(1)
 	}
 	if err != nil {
@@ -107,7 +107,7 @@ func runCheck(c *runtimeCtx) error {
 			return err
 		}
 	} else {
-		printCheck(c.out, rep)
+		printCheckWithVersion(c.out, rep, cliVersion(c.home))
 	}
 	if len(rep.Findings) > 0 {
 		return exitCode(1)
@@ -116,6 +116,10 @@ func runCheck(c *runtimeCtx) error {
 }
 
 func printCheck(w io.Writer, rep check.Report) {
+	printCheckWithVersion(w, rep, buildVersion())
+}
+
+func printCheckWithVersion(w io.Writer, rep check.Report, ver string) {
 	for _, f := range rep.Findings {
 		where := f.Where
 		if f.Line > 0 {
@@ -127,7 +131,7 @@ func printCheck(w io.Writer, rep check.Report) {
 		fmt.Fprintln(w, search.Printable("note: "+n))
 	}
 	d, s, r, t := check.Counts(rep.Findings)
-	fmt.Fprintln(w, search.Printable(fmt.Sprintf("check: %d findings (docs %d, specs %d, requirements %d, traces %d); fyr %s", len(rep.Findings), d, s, r, t, buildVersion())))
+	fmt.Fprintln(w, search.Printable(fmt.Sprintf("check: %d findings (docs %d, specs %d, requirements %d, traces %d); fyr %s", len(rep.Findings), d, s, r, t, ver)))
 }
 
 // metricsFlags lists the non-global flags accepted by each metrics subverb,
