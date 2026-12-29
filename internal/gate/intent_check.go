@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -46,15 +45,16 @@ type IntentJudgeResult struct {
 
 // CheckIntentOptions configures CheckIntent in working-tree or branch mode.
 type CheckIntentOptions struct {
-	Dir, Home, RealHome, Intent, IntentFile, PlanID, ConvID string
-	Base, Target, LeaseFile, Model, Tier                    string
-	WorkerModel, WorkerSessionID                            string
-	Lease                                                   []string
-	Force                                                   bool
-	ReadTurnIntent                                          func(root, convID, planID string) (TurnIntentLookup, error)
-	JudgeRunner                                             func(context.Context, IntentJudgeRequest) (IntentJudgeResult, error)
-	RecordVerdict                                           func(JudgeVerdictRecord) error
-	Now                                                     func() time.Time
+	Dir, Home, RealHome, AgyPath, Intent, IntentFile, PlanID, ConvID string
+	Base, Target, LeaseFile, Model, Tier                             string
+	WorkerModel, WorkerSessionID                                     string
+	Lease                                                            []string
+	Force                                                            bool
+	Env                                                              func(string) string
+	ReadTurnIntent                                                   func(root, convID, planID string) (TurnIntentLookup, error)
+	JudgeRunner                                                      func(context.Context, IntentJudgeRequest) (IntentJudgeResult, error)
+	RecordVerdict                                                    func(JudgeVerdictRecord) error
+	Now                                                              func() time.Time
 }
 
 // CheckIntentReport summarizes an intent drift evaluation.
@@ -255,12 +255,12 @@ func intentRunAndEmit(ctx context.Context, opts CheckIntentOptions, rt intentRun
 		return CheckIntentReport{}, time.Time{}, err
 	}
 	req := IntentJudgeRequest{
-		Home: home, RealHome: resolveRealHome(opts.RealHome), RepoDir: rt.repoDir, Target: rt.target,
+		Home: home, RealHome: resolveRealHomeWithEnv(opts.RealHome, opts.Env), RepoDir: rt.repoDir, Target: rt.target,
 		Branch: rt.branch, MergeBase: rt.mergeBase, Head: rt.head, Intent: anchor.text, IntentSource: anchor.source,
 		Lease: rt.lease, PivotFiles: anchor.pivotFiles, ConversationID: anchor.conversationID, TurnNum: anchor.turnNum,
 		Model:            model,
-		WorkerModel:      firstNonEmptyStr(opts.WorkerModel, os.Getenv("FYR_WORKER_MODEL")),
-		WorkerSessionID:  firstNonEmptyStr(opts.WorkerSessionID, os.Getenv("FYR_WORKER_SESSION")),
+		WorkerModel:      firstNonEmptyStr(opts.WorkerModel, resolveGateEnv(opts.Env, "FYR_WORKER_MODEL")),
+		WorkerSessionID:  firstNonEmptyStr(opts.WorkerSessionID, resolveGateEnv(opts.Env, "FYR_WORKER_SESSION")),
 		ContractsContext: buildGateContractsContext(ctx, home, rt.repoDir, rt.mainRoot, rawDiff, rawUntracked, nil),
 	}
 	mat, err := intentPrepareMaterials(req, rawDiff, rawStat, rawUntracked)
@@ -287,11 +287,11 @@ func intentRunAndEmit(ctx context.Context, opts CheckIntentOptions, rt intentRun
 }
 
 func intentResolveJudgeModel(ctx context.Context, home string, opts CheckIntentOptions) (agyPath, model, fallback string, err error) {
-	agyPath, lookErr := exec.LookPath("agy")
+	agyPath, lookErr := resolveGateAgyPath(opts.AgyPath)
 	if (strings.TrimSpace(opts.Model) == "" || opts.JudgeRunner == nil) && lookErr != nil {
 		return "", "", "", refusef("judge unavailable: %v", lookErr)
 	}
-	callerModel := firstNonEmptyStr(opts.WorkerModel, os.Getenv("FYR_WORKER_MODEL"))
+	callerModel := firstNonEmptyStr(opts.WorkerModel, resolveGateEnv(opts.Env, "FYR_WORKER_MODEL"))
 	model, reason, err := models.ResolveRoleModelWithOptions(ctx, models.ResolveRoleOptions{
 		Home:          home,
 		AgyPath:       agyPath,
@@ -330,8 +330,8 @@ func intentWriteDirtyStamp(top string, snap intentDirtySnapshot, anchor intentAn
 		Branch: snap.branch, ConversationID: firstNonEmptyStr(anchor.conversationID, opts.ConvID), TurnNum: anchor.turnNum,
 		Verdict: rep.Verdict, Confidence: rep.Confidence, Summary: rep.Summary, Drifts: rep.Drifts,
 		CourseCorrection: rep.CourseCorrection, Model: rep.Model,
-		WorkerModel:     firstNonEmptyStr(opts.WorkerModel, os.Getenv("FYR_WORKER_MODEL")),
-		WorkerSessionID: firstNonEmptyStr(opts.WorkerSessionID, os.Getenv("FYR_WORKER_SESSION")),
+		WorkerModel:     firstNonEmptyStr(opts.WorkerModel, resolveGateEnv(opts.Env, "FYR_WORKER_MODEL")),
+		WorkerSessionID: firstNonEmptyStr(opts.WorkerSessionID, resolveGateEnv(opts.Env, "FYR_WORKER_SESSION")),
 		FallbackReason:  rep.FallbackReason, TouchedFiles: snap.touchedFiles, TouchedTruncated: snap.touchedTruncated,
 		UpdatedAt: now.UTC().Format(time.RFC3339Nano), UpdatedAtMS: now.UnixMilli(),
 	}

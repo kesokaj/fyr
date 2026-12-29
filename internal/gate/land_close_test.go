@@ -45,28 +45,13 @@ func writeFakeGoTools(t *testing.T, binDir string, failGoTest bool) {
 }
 
 func TestLandAndCloseE2E(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
-	repo := initTestGoRepo(t)
-	home := t.TempDir()
-	stampFile := filepath.Join(repo, filepath.FromSlash(StampRelPath))
-
-	changeID, err := brain.Add(
-		brain.Options{Home: home, Dir: repo, Now: fixedNow},
-		brain.AddInput{Kind: "change", Title: "prior change", Body: strings.NewReader("kept intact")},
-	)
-	if err != nil {
-		t.Fatalf("seed change: %v", err)
-	}
-	testID, err := brain.Add(
-		brain.Options{Home: home, Dir: repo, Now: fixedNow},
-		brain.AddInput{Kind: "testing", Title: "prior test", Body: strings.NewReader("kept intact")},
-	)
-	if err != nil {
-		t.Fatalf("seed testing: %v", err)
-	}
 
 	t.Run("failed land preserves branch", func(t *testing.T) {
-		stubFakeGoTools(t, true)
+		t.Parallel()
+		repo := initTestGoRepo(t)
+		home := t.TempDir()
 		wt := filepath.Join(t.TempDir(), "wt-bad")
 		runGit(t, repo, "worktree", "add", "-b", "bad-branch", wt, "main")
 		writeFile(t, filepath.Join(wt, "broken_test.go"), "package main\n\nimport \"testing\"\n\nfunc TestBroken(t *testing.T) { t.Fatal(\"fail\") }\n")
@@ -89,6 +74,9 @@ func TestLandAndCloseE2E(t *testing.T) {
 	})
 
 	t.Run("refuses landing branch still checked out in worktree", func(t *testing.T) {
+		t.Parallel()
+		repo := initTestGoRepo(t)
+		home := t.TempDir()
 		wt := addWorktreeBranch(t, repo, "checked-out")
 		writeFile(t, filepath.Join(wt, "ok.go"), "package main\n")
 		runGit(t, wt, "add", "ok.go")
@@ -101,6 +89,26 @@ func TestLandAndCloseE2E(t *testing.T) {
 	})
 
 	t.Run("happy land and close preserves prior records", func(t *testing.T) {
+		t.Parallel()
+		repo := initTestGoRepo(t)
+		home := t.TempDir()
+		stampFile := filepath.Join(repo, filepath.FromSlash(StampRelPath))
+
+		changeID, err := brain.Add(
+			brain.Options{Home: home, Dir: repo, Now: fixedNow},
+			brain.AddInput{Kind: "change", Title: "prior change", Body: strings.NewReader("kept intact")},
+		)
+		if err != nil {
+			t.Fatalf("seed change: %v", err)
+		}
+		testID, err := brain.Add(
+			brain.Options{Home: home, Dir: repo, Now: fixedNow},
+			brain.AddInput{Kind: "testing", Title: "prior test", Body: strings.NewReader("kept intact")},
+		)
+		if err != nil {
+			t.Fatalf("seed testing: %v", err)
+		}
+
 		wt := filepath.Join(t.TempDir(), "wt-good")
 		runGit(t, repo, "worktree", "add", "-b", "good-branch", wt, "main")
 		writeFile(t, filepath.Join(wt, "mul.go"), "package main\n\nfunc Mul(a, b int) int { return a * b }\n")
@@ -169,7 +177,9 @@ func TestLandAndCloseE2E(t *testing.T) {
 	})
 
 	t.Run("pins gated commit SHA against concurrent branch update (IN105)", func(t *testing.T) {
-		stubFakeGoTools(t, false)
+		t.Parallel()
+		repo := initTestGoRepo(t)
+		home := t.TempDir()
 		wt := filepath.Join(t.TempDir(), "wt-toctou")
 		runGit(t, repo, "worktree", "add", "-b", "toctou-branch", wt, "main")
 		writeFile(t, filepath.Join(wt, "good.go"), "package main\n\nfunc Good() int { return 42 }\n")
@@ -215,10 +225,11 @@ func TestLandAndCloseE2E(t *testing.T) {
 }
 
 func TestLandJudgeRunsAfterVerifyWithFreshStamp(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 
 	t.Run("PASS sees fresh verify.stamp matching landCommit and fast-forwards main", func(t *testing.T) {
-		stubFakeGoTools(t, false)
+		t.Parallel()
 		repo := initTestGoRepo(t)
 		home := t.TempDir()
 		mainHead := runGit(t, repo, "rev-parse", "HEAD")
@@ -292,7 +303,7 @@ func TestLandJudgeRunsAfterVerifyWithFreshStamp(t *testing.T) {
 	})
 
 	t.Run("FAIL after verify aborts land without moving main", func(t *testing.T) {
-		stubFakeGoTools(t, false)
+		t.Parallel()
 		repo := initTestGoRepo(t)
 		home := t.TempDir()
 		headBefore := runGit(t, repo, "rev-parse", "HEAD")
@@ -392,7 +403,6 @@ func writeFakeLandJudgeAgy(t *testing.T, binDir, wantTreeSHA, mainHead, branchHe
 func TestLandJudgeRunsAfterScratchVerifyStamp(t *testing.T) {
 	realHome := t.TempDir()
 	stageFakeJudgeAuth(t, realHome)
-	t.Setenv("HOME", realHome)
 	ctx := context.Background()
 	cases := []struct {
 		name, branch, file, src, testFile, testSrc, lease, judge, diffNeedle, verdictJSON string
@@ -443,7 +453,7 @@ func TestLandJudgeRunsAfterScratchVerifyStamp(t *testing.T) {
 
 			var recorded []JudgeVerdictRecord
 			lRep, err := Land(ctx, LandOptions{
-				Dir: repo, Branch: tc.branch, Home: home, Lease: []string{tc.lease}, Judge: tc.judge,
+				Dir: repo, Branch: tc.branch, Home: home, RealHome: realHome, Lease: []string{tc.lease}, Judge: tc.judge,
 				RecordVerdict: func(r JudgeVerdictRecord) error { recorded = append(recorded, r); return nil },
 			})
 			if tc.expectOK {

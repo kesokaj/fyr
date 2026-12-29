@@ -106,7 +106,7 @@ func EvaluateJudge(ctx context.Context, opts GateOptions, tgt gateTarget) (Judge
 		repoDir = tgt.mainRoot
 	}
 	req := JudgeRequest{
-		Home: home, RealHome: resolveRealHome(opts.RealHome), RepoDir: repoDir,
+		Home: home, RealHome: resolveRealHomeWithEnv(opts.RealHome, opts.Env), RepoDir: repoDir,
 		Target: opts.Target, MergeBase: tgt.mergeBase,
 		Head: tgt.head, Criterion: opts.Judge, ExplicitModel: opts.JudgeModel,
 		WorkerModel: opts.WorkerModel, WorkerSessionID: opts.WorkerSessionID,
@@ -211,11 +211,11 @@ func resolveGateJudgeModel(ctx context.Context, home string, opts GateOptions) (
 		}
 		explicit = id
 	}
-	agyPath, lookErr := exec.LookPath("agy")
+	agyPath, lookErr := resolveGateAgyPath(opts.AgyPath)
 	if (strings.TrimSpace(explicit) == "" || opts.JudgeRunner == nil) && lookErr != nil {
 		return "", "", "", "", refusef("judge unavailable: %v", lookErr)
 	}
-	callerModel = firstNonEmptyStr(opts.WorkerModel, os.Getenv("FYR_WORKER_MODEL"))
+	callerModel = firstNonEmptyStr(opts.WorkerModel, resolveGateEnv(opts.Env, "FYR_WORKER_MODEL"))
 	model, reason, err := models.ResolveRoleModelWithOptions(ctx, models.ResolveRoleOptions{
 		Home:          home,
 		AgyPath:       agyPath,
@@ -291,9 +291,28 @@ func readGateJudgeStamp(tgt gateTarget) (string, error) {
 	return "verify.stamp: missing", nil
 }
 
-func resolveRealHome(explicit string) string {
+func resolveGateEnv(env func(string) string, key string) string {
+	if env != nil {
+		return env(key)
+	}
+	return os.Getenv(key)
+}
+
+func resolveGateAgyPath(explicit string) (string, error) {
+	if p := strings.TrimSpace(explicit); p != "" {
+		return exec.LookPath(p)
+	}
+	return exec.LookPath("agy")
+}
+
+func resolveRealHomeWithEnv(explicit string, env func(string) string) string {
 	if h := strings.TrimSpace(explicit); h != "" {
 		return h
+	}
+	if env != nil {
+		if h := strings.TrimSpace(env("HOME")); h != "" {
+			return h
+		}
 	}
 	h, _ := os.UserHomeDir()
 	return strings.TrimSpace(h)
@@ -485,8 +504,8 @@ func emitJudgeVerdictRecord(ctx context.Context, opts GateOptions, tgt gateTarge
 		RepoID:          resolveGateRepoID(ctx, tgt.mainRoot),
 		Target:          opts.Target,
 		Model:           res.Model,
-		WorkerModel:     firstNonEmptyStr(res.WorkerModel, opts.WorkerModel, os.Getenv("FYR_WORKER_MODEL")),
-		WorkerSessionID: firstNonEmptyStr(res.WorkerSessionID, opts.WorkerSessionID, os.Getenv("FYR_WORKER_SESSION")),
+		WorkerModel:     firstNonEmptyStr(res.WorkerModel, opts.WorkerModel, resolveGateEnv(opts.Env, "FYR_WORKER_MODEL")),
+		WorkerSessionID: firstNonEmptyStr(res.WorkerSessionID, opts.WorkerSessionID, resolveGateEnv(opts.Env, "FYR_WORKER_SESSION")),
 		FallbackReason:  res.FallbackReason,
 		CriterionHash:   hex.EncodeToString(sum[:]),
 		Verdict:         res.Verdict,

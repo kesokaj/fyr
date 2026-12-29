@@ -41,6 +41,7 @@ func setupPanelTestRepo(t *testing.T, branch string) (repo, wt, home string) {
 }
 
 func TestJudgePanelValidation(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	repo, wt, home := setupPanelTestRepo(t, "feat-panel-val")
 
@@ -97,9 +98,11 @@ func TestJudgePanelValidation(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			called := false
-			tc.opts.RecordVerdict = func(JudgeVerdictRecord) error { called = true; return nil }
-			_, err := Gate(ctx, tc.opts)
+			opts := tc.opts
+			opts.RecordVerdict = func(JudgeVerdictRecord) error { called = true; return nil }
+			_, err := Gate(ctx, opts)
 			if !errors.Is(err, ErrRefused) {
 				t.Fatalf("Gate() err = %v, want ErrRefused", err)
 			}
@@ -110,6 +113,7 @@ func TestJudgePanelValidation(t *testing.T) {
 	}
 
 	t.Run("Land refuses invalid panel option combos upfront", func(t *testing.T) {
+		t.Parallel()
 		_, err := Land(ctx, LandOptions{
 			Dir: repo, Branch: "feat-panel-val", Home: home,
 			Judge: "crit", JudgePanel: true, JudgeModel: "claude-opus-5-5-high",
@@ -121,6 +125,7 @@ func TestJudgePanelValidation(t *testing.T) {
 }
 
 func TestJudgePanelParallelExecution(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	repo, wt, home := setupPanelTestRepo(t, "feat-panel-par")
 
@@ -163,9 +168,9 @@ func TestJudgePanelParallelExecution(t *testing.T) {
 }
 
 func TestJudgePanelConcurrentIsolatedSandboxes(t *testing.T) {
+	t.Parallel()
 	realHome := t.TempDir()
 	stageFakeJudgeAuth(t, realHome)
-	t.Setenv("HOME", realHome)
 	ctx := context.Background()
 	repo, wt, home := setupPanelTestRepo(t, "feat-panel-iso")
 
@@ -177,11 +182,10 @@ func TestJudgePanelConcurrentIsolatedSandboxes(t *testing.T) {
 		"Claude and GPT models\tWeekly Limit Remaining\t50%\tx\n" +
 		"Claude and GPT models\tFive Hour Limit Remaining\t70%\tx\n"
 	binDir := filepath.Join(t.TempDir(), "bin")
-	writeFakeGateAgy(t, binDir, modelsText, healthyUsage, `{"verdict":"PASS","reason":"sandbox ok"}`)
-	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	agyPath := writeFakeGateAgy(t, binDir, modelsText, healthyUsage, `{"verdict":"PASS","reason":"sandbox ok"}`)
 
 	rep, err := Gate(ctx, GateOptions{
-		Dir: repo, Target: wt, Home: home, RealHome: realHome, Lease: []string{"pkg/**"},
+		Dir: repo, Target: wt, Home: home, RealHome: realHome, AgyPath: agyPath, Lease: []string{"pkg/**"},
 		Judge:      "Mul returns a * b in pkg/mul.go",
 		JudgePanel: true,
 	})
@@ -194,6 +198,7 @@ func TestJudgePanelConcurrentIsolatedSandboxes(t *testing.T) {
 }
 
 func TestJudgePanelExplicitModelsAndDuplicateRefusal(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	repo, wt, home := setupPanelTestRepo(t, "feat-panel-explicit")
 
@@ -232,10 +237,11 @@ func TestJudgePanelExplicitModelsAndDuplicateRefusal(t *testing.T) {
 }
 
 func TestJudgePanelLandIntegration(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
-	stubFakeGoTools(t, false)
 
 	t.Run("Land PASS with 2/3 panel lands branch and populates Gate.JudgePanel", func(t *testing.T) {
+		t.Parallel()
 		repo := initTestGoRepo(t)
 		home := t.TempDir()
 		wt := filepath.Join(t.TempDir(), "wt-land-pass")
@@ -268,6 +274,7 @@ func TestJudgePanelLandIntegration(t *testing.T) {
 	})
 
 	t.Run("Land ESCALATE with 3/3 split preserves branch and writes dissent artifact", func(t *testing.T) {
+		t.Parallel()
 		repo := initTestGoRepo(t)
 		home := t.TempDir()
 		wt := filepath.Join(t.TempDir(), "wt-land-esc")
@@ -411,6 +418,7 @@ func TestJudgePanelDissentArtifactEnsuresAgentsGCMarker(t *testing.T) {
 }
 
 func TestJudgePanelEnforcesPolicy(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	repo, wt, home := setupPanelTestRepo(t, "feat-panel-policy")
 
@@ -475,6 +483,7 @@ func TestJudgePanelEnforcesPolicy(t *testing.T) {
 }
 
 func TestJudgePanelRefusesOversizedDiffBeforeModelResolution(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	repo := initTestGoRepo(t)
 	wtOver := addWorktreeBranch(t, repo, "feat-panel-over-96k")
@@ -489,6 +498,7 @@ func TestJudgePanelRefusesOversizedDiffBeforeModelResolution(t *testing.T) {
 	}
 
 	t.Run("custom resolver and runner are not invoked on >96 KiB diff", func(t *testing.T) {
+		t.Parallel()
 		home := t.TempDir()
 		resolverCalled := false
 		runnerCalled := false
@@ -515,20 +525,22 @@ func TestJudgePanelRefusesOversizedDiffBeforeModelResolution(t *testing.T) {
 	})
 
 	t.Run("default resolver does not invoke agy or write models.json on >96 KiB diff", func(t *testing.T) {
+		t.Parallel()
 		home := t.TempDir()
 		binDir := filepath.Join(t.TempDir(), "bin")
 		marker := filepath.Join(t.TempDir(), "agy.called")
 		if err := os.MkdirAll(binDir, 0o755); err != nil {
 			t.Fatal(err)
 		}
+		agyPath := filepath.Join(binDir, "agy")
 		script := "#!/bin/sh\necho called > " + shSingleQuote(marker) + "\nexit 99\n"
-		if err := os.WriteFile(filepath.Join(binDir, "agy"), []byte(script), 0o755); err != nil {
+		if err := os.WriteFile(agyPath, []byte(script), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 
 		_, _, _, err := EvaluateJudgePanel(ctx, GateOptions{
-			Dir: repo, Target: wtOver, Home: home, Judge: "check oversized panel default resolver", JudgePanel: true,
+			Dir: repo, Target: wtOver, Home: home, RealHome: t.TempDir(), AgyPath: agyPath,
+			Judge: "check oversized panel default resolver", JudgePanel: true,
 		}, tgt)
 		if !errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), "96 KiB") {
 			t.Fatalf("EvaluateJudgePanel err = %v, want ErrRefused mentioning 96 KiB", err)

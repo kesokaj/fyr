@@ -3,8 +3,6 @@ package gate
 import (
 	"context"
 	"fmt"
-	"os"
-	"os/exec"
 	"strings"
 	"time"
 
@@ -163,7 +161,7 @@ func panelValidateExplicitModels(home string, models []string) error {
 }
 
 func panelResolveModels(ctx context.Context, home string, opts GateOptions) (string, models.PanelPickResult, string, error) {
-	agyPath, lookErr := exec.LookPath("agy")
+	agyPath, lookErr := resolveGateAgyPath(opts.AgyPath)
 	needAgy := opts.JudgeRunner == nil || (opts.PanelResolver == nil && len(opts.JudgeModels) == 0)
 	if needAgy && lookErr != nil {
 		return "", models.PanelPickResult{}, "", refusef("judge panel unavailable: %v", lookErr)
@@ -172,7 +170,7 @@ func panelResolveModels(ctx context.Context, home string, opts GateOptions) (str
 	if resolver == nil {
 		resolver = models.ResolveRolePanelWithOptions
 	}
-	callerModel := firstNonEmptyStr(opts.WorkerModel, os.Getenv("FYR_WORKER_MODEL"))
+	callerModel := firstNonEmptyStr(opts.WorkerModel, resolveGateEnv(opts.Env, "FYR_WORKER_MODEL"))
 	pickRes, err := resolver(ctx, models.ResolveRoleOptions{
 		Home:         home,
 		AgyPath:      agyPath,
@@ -241,7 +239,7 @@ func panelPrepareBaseRequest(ctx context.Context, home string, opts GateOptions,
 	}
 	return JudgeRequest{
 		Home:             home,
-		RealHome:         resolveRealHome(opts.RealHome),
+		RealHome:         resolveRealHomeWithEnv(opts.RealHome, opts.Env),
 		RepoDir:          repoDir,
 		Target:           opts.Target,
 		MergeBase:        tgt.mergeBase,

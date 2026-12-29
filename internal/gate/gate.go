@@ -24,6 +24,8 @@ type GateOptions struct {
 	Base            string
 	Home            string
 	RealHome        string
+	AgyPath         string
+	Env             func(string) string
 	Lease           []string
 	LeaseFile       string
 	MaxFiles        int

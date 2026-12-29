@@ -9,6 +9,7 @@ import (
 	"go/token"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -57,9 +58,9 @@ func writeFakeGateAgy(t *testing.T, binDir, modelsText, usageText, verdictJSON s
 }
 
 func TestGateJudgeCrossFamily(t *testing.T) {
+	t.Parallel()
 	realHome := t.TempDir()
 	stageFakeJudgeAuth(t, realHome)
-	t.Setenv("HOME", realHome)
 	ctx := context.Background()
 	repo := initTestGoRepo(t)
 	wt := addWorktreeBranch(t, repo, "feat-judge")
@@ -75,10 +76,10 @@ func TestGateJudgeCrossFamily(t *testing.T) {
 		"Claude and GPT models\tFive Hour Limit Remaining\t70%\tx\n"
 
 	t.Run("PASS with healthy cross-family Anthropic and RecordVerdict", func(t *testing.T) {
+		t.Parallel()
 		home := t.TempDir()
 		binDir := filepath.Join(t.TempDir(), "bin")
-		writeFakeGateAgy(t, binDir, modelsText, healthyUsage, `{"verdict":"PASS","reason":"Mul matches spec"}`)
-		t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+		agyPath := writeFakeGateAgy(t, binDir, modelsText, healthyUsage, `{"verdict":"PASS","reason":"Mul matches spec"}`)
 
 		var recorded []JudgeVerdictRecord
 		const crit = "Mul returns a * b in pkg/mul.go"
@@ -86,6 +87,8 @@ func TestGateJudgeCrossFamily(t *testing.T) {
 			Dir:           repo,
 			Target:        wt,
 			Home:          home,
+			RealHome:      realHome,
+			AgyPath:       agyPath,
 			Lease:         []string{"pkg/**"},
 			Judge:         crit,
 			RecordVerdict: func(r JudgeVerdictRecord) error { recorded = append(recorded, r); return nil },
@@ -108,16 +111,18 @@ func TestGateJudgeCrossFamily(t *testing.T) {
 	})
 
 	t.Run("FAIL records verdict and fails gate", func(t *testing.T) {
+		t.Parallel()
 		home := t.TempDir()
 		binDir := filepath.Join(t.TempDir(), "bin")
-		writeFakeGateAgy(t, binDir, modelsText, healthyUsage, `{"verdict":"FAIL","reason":"overflow not handled"}`)
-		t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+		agyPath := writeFakeGateAgy(t, binDir, modelsText, healthyUsage, `{"verdict":"FAIL","reason":"overflow not handled"}`)
 
 		var recorded []JudgeVerdictRecord
 		rep, err := Gate(ctx, GateOptions{
 			Dir:           repo,
 			Target:        wt,
 			Home:          home,
+			RealHome:      realHome,
+			AgyPath:       agyPath,
 			Lease:         []string{"pkg/**"},
 			Judge:         "Mul handles overflow",
 			RecordVerdict: func(r JudgeVerdictRecord) error { recorded = append(recorded, r); return nil },
@@ -134,16 +139,18 @@ func TestGateJudgeCrossFamily(t *testing.T) {
 	})
 
 	t.Run("missing-pool refusal when agy models empty or agy absent", func(t *testing.T) {
+		t.Parallel()
 		home := t.TempDir()
 		binDir := filepath.Join(t.TempDir(), "bin")
-		writeFakeGateAgy(t, binDir, "", healthyUsage, `{"verdict":"PASS","reason":"unused"}`)
-		t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+		agyPath := writeFakeGateAgy(t, binDir, "", healthyUsage, `{"verdict":"PASS","reason":"unused"}`)
 
 		called := false
 		_, err := Gate(ctx, GateOptions{
 			Dir:           repo,
 			Target:        wt,
 			Home:          home,
+			RealHome:      realHome,
+			AgyPath:       agyPath,
 			Lease:         []string{"pkg/**"},
 			Judge:         "Mul exists",
 			RecordVerdict: func(JudgeVerdictRecord) error { called = true; return nil },
@@ -155,13 +162,14 @@ func TestGateJudgeCrossFamily(t *testing.T) {
 			t.Errorf("RecordVerdict should not run on ErrRefused")
 		}
 
-		t.Setenv("PATH", filepath.Join(t.TempDir(), "no-agy-here"))
-		if _, err := Gate(ctx, GateOptions{Dir: repo, Target: wt, Home: home, Judge: "Mul exists"}); !errors.Is(err, ErrRefused) {
+		missingAgy := filepath.Join(t.TempDir(), "no-agy-here", "agy")
+		if _, err := Gate(ctx, GateOptions{Dir: repo, Target: wt, Home: home, RealHome: realHome, AgyPath: missingAgy, Judge: "Mul exists"}); !errors.Is(err, ErrRefused) {
 			t.Fatalf("missing agy binary: expected ErrRefused, got %v", err)
 		}
 	})
 
 	t.Run("quota <30%/20% falls back to Gemini", func(t *testing.T) {
+		t.Parallel()
 		for _, tc := range []struct {
 			name, five, week string
 		}{
@@ -174,14 +182,15 @@ func TestGateJudgeCrossFamily(t *testing.T) {
 				"Gemini Models\tFive Hour Limit Remaining\t90%\tx\n" +
 				"Claude and GPT models\tWeekly Limit Remaining\t" + tc.week + "\tx\n" +
 				"Claude and GPT models\tFive Hour Limit Remaining\t" + tc.five + "\tx\n"
-			writeFakeGateAgy(t, binDir, modelsText, lowUsage, `{"verdict":"PASS","reason":"gemini fallback ok"}`)
-			t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+			agyPath := writeFakeGateAgy(t, binDir, modelsText, lowUsage, `{"verdict":"PASS","reason":"gemini fallback ok"}`)
 
 			var recorded []JudgeVerdictRecord
 			rep, err := Gate(ctx, GateOptions{
 				Dir:           repo,
 				Target:        wt,
 				Home:          home,
+				RealHome:      realHome,
+				AgyPath:       agyPath,
 				Lease:         []string{"pkg/**"},
 				Judge:         "Mul exists",
 				RecordVerdict: func(r JudgeVerdictRecord) error { recorded = append(recorded, r); return nil },
@@ -199,21 +208,23 @@ func TestGateJudgeCrossFamily(t *testing.T) {
 	})
 
 	t.Run("Land forwards judge options", func(t *testing.T) {
-		stubFakeGoTools(t, false)
+		t.Parallel()
+		repoLand := initTestGoRepo(t)
 		wtLand := filepath.Join(t.TempDir(), "wt-land-judge")
-		runGit(t, repo, "worktree", "add", "-b", "branch-judge-land", wtLand, "main")
+		runGit(t, repoLand, "worktree", "add", "-b", "branch-judge-land", wtLand, "main")
 		writeFile(t, filepath.Join(wtLand, "sub.go"), "package main\n\nfunc Sub(a, b int) int { return a - b }\n")
 		runGit(t, wtLand, "add", "sub.go")
 		runGit(t, wtLand, "commit", "-m", "add Sub")
-		runGit(t, repo, "worktree", "remove", wtLand)
+		runGit(t, repoLand, "worktree", "remove", wtLand)
 
 		home := t.TempDir()
 		var gotReq JudgeRequest
 		var recorded []JudgeVerdictRecord
 		lRep, err := Land(ctx, LandOptions{
-			Dir:        repo,
+			Dir:        repoLand,
 			Branch:     "branch-judge-land",
 			Home:       home,
+			RealHome:   realHome,
 			Lease:      []string{"sub.go"},
 			Judge:      "Sub returns a - b",
 			JudgeModel: "explicit-judge",
@@ -232,6 +243,7 @@ func TestGateJudgeCrossFamily(t *testing.T) {
 	})
 
 	t.Run("nonzero exit with empty stdout surfaces stderr not empty judge response", func(t *testing.T) {
+		t.Parallel()
 		home := t.TempDir()
 		binDir := filepath.Join(t.TempDir(), "bin")
 		if err := os.MkdirAll(binDir, 0o755); err != nil {
@@ -251,17 +263,19 @@ func TestGateJudgeCrossFamily(t *testing.T) {
 			"  exit 1\n" +
 			"fi\n" +
 			"exit 1\n"
-		if err := os.WriteFile(filepath.Join(binDir, "agy"), []byte(script), 0o755); err != nil {
+		agyPath := filepath.Join(binDir, "agy")
+		if err := os.WriteFile(agyPath, []byte(script), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 
 		rep, err := Gate(ctx, GateOptions{
-			Dir:    repo,
-			Target: wt,
-			Home:   home,
-			Lease:  []string{"pkg/**"},
-			Judge:  "Mul exists",
+			Dir:      repo,
+			Target:   wt,
+			Home:     home,
+			RealHome: realHome,
+			AgyPath:  agyPath,
+			Lease:    []string{"pkg/**"},
+			Judge:    "Mul exists",
 		})
 		if !errors.Is(err, ErrFailed) || rep.OK {
 			t.Fatalf("expected ErrFailed, got err=%v rep=%+v", err, rep)
@@ -278,6 +292,7 @@ func TestGateJudgeCrossFamily(t *testing.T) {
 	})
 
 	t.Run("stale verify.stamp on main notes head mismatch instead of ok=true", func(t *testing.T) {
+		t.Parallel()
 		repo2 := initTestGoRepo(t)
 		wt2 := addWorktreeBranch(t, repo2, "feat-stale-stamp")
 		writeFile(t, filepath.Join(wt2, "pkg", "mul.go"), "package pkg\n\nfunc Mul(a, b int) int { return a * b }\n")
@@ -321,17 +336,19 @@ func TestGateJudgeCrossFamily(t *testing.T) {
 			"  exit 0\n" +
 			"fi\n" +
 			"exit 1\n"
-		if err := os.WriteFile(filepath.Join(binDir, "agy"), []byte(script), 0o755); err != nil {
+		agyPath := filepath.Join(binDir, "agy")
+		if err := os.WriteFile(agyPath, []byte(script), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 
 		rep, err := Gate(ctx, GateOptions{
-			Dir:    repo2,
-			Target: wt2,
-			Home:   home,
-			Lease:  []string{"pkg/**"},
-			Judge:  "Mul returns a * b",
+			Dir:      repo2,
+			Target:   wt2,
+			Home:     home,
+			RealHome: realHome,
+			AgyPath:  agyPath,
+			Lease:    []string{"pkg/**"},
+			Judge:    "Mul returns a * b",
 		})
 		if err != nil || !rep.OK {
 			t.Fatalf("Gate with stale main stamp failed: err=%v rep=%+v", err, rep)
@@ -339,11 +356,13 @@ func TestGateJudgeCrossFamily(t *testing.T) {
 
 		var gotReq JudgeRequest
 		rep2, err := Gate(ctx, GateOptions{
-			Dir:    repo2,
-			Target: wt2,
-			Home:   home,
-			Lease:  []string{"pkg/**"},
-			Judge:  "Mul returns a * b",
+			Dir:      repo2,
+			Target:   wt2,
+			Home:     home,
+			RealHome: realHome,
+			AgyPath:  agyPath,
+			Lease:    []string{"pkg/**"},
+			Judge:    "Mul returns a * b",
 			JudgeRunner: func(_ context.Context, req JudgeRequest) (JudgeResult, error) {
 				gotReq = req
 				return JudgeResult{Model: "claude-opus-5-5-high", Verdict: "PASS", Reason: "ok"}, nil
@@ -363,6 +382,7 @@ func TestGateJudgeCrossFamily(t *testing.T) {
 	})
 
 	t.Run("denied_actions envelope surfaces disallowed tool and stderr", func(t *testing.T) {
+		t.Parallel()
 		home := t.TempDir()
 		binDir := filepath.Join(t.TempDir(), "bin")
 		if err := os.MkdirAll(binDir, 0o755); err != nil {
@@ -384,17 +404,19 @@ func TestGateJudgeCrossFamily(t *testing.T) {
 			"  exit 0\n" +
 			"fi\n" +
 			"exit 1\n"
-		if err := os.WriteFile(filepath.Join(binDir, "agy"), []byte(script), 0o755); err != nil {
+		agyPath := filepath.Join(binDir, "agy")
+		if err := os.WriteFile(agyPath, []byte(script), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 
 		rep, err := Gate(ctx, GateOptions{
-			Dir:    repo,
-			Target: wt,
-			Home:   home,
-			Lease:  []string{"pkg/**"},
-			Judge:  "Mul exists",
+			Dir:      repo,
+			Target:   wt,
+			Home:     home,
+			RealHome: realHome,
+			AgyPath:  agyPath,
+			Lease:    []string{"pkg/**"},
+			Judge:    "Mul exists",
 		})
 		if !errors.Is(err, ErrFailed) || rep.OK {
 			t.Fatalf("expected ErrFailed, got err=%v rep=%+v", err, rep)
@@ -433,6 +455,7 @@ func TestGatePackageDeps(t *testing.T) {
 }
 
 func TestGateJudgeTruncationAndHomeValidation(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	repo := initTestGoRepo(t)
 	wt := addWorktreeBranch(t, repo, "feat-judge-big")
@@ -448,10 +471,18 @@ func TestGateJudgeTruncationAndHomeValidation(t *testing.T) {
 	runGit(t, wt, "commit", "-m", "add >140 KiB utf8 diff")
 
 	t.Run("empty Home returns ErrRefused without reading HOME env (IN90)", func(t *testing.T) {
-		t.Setenv("HOME", t.TempDir())
+		t.Parallel()
+		decoyHome := t.TempDir()
 		_, err := Gate(ctx, GateOptions{
-			Dir:        repo,
-			Target:     wt,
+			Dir:      repo,
+			Target:   wt,
+			RealHome: decoyHome,
+			Env: func(k string) string {
+				if k == "HOME" {
+					return decoyHome
+				}
+				return ""
+			},
 			MaxLines:   5000,
 			Judge:      "big diff ok",
 			JudgeModel: "explicit-judge",
@@ -466,27 +497,18 @@ func TestGateJudgeTruncationAndHomeValidation(t *testing.T) {
 	})
 
 	t.Run("refuses >140 KiB diff at preflight before JudgeExecFunc or RecordVerdict", func(t *testing.T) {
+		t.Parallel()
 		home := t.TempDir()
 		binDir := filepath.Join(t.TempDir(), "bin")
-		writeFakeGateAgy(t, binDir, "claude-opus-5-5-high\tClaude\n", "", `{"verdict":"PASS","reason":"ok"}`)
-		t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
-
-		orig := isolate.JudgeExecFunc
-		t.Cleanup(func() { isolate.JudgeExecFunc = orig })
-
-		execCalls := 0
-		isolate.JudgeExecFunc = func(_ context.Context, _ isolate.JudgeExecOptions) (isolate.JudgeExecOutput, error) {
-			execCalls++
-			return isolate.JudgeExecOutput{
-				Stdout: `{"conversation_id":"c1","status":"SUCCESS","structured_output":{"verdict":"PASS","reason":"checked"}}`,
-			}, nil
-		}
+		agyPath := writeFakeGateAgy(t, binDir, "claude-opus-5-5-high\tClaude\n", "", `{"verdict":"PASS","reason":"ok"}`)
 
 		verdicts := 0
 		_, err := Gate(ctx, GateOptions{
 			Dir:        repo,
 			Target:     wt,
 			Home:       home,
+			RealHome:   t.TempDir(),
+			AgyPath:    agyPath,
 			MaxLines:   5000,
 			Judge:      "big diff ok",
 			JudgeModel: "explicit-judge",
@@ -495,15 +517,12 @@ func TestGateJudgeTruncationAndHomeValidation(t *testing.T) {
 				return nil
 			},
 		})
-		if !errors.Is(err, ErrRefused) {
-			t.Fatalf("expected ErrRefused for >140 KiB diff, got %v", err)
+		if !errors.Is(err, ErrRefused) || errors.Is(err, isolate.ErrNoAuthToken) {
+			t.Fatalf("expected ErrRefused for >140 KiB diff before JudgeExecFunc, got %v", err)
 		}
 		msg := err.Error()
 		if !strings.Contains(msg, "96 KiB") || !strings.Contains(msg, "split") || !strings.Contains(msg, "review") {
 			t.Fatalf("expected actionable 96 KiB split/review refusal, got %q", msg)
-		}
-		if execCalls != 0 {
-			t.Fatalf("isolate.JudgeExecFunc called %d times, want 0", execCalls)
 		}
 		if verdicts != 0 {
 			t.Fatalf("RecordVerdict called %d times, want 0", verdicts)
@@ -511,52 +530,47 @@ func TestGateJudgeTruncationAndHomeValidation(t *testing.T) {
 	})
 
 	t.Run("small diff leaves DiffTruncated false and oversized criterion refuses before JudgeExecFunc", func(t *testing.T) {
-		wtSmall := addWorktreeBranch(t, repo, "feat-judge-small")
+		t.Parallel()
+		repoSmall := initTestGoRepo(t)
+		wtSmall := addWorktreeBranch(t, repoSmall, "feat-judge-small")
 		writeFile(t, filepath.Join(wtSmall, "pkg", "small.go"), "package pkg\n")
 		runGit(t, wtSmall, "add", "pkg/small.go")
 		runGit(t, wtSmall, "commit", "-m", "small")
 
 		home := t.TempDir()
-		binDir := filepath.Join(t.TempDir(), "bin")
-		writeFakeGateAgy(t, binDir, "claude-opus-5-5-high\tClaude\n", "", `{"verdict":"PASS","reason":"ok"}`)
-		t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
-
-		orig := isolate.JudgeExecFunc
-		t.Cleanup(func() { isolate.JudgeExecFunc = orig })
-
-		called := false
-		isolate.JudgeExecFunc = func(_ context.Context, _ isolate.JudgeExecOptions) (isolate.JudgeExecOutput, error) {
-			called = true
-			return isolate.JudgeExecOutput{
-				Stdout: `{"conversation_id":"c1","status":"SUCCESS","structured_output":{"verdict":"PASS","reason":"ok"}}`,
-			}, nil
-		}
+		realHome := t.TempDir()
+		stageFakeJudgeAuth(t, realHome)
+		agyPath := writeFakeIntentAgy(t, "claude-opus-5-5-high\tClaude\n", "", `{"conversation_id":"c1","status":"SUCCESS","structured_output":{"verdict":"PASS","reason":"ok"}}`)
 
 		rep, err := Gate(ctx, GateOptions{
-			Dir:        repo,
+			Dir:        repoSmall,
 			Target:     wtSmall,
 			Home:       home,
+			RealHome:   realHome,
+			AgyPath:    agyPath,
 			Judge:      "small ok",
 			JudgeModel: "explicit-judge",
 		})
-		if err != nil || !rep.OK || rep.DiffTruncated || !called {
-			t.Fatalf("small diff failed: err=%v rep=%+v called=%v", err, rep, called)
+		if err != nil || !rep.OK || rep.DiffTruncated || rep.JudgeVerdict != "PASS" {
+			t.Fatalf("small diff failed: err=%v rep=%+v", err, rep)
 		}
 
-		called = false
 		_, err = Gate(ctx, GateOptions{
-			Dir:        repo,
+			Dir:        repoSmall,
 			Target:     wtSmall,
 			Home:       home,
+			RealHome:   t.TempDir(),
+			AgyPath:    agyPath,
 			Judge:      strings.Repeat("c", maxGateJudgePromptBytes),
 			JudgeModel: "explicit-judge",
 		})
-		if !errors.Is(err, ErrRefused) || called {
-			t.Fatalf("expected ErrRefused before JudgeExecFunc on oversized prompt, err=%v called=%v", err, called)
+		if !errors.Is(err, ErrRefused) || errors.Is(err, isolate.ErrNoAuthToken) {
+			t.Fatalf("expected ErrRefused before JudgeExecFunc on oversized prompt, err=%v", err)
 		}
 	})
 
 	t.Run("truncateUTF8Newline aligns multi-byte runes and newlines", func(t *testing.T) {
+		t.Parallel()
 		raw := []byte("alpha\n€€🚀\nomega\n")
 		// Cut inside the 4-byte 🚀 rune (starts at index 12: "alpha\n" (6) + "€€" (6) = 12).
 		got := truncateUTF8Newline(raw, 14)
@@ -636,27 +650,19 @@ func makeExactDiffWorktree(t *testing.T, repo, branch string, targetDiffBytes in
 }
 
 func TestGateJudgeOversizedDiffPreflight(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
-	repo := initTestGoRepo(t)
-	home := t.TempDir()
-	binDir := filepath.Join(t.TempDir(), "bin")
-	writeFakeGateAgy(t, binDir, "claude-opus-5-5-high\tClaude\n", "", `{"verdict":"PASS","reason":"ok"}`)
-	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 
 	t.Run("diff over 96 KiB refuses before JudgeRunner, isolate.JudgeExecFunc, and RecordVerdict", func(t *testing.T) {
+		t.Parallel()
+		repo := initTestGoRepo(t)
+		home := t.TempDir()
+		agyPath := writeFakeGateAgy(t, filepath.Join(t.TempDir(), "bin"), "claude-opus-5-5-high\tClaude\n", "", `{"verdict":"PASS","reason":"ok"}`)
 		wtOver := makeExactDiffWorktree(t, repo, "feat-diff-over", maxGateJudgeDiffBytes+1)
-
-		origExec := isolate.JudgeExecFunc
-		t.Cleanup(func() { isolate.JudgeExecFunc = origExec })
-		execCalls := 0
-		isolate.JudgeExecFunc = func(_ context.Context, _ isolate.JudgeExecOptions) (isolate.JudgeExecOutput, error) {
-			execCalls++
-			return isolate.JudgeExecOutput{}, nil
-		}
 
 		runnerCalls, verdictCalls := 0, 0
 		_, err := Gate(ctx, GateOptions{
-			Dir: repo, Target: wtOver, Home: home, MaxLines: 5000,
+			Dir: repo, Target: wtOver, Home: home, RealHome: t.TempDir(), AgyPath: agyPath, MaxLines: 5000,
 			Judge: "check oversized", JudgeModel: "explicit-judge",
 			JudgeRunner: func(_ context.Context, _ JudgeRequest) (JudgeResult, error) {
 				runnerCalls++
@@ -674,29 +680,33 @@ func TestGateJudgeOversizedDiffPreflight(t *testing.T) {
 		if !strings.Contains(msg, "96 KiB") || !strings.Contains(msg, "split") || !strings.Contains(msg, "review") {
 			t.Fatalf("unexpected refusal message %q", msg)
 		}
-		if runnerCalls != 0 || execCalls != 0 || verdictCalls != 0 {
-			t.Fatalf("expected 0 runner/exec/verdict calls, got runner=%d exec=%d verdict=%d", runnerCalls, execCalls, verdictCalls)
+		if runnerCalls != 0 || verdictCalls != 0 {
+			t.Fatalf("expected 0 runner/verdict calls, got runner=%d verdict=%d", runnerCalls, verdictCalls)
 		}
 
 		// Also verify default isolate.JudgeExecFunc path without custom JudgeRunner.
 		_, err = Gate(ctx, GateOptions{
-			Dir: repo, Target: wtOver, Home: home, MaxLines: 5000,
+			Dir: repo, Target: wtOver, Home: home, RealHome: t.TempDir(), AgyPath: agyPath, MaxLines: 5000,
 			Judge: "check oversized default", JudgeModel: "explicit-judge",
 			RecordVerdict: func(JudgeVerdictRecord) error {
 				verdictCalls++
 				return nil
 			},
 		})
-		if !errors.Is(err, ErrRefused) || execCalls != 0 || verdictCalls != 0 {
-			t.Fatalf("default isolate path: err=%v execCalls=%d verdictCalls=%d", err, execCalls, verdictCalls)
+		if !errors.Is(err, ErrRefused) || errors.Is(err, isolate.ErrNoAuthToken) || verdictCalls != 0 {
+			t.Fatalf("default isolate path: err=%v verdictCalls=%d", err, verdictCalls)
 		}
 	})
 
 	t.Run("diff exactly 96 KiB succeeds normally", func(t *testing.T) {
+		t.Parallel()
+		repo := initTestGoRepo(t)
+		home := t.TempDir()
+		agyPath := writeFakeGateAgy(t, filepath.Join(t.TempDir(), "bin"), "claude-opus-5-5-high\tClaude\n", "", `{"verdict":"PASS","reason":"ok"}`)
 		wtExact := makeExactDiffWorktree(t, repo, "feat-diff-exact", maxGateJudgeDiffBytes)
 		runnerCalls, verdictCalls := 0, 0
 		rep, err := Gate(ctx, GateOptions{
-			Dir: repo, Target: wtExact, Home: home, MaxLines: 5000,
+			Dir: repo, Target: wtExact, Home: home, RealHome: t.TempDir(), AgyPath: agyPath, MaxLines: 5000,
 			Judge: "check exact 96 KiB", JudgeModel: "explicit-judge",
 			JudgeRunner: func(_ context.Context, req JudgeRequest) (JudgeResult, error) {
 				runnerCalls++
@@ -720,6 +730,7 @@ func TestGateJudgeOversizedDiffPreflight(t *testing.T) {
 }
 
 func TestGateJudgeOversizedDiffRefusesBeforeModelResolution(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	repo := initTestGoRepo(t)
 	wtOver := makeExactDiffWorktree(t, repo, "feat-diff-over-preflight", maxGateJudgeDiffBytes+1)
@@ -734,14 +745,14 @@ func TestGateJudgeOversizedDiffRefusesBeforeModelResolution(t *testing.T) {
 	if err := os.MkdirAll(binDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
+	agyPath := filepath.Join(binDir, "agy")
 	script := "#!/bin/sh\necho called > " + shSingleQuote(marker) + "\nexit 99\n"
-	if err := os.WriteFile(filepath.Join(binDir, "agy"), []byte(script), 0o755); err != nil {
+	if err := os.WriteFile(agyPath, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 
 	_, err = EvaluateJudge(ctx, GateOptions{
-		Dir: repo, Target: wtOver, Home: home, Judge: "check oversized before pool lookup",
+		Dir: repo, Target: wtOver, Home: home, RealHome: t.TempDir(), AgyPath: agyPath, Judge: "check oversized before pool lookup",
 	}, tgt)
 	if !errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), "96 KiB") {
 		t.Fatalf("expected 96 KiB ErrRefused before model resolution, got %v", err)
@@ -768,6 +779,7 @@ func stageFakeJudgeAuth(t *testing.T, realHome string) string {
 }
 
 func TestV910GateRelayIsolateAndWorkflows(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	repo := initTestGoRepo(t)
 	wt := addWorktreeBranch(t, repo, "feat-v910-gate")
@@ -776,8 +788,8 @@ func TestV910GateRelayIsolateAndWorkflows(t *testing.T) {
 	runGit(t, wt, "commit", "-m", "add V910")
 
 	t.Run("F-030 missing auth fails fast with ErrRefused and zero verdict rows", func(t *testing.T) {
+		t.Parallel()
 		realHome := t.TempDir()
-		t.Setenv("HOME", realHome)
 		home := t.TempDir()
 		binDir := filepath.Join(t.TempDir(), "bin")
 		marker := filepath.Join(t.TempDir(), "agy-spawned")
@@ -789,10 +801,10 @@ func TestV910GateRelayIsolateAndWorkflows(t *testing.T) {
 			"if [ \"$1\" = \"models\" ]; then printf '%s' " + shSingleQuote(modelsText) + "; exit 0; fi\n" +
 			"if [ \"$1\" = \"-p\" ] && [ \"$2\" = \"/usage\" ]; then printf 'Claude and GPT models\\tWeekly Limit Remaining\\t50%%\\tx\\nClaude and GPT models\\tFive Hour Limit Remaining\\t70%%\\tx\\n'; exit 0; fi\n" +
 			"echo ran > " + shSingleQuote(marker) + "\nsleep 10\n"
-		if err := os.WriteFile(filepath.Join(binDir, "agy"), []byte(script), 0o755); err != nil {
+		agyPath := filepath.Join(binDir, "agy")
+		if err := os.WriteFile(agyPath, []byte(script), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 
 		var recorded []JudgeVerdictRecord
 		start := time.Now()
@@ -800,6 +812,8 @@ func TestV910GateRelayIsolateAndWorkflows(t *testing.T) {
 			Dir:           repo,
 			Target:        wt,
 			Home:          home,
+			RealHome:      realHome,
+			AgyPath:       agyPath,
 			Lease:         []string{"pkg/**"},
 			Judge:         "V910 returns 910",
 			JudgeModel:    "claude-opus-5-5-high",
@@ -835,6 +849,7 @@ func TestV910GateRelayIsolateAndWorkflows(t *testing.T) {
 			Target:        wt,
 			Home:          t.TempDir(),
 			RealHome:      symHome,
+			AgyPath:       agyPath,
 			Lease:         []string{"pkg/**"},
 			Judge:         "V910 returns 910",
 			JudgeModel:    "claude-opus-5-5-high",
@@ -846,8 +861,8 @@ func TestV910GateRelayIsolateAndWorkflows(t *testing.T) {
 	})
 
 	t.Run("F-030 explicit RealHome threads into isolate.JudgeExecOptions and passes with regular auth", func(t *testing.T) {
+		t.Parallel()
 		decoyHome := t.TempDir()
-		t.Setenv("HOME", decoyHome)
 		explicitReal := t.TempDir()
 		stageFakeJudgeAuth(t, explicitReal)
 		home := t.TempDir()
@@ -861,17 +876,24 @@ func TestV910GateRelayIsolateAndWorkflows(t *testing.T) {
 		if err := os.MkdirAll(binDir, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(binDir, "agy"), []byte(script), 0o755); err != nil {
+		agyPath := filepath.Join(binDir, "agy")
+		if err := os.WriteFile(agyPath, []byte(script), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 
 		var recorded []JudgeVerdictRecord
 		rep, err := Gate(ctx, GateOptions{
-			Dir:             repo,
-			Target:          wt,
-			Home:            home,
-			RealHome:        explicitReal,
+			Dir:      repo,
+			Target:   wt,
+			Home:     home,
+			RealHome: explicitReal,
+			AgyPath:  agyPath,
+			Env: func(k string) string {
+				if k == "HOME" {
+					return decoyHome
+				}
+				return ""
+			},
 			Lease:           []string{"pkg/**"},
 			Judge:           "V910 returns 910",
 			JudgeModel:      "claude-opus-5-5-high",
@@ -888,7 +910,7 @@ func TestV910GateRelayIsolateAndWorkflows(t *testing.T) {
 	})
 
 	t.Run("F-033 LandReport.Detail populated on gate, verify, conflict, and refusal failures", func(t *testing.T) {
-		stubFakeGoTools(t, true)
+		t.Parallel()
 		landRepo := initTestGoRepo(t)
 		home := t.TempDir()
 
@@ -941,6 +963,7 @@ func TestV910GateRelayIsolateAndWorkflows(t *testing.T) {
 	})
 
 	t.Run("F-033 lease refuses patterns matching .agents/trail.jsonl while allowing safe globs", func(t *testing.T) {
+		t.Parallel()
 		for _, bad := range []string{
 			".agents/trail.jsonl",
 			"./.agents/trail.jsonl",
@@ -968,9 +991,9 @@ func TestV910GateRelayIsolateAndWorkflows(t *testing.T) {
 }
 
 func TestGateJudgeWorkerModelCallerCrossSubfamily(t *testing.T) {
+	t.Parallel()
 	realHome := t.TempDir()
 	stageFakeJudgeAuth(t, realHome)
-	t.Setenv("HOME", realHome)
 	ctx := context.Background()
 	repo := initTestGoRepo(t)
 	wt := addWorktreeBranch(t, repo, "feat-subfamily-judge")
@@ -990,20 +1013,25 @@ func TestGateJudgeWorkerModelCallerCrossSubfamily(t *testing.T) {
 		"claude-opus-5-5-high\tClaude Opus 5.5 (High)\n"
 	usageText := "Gemini Models\tWeekly Limit Remaining\t80%\tx\nGemini Models\tFive Hour Limit Remaining\t90%\tx\n"
 	binDir := filepath.Join(t.TempDir(), "bin")
-	writeFakeGateAgy(t, binDir, modelsText, usageText, `{"verdict":"PASS","reason":"ok"}`)
-	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	agyPath := writeFakeGateAgy(t, binDir, modelsText, usageText, `{"verdict":"PASS","reason":"ok"}`)
 
 	rep1, err := Gate(ctx, GateOptions{
-		Dir: repo, Target: wt, Home: home, Lease: []string{"pkg/**"},
+		Dir: repo, Target: wt, Home: home, RealHome: realHome, AgyPath: agyPath, Lease: []string{"pkg/**"},
 		Judge: "Mul returns a*b", WorkerModel: "gemini-4-carbon-high",
 	})
 	if err != nil || rep1.JudgeModel != "gemini-4-argon-high" {
 		t.Fatalf("carbon worker -> judge = (%q, %v), want gemini-4-argon-high", rep1.JudgeModel, err)
 	}
 
-	t.Setenv("FYR_WORKER_MODEL", "gemini-4-argon-high")
 	rep2, err := Gate(ctx, GateOptions{
-		Dir: repo, Target: wt, Home: home, Lease: []string{"pkg/**"},
+		Dir: repo, Target: wt, Home: home, RealHome: realHome, AgyPath: agyPath,
+		Env: func(k string) string {
+			if k == "FYR_WORKER_MODEL" {
+				return "gemini-4-argon-high"
+			}
+			return ""
+		},
+		Lease: []string{"pkg/**"},
 		Judge: "Mul returns a*b",
 	})
 	if err != nil || rep2.JudgeModel != "gemini-4-carbon-high" {
@@ -1012,6 +1040,7 @@ func TestGateJudgeWorkerModelCallerCrossSubfamily(t *testing.T) {
 }
 
 func TestGateJudgeEnforcesPolicy(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	repo := initTestGoRepo(t)
 	wt := addWorktreeBranch(t, repo, "feat-judge-policy")
@@ -1070,9 +1099,11 @@ func TestGateJudgeEnforcesPolicy(t *testing.T) {
 }
 
 func TestGateJudgeContractsBundlingAndPromptBudget(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 
 	t.Run("extract changed paths filters traversal scratch and dev null", func(t *testing.T) {
+		t.Parallel()
 		diff := strings.Join([]string{
 			"diff --git a/pkg/add.go b/pkg/add.go",
 			"--- a/pkg/add.go",
@@ -1095,6 +1126,7 @@ func TestGateJudgeContractsBundlingAndPromptBudget(t *testing.T) {
 	})
 
 	t.Run("indexed repo bundles AST contracts SPEC and ADR in EvaluateJudge and panelPrepareBaseRequest", func(t *testing.T) {
+		t.Parallel()
 		repo := initTestGoRepo(t)
 		home := t.TempDir()
 		writeFile(t, filepath.Join(repo, ".gitignore"), ".agents/scratch/*\n")
@@ -1172,6 +1204,7 @@ func TestGateJudgeContractsBundlingAndPromptBudget(t *testing.T) {
 	})
 
 	t.Run("unindexed repo fails open without creating search.db", func(t *testing.T) {
+		t.Parallel()
 		repo := initTestGoRepo(t)
 		home := t.TempDir()
 		wt := addWorktreeBranch(t, repo, "feat-unindexed")
@@ -1198,6 +1231,7 @@ func TestGateJudgeContractsBundlingAndPromptBudget(t *testing.T) {
 	})
 
 	t.Run("redacts secrets caps at 8 KiB and honors 120 KiB prompt budget with shrinkage", func(t *testing.T) {
+		t.Parallel()
 		fakeTok := strings.Join([]string{"gh", "p_"}, "") + strings.Repeat("a1b2c3d4", 5)
 		hugeContracts := "tok=" + fakeTok + "\n" + strings.Repeat("func ContractLine() {}\n", 600)
 		bigDiff := strings.Repeat("+func diffLine() {}\n", 6100) // ~122 KiB raw diff
@@ -1336,6 +1370,7 @@ func TestJudgeContractsCleanPathSinglePrefixAndCleanBeforeScratch(t *testing.T) 
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			if got := judgeContractsCleanPath(tc.raw, tc.stripAB); got != tc.want {
 				t.Fatalf("judgeContractsCleanPath(%q, %v) = %q, want %q", tc.raw, tc.stripAB, got, tc.want)
 			}
@@ -1379,9 +1414,9 @@ func TestBuildGateJudgePromptAndStrictVerdictGuards(t *testing.T) {
 }
 
 func TestGateJudgeParseErrorFallbackAndNoRetryOnDeniedActions(t *testing.T) {
+	t.Parallel()
 	realHome := t.TempDir()
 	stageFakeJudgeAuth(t, realHome)
-	t.Setenv("HOME", realHome)
 	ctx := context.Background()
 	repo := initTestGoRepo(t)
 	wt := addWorktreeBranch(t, repo, "feat-judge-err-fb")
@@ -1397,13 +1432,35 @@ func TestGateJudgeParseErrorFallbackAndNoRetryOnDeniedActions(t *testing.T) {
 		"Claude and GPT models\tWeekly Limit Remaining\t50%\tx\n" +
 		"Claude and GPT models\tFive Hour Limit Remaining\t70%\tx\n"
 
-	setupAgy := func(t *testing.T) string {
+	setupAgy := func(t *testing.T) (string, string) {
 		t.Helper()
 		home := t.TempDir()
 		binDir := filepath.Join(t.TempDir(), "bin")
-		writeFakeGateAgy(t, binDir, modelsText, healthyUsage, `{"verdict":"PASS","reason":"unused"}`)
-		t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
-		return home
+		agyPath := writeFakeGateAgy(t, binDir, modelsText, healthyUsage, `{"verdict":"PASS","reason":"unused"}`)
+		return home, agyPath
+	}
+
+	writeModelRoutedAgy := func(t *testing.T, primaryOut, altOut string) string {
+		t.Helper()
+		binDir := filepath.Join(t.TempDir(), "bin")
+		if err := os.MkdirAll(binDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		agyPath := filepath.Join(binDir, "agy")
+		script := "#!/bin/sh\n" +
+			"if [ \"$1\" = \"models\" ]; then printf '%s' " + shSingleQuote(modelsText) + "; exit 0; fi\n" +
+			"if [ \"$1\" = \"-p\" ] && [ \"$2\" = \"/usage\" ]; then printf '%s' " + shSingleQuote(healthyUsage) + "; exit 0; fi\n" +
+			"if [ \"$1\" = \"-p\" ]; then\n" +
+			"  case \"$*\" in\n" +
+			"    *claude-opus-5-5-high*) printf '%s\\n' " + shSingleQuote(primaryOut) + "; exit 0 ;;\n" +
+			"    *) printf '%s\\n' " + shSingleQuote(altOut) + "; exit 0 ;;\n" +
+			"  esac\n" +
+			"fi\n" +
+			"exit 1\n"
+		if err := os.WriteFile(agyPath, []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		return agyPath
 	}
 
 	twoSeatPanel := func(primary, alt string, calls *int, gotOpts *models.ResolveRoleOptions, gotSeats *int) func(context.Context, models.ResolveRoleOptions, int, []string) (models.PanelPickResult, error) {
@@ -1425,7 +1482,8 @@ func TestGateJudgeParseErrorFallbackAndNoRetryOnDeniedActions(t *testing.T) {
 	}
 
 	t.Run("parse error falls back once to alternate seat and passes", func(t *testing.T) {
-		home := setupAgy(t)
+		t.Parallel()
+		home, agyPath := setupAgy(t)
 		var runnerCalls, panelCalls, gotSeats int
 		var gotPanelOpts models.ResolveRoleOptions
 		var gotModels []string
@@ -1435,6 +1493,8 @@ func TestGateJudgeParseErrorFallbackAndNoRetryOnDeniedActions(t *testing.T) {
 			Dir:           repo,
 			Target:        wt,
 			Home:          home,
+			RealHome:      realHome,
+			AgyPath:       agyPath,
 			Lease:         []string{"pkg/**"},
 			Judge:         "Mul returns a * b",
 			WorkerModel:   "gemini-4-neon-high",
@@ -1474,7 +1534,8 @@ func TestGateJudgeParseErrorFallbackAndNoRetryOnDeniedActions(t *testing.T) {
 	})
 
 	t.Run("fallback also errors fails closed with ERROR and judge-infra", func(t *testing.T) {
-		home := setupAgy(t)
+		t.Parallel()
+		home, agyPath := setupAgy(t)
 		var runnerCalls, panelCalls int
 		var recorded []JudgeVerdictRecord
 
@@ -1482,6 +1543,8 @@ func TestGateJudgeParseErrorFallbackAndNoRetryOnDeniedActions(t *testing.T) {
 			Dir:           repo,
 			Target:        wt,
 			Home:          home,
+			RealHome:      realHome,
+			AgyPath:       agyPath,
 			Lease:         []string{"pkg/**"},
 			Judge:         "Mul returns a * b",
 			PanelResolver: twoSeatPanel("claude-opus-5-5-high", "gemini-4-argon-high", &panelCalls, nil, nil),
@@ -1515,13 +1578,16 @@ func TestGateJudgeParseErrorFallbackAndNoRetryOnDeniedActions(t *testing.T) {
 	})
 
 	t.Run("explicit JudgeModel skips fallback and returns ERROR with judge-infra", func(t *testing.T) {
-		home := setupAgy(t)
+		t.Parallel()
+		home, agyPath := setupAgy(t)
 		var runnerCalls, panelCalls int
 
 		rep, err := Gate(ctx, GateOptions{
 			Dir:        repo,
 			Target:     wt,
 			Home:       home,
+			RealHome:   realHome,
+			AgyPath:    agyPath,
 			Lease:      []string{"pkg/**"},
 			Judge:      "Mul returns a * b",
 			JudgeModel: "gemini-4-carbon-high",
@@ -1549,15 +1615,18 @@ func TestGateJudgeParseErrorFallbackAndNoRetryOnDeniedActions(t *testing.T) {
 	})
 
 	t.Run("ErrJudgeDeniedActions never retries and remains FAIL with check judge", func(t *testing.T) {
-		home := setupAgy(t)
+		t.Parallel()
+		home, agyPath := setupAgy(t)
 		var runnerCalls, panelCalls int
 
 		rep, err := Gate(ctx, GateOptions{
-			Dir:    repo,
-			Target: wt,
-			Home:   home,
-			Lease:  []string{"pkg/**"},
-			Judge:  "Mul returns a * b",
+			Dir:      repo,
+			Target:   wt,
+			Home:     home,
+			RealHome: realHome,
+			AgyPath:  agyPath,
+			Lease:    []string{"pkg/**"},
+			Judge:    "Mul returns a * b",
 			PanelResolver: func(context.Context, models.ResolveRoleOptions, int, []string) (models.PanelPickResult, error) {
 				panelCalls++
 				return models.PanelPickResult{}, errors.New("PanelResolver must not be called on ErrJudgeDeniedActions")
@@ -1581,24 +1650,22 @@ func TestGateJudgeParseErrorFallbackAndNoRetryOnDeniedActions(t *testing.T) {
 		}
 
 		// Also verify isolated exec path with denied_actions envelope never retries.
-		orig := isolate.JudgeExecFunc
-		t.Cleanup(func() { isolate.JudgeExecFunc = orig })
-		execCalls := 0
-		isolate.JudgeExecFunc = func(_ context.Context, _ isolate.JudgeExecOptions) (isolate.JudgeExecOutput, error) {
-			execCalls++
-			return isolate.JudgeExecOutput{
-				Stdout: `{"conversation_id":"c-den","status":"SUCCESS","structured_output":{"verdict":"PASS","reason":"ok"},"denied_actions":[{"action":"command","display_name":"Bash"}]}`,
-			}, nil
-		}
+		deniedAgy := writeModelRoutedAgy(
+			t,
+			`{"conversation_id":"c-den","status":"SUCCESS","structured_output":{"verdict":"PASS","reason":"ok"},"denied_actions":[{"action":"command","display_name":"Bash"}]}`,
+			`{"conversation_id":"c-alt","status":"SUCCESS","structured_output":{"verdict":"PASS","reason":"unexpected retry"}}`,
+		)
 		rep2, err2 := Gate(ctx, GateOptions{
-			Dir:    repo,
-			Target: wt,
-			Home:   home,
-			Lease:  []string{"pkg/**"},
-			Judge:  "Mul returns a * b",
+			Dir:      repo,
+			Target:   wt,
+			Home:     home,
+			RealHome: realHome,
+			AgyPath:  deniedAgy,
+			Lease:    []string{"pkg/**"},
+			Judge:    "Mul returns a * b",
 		})
-		if !errors.Is(err2, ErrFailed) || rep2.OK || execCalls != 1 {
-			t.Fatalf("isolated denied_actions: err=%v rep=%+v execCalls=%d, want ErrFailed & 1 call", err2, rep2, execCalls)
+		if !errors.Is(err2, ErrFailed) || rep2.OK || strings.Contains(rep2.JudgeFallback, "parse_error_fallback:") {
+			t.Fatalf("isolated denied_actions: err=%v rep=%+v, want ErrFailed without retry", err2, rep2)
 		}
 		if rep2.JudgeVerdict != "FAIL" || !hasFinding(rep2, "judge", "disallowed tool action") || hasFinding(rep2, "judge-infra", "") {
 			t.Fatalf("isolated denied_actions report = %+v, want FAIL + check=judge", rep2)
@@ -1607,11 +1674,13 @@ func TestGateJudgeParseErrorFallbackAndNoRetryOnDeniedActions(t *testing.T) {
 		// DeniedActions=true on JudgeResult must also force FAIL and skip retry even if runner sent Verdict=ERROR.
 		runnerCalls, panelCalls = 0, 0
 		rep3, err3 := Gate(ctx, GateOptions{
-			Dir:    repo,
-			Target: wt,
-			Home:   home,
-			Lease:  []string{"pkg/**"},
-			Judge:  "Mul returns a * b",
+			Dir:      repo,
+			Target:   wt,
+			Home:     home,
+			RealHome: realHome,
+			AgyPath:  agyPath,
+			Lease:    []string{"pkg/**"},
+			Judge:    "Mul returns a * b",
 			PanelResolver: func(context.Context, models.ResolveRoleOptions, int, []string) (models.PanelPickResult, error) {
 				panelCalls++
 				return models.PanelPickResult{}, errors.New("PanelResolver must not be called on DeniedActions=true")
@@ -1630,15 +1699,18 @@ func TestGateJudgeParseErrorFallbackAndNoRetryOnDeniedActions(t *testing.T) {
 	})
 
 	t.Run("semantic FAIL never retries and remains FAIL with check judge", func(t *testing.T) {
-		home := setupAgy(t)
+		t.Parallel()
+		home, agyPath := setupAgy(t)
 		var runnerCalls, panelCalls int
 
 		rep, err := Gate(ctx, GateOptions{
-			Dir:    repo,
-			Target: wt,
-			Home:   home,
-			Lease:  []string{"pkg/**"},
-			Judge:  "Mul returns a * b",
+			Dir:      repo,
+			Target:   wt,
+			Home:     home,
+			RealHome: realHome,
+			AgyPath:  agyPath,
+			Lease:    []string{"pkg/**"},
+			Judge:    "Mul returns a * b",
 			PanelResolver: func(context.Context, models.ResolveRoleOptions, int, []string) (models.PanelPickResult, error) {
 				panelCalls++
 				return models.PanelPickResult{}, errors.New("PanelResolver must not be called on semantic FAIL")
@@ -1663,14 +1735,17 @@ func TestGateJudgeParseErrorFallbackAndNoRetryOnDeniedActions(t *testing.T) {
 	})
 
 	t.Run("legacy JudgeRunner without PanelResolver skips fallback", func(t *testing.T) {
-		home := setupAgy(t)
+		t.Parallel()
+		home, agyPath := setupAgy(t)
 		runnerCalls := 0
 		rep, err := Gate(ctx, GateOptions{
-			Dir:    repo,
-			Target: wt,
-			Home:   home,
-			Lease:  []string{"pkg/**"},
-			Judge:  "Mul returns a * b",
+			Dir:      repo,
+			Target:   wt,
+			Home:     home,
+			RealHome: realHome,
+			AgyPath:  agyPath,
+			Lease:    []string{"pkg/**"},
+			Judge:    "Mul returns a * b",
 			JudgeRunner: func(_ context.Context, _ JudgeRequest) (JudgeResult, error) {
 				runnerCalls++
 				return JudgeResult{Verdict: "ERROR", Reason: "mock parse error"}, nil
@@ -1685,25 +1760,20 @@ func TestGateJudgeParseErrorFallbackAndNoRetryOnDeniedActions(t *testing.T) {
 	})
 
 	t.Run("isolated judge parse error uses default ResolveRolePanelWithOptions once", func(t *testing.T) {
-		home := setupAgy(t)
-		orig := isolate.JudgeExecFunc
-		t.Cleanup(func() { isolate.JudgeExecFunc = orig })
-
-		var seenModels []string
-		isolate.JudgeExecFunc = func(_ context.Context, eo isolate.JudgeExecOptions) (isolate.JudgeExecOutput, error) {
-			seenModels = append(seenModels, eo.Model)
-			if len(seenModels) == 1 {
-				return isolate.JudgeExecOutput{Stdout: "not valid json"}, nil
-			}
-			return isolate.JudgeExecOutput{
-				Stdout: `{"conversation_id":"c-fb","status":"SUCCESS","structured_output":{"verdict":"PASS","reason":"alt model ok"}}`,
-			}, nil
-		}
+		t.Parallel()
+		home := t.TempDir()
+		fbAgy := writeModelRoutedAgy(
+			t,
+			"not valid json",
+			`{"conversation_id":"c-fb","status":"SUCCESS","structured_output":{"verdict":"PASS","reason":"alt model ok"}}`,
+		)
 
 		rep, err := Gate(ctx, GateOptions{
 			Dir:         repo,
 			Target:      wt,
 			Home:        home,
+			RealHome:    realHome,
+			AgyPath:     fbAgy,
 			Lease:       []string{"pkg/**"},
 			Judge:       "Mul returns a * b",
 			WorkerModel: "gemini-4-neon-high",
@@ -1711,25 +1781,25 @@ func TestGateJudgeParseErrorFallbackAndNoRetryOnDeniedActions(t *testing.T) {
 		if err != nil || !rep.OK {
 			t.Fatalf("isolated parse-error fallback failed: err=%v rep=%+v", err, rep)
 		}
-		if len(seenModels) != 2 || seenModels[0] == seenModels[1] {
-			t.Fatalf("seenModels = %v, want 2 distinct models", seenModels)
-		}
-		if rep.JudgeModel != seenModels[1] || !strings.Contains(rep.JudgeFallback, "parse_error_fallback:"+seenModels[0]) {
-			t.Fatalf("unexpected fallback report: %+v (seen=%v)", rep, seenModels)
+		if rep.JudgeModel == "claude-opus-5-5-high" || !strings.Contains(rep.JudgeFallback, "parse_error_fallback:claude-opus-5-5-high") {
+			t.Fatalf("unexpected fallback report: %+v", rep)
 		}
 	})
 
 	t.Run("canceled parent context skips fallback judge retry", func(t *testing.T) {
-		home := setupAgy(t)
+		t.Parallel()
+		home, agyPath := setupAgy(t)
 		cctx, cancel := context.WithCancel(context.Background())
 		var runnerCalls, panelCalls int
 
 		rep, err := Gate(cctx, GateOptions{
-			Dir:    repo,
-			Target: wt,
-			Home:   home,
-			Lease:  []string{"pkg/**"},
-			Judge:  "Mul returns a * b",
+			Dir:      repo,
+			Target:   wt,
+			Home:     home,
+			RealHome: realHome,
+			AgyPath:  agyPath,
+			Lease:    []string{"pkg/**"},
+			Judge:    "Mul returns a * b",
 			PanelResolver: func(context.Context, models.ResolveRoleOptions, int, []string) (models.PanelPickResult, error) {
 				panelCalls++
 				return models.PanelPickResult{Seats: []models.PanelSeatPick{
@@ -1754,14 +1824,17 @@ func TestGateJudgeParseErrorFallbackAndNoRetryOnDeniedActions(t *testing.T) {
 	})
 
 	t.Run("fallback deduplicates model case-insensitively and preserves seat fallback reason", func(t *testing.T) {
-		home := setupAgy(t)
+		t.Parallel()
+		home, agyPath := setupAgy(t)
 		var modelsSeen []string
 		rep, err := Gate(ctx, GateOptions{
-			Dir:    repo,
-			Target: wt,
-			Home:   home,
-			Lease:  []string{"pkg/**"},
-			Judge:  "Mul returns a * b",
+			Dir:      repo,
+			Target:   wt,
+			Home:     home,
+			RealHome: realHome,
+			AgyPath:  agyPath,
+			Lease:    []string{"pkg/**"},
+			Judge:    "Mul returns a * b",
 			PanelResolver: func(context.Context, models.ResolveRoleOptions, int, []string) (models.PanelPickResult, error) {
 				return models.PanelPickResult{Seats: []models.PanelSeatPick{
 					{Seat: 1, Pick: models.RolePick{Model: "CLAUDE-OPUS-5-5-HIGH"}},
@@ -1788,6 +1861,7 @@ func TestGateJudgeParseErrorFallbackAndNoRetryOnDeniedActions(t *testing.T) {
 	})
 
 	t.Run("isolated judge denied_actions paired with error or non-SUCCESS fails closed without retry", func(t *testing.T) {
+		t.Parallel()
 		for _, tc := range []struct {
 			name   string
 			stdout string
@@ -1802,19 +1876,19 @@ func TestGateJudgeParseErrorFallbackAndNoRetryOnDeniedActions(t *testing.T) {
 			},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
-				home := setupAgy(t)
-				orig := isolate.JudgeExecFunc
-				t.Cleanup(func() { isolate.JudgeExecFunc = orig })
-
-				calls := 0
-				isolate.JudgeExecFunc = func(_ context.Context, _ isolate.JudgeExecOptions) (isolate.JudgeExecOutput, error) {
-					calls++
-					return isolate.JudgeExecOutput{Stdout: tc.stdout}, nil
-				}
+				t.Parallel()
+				home := t.TempDir()
+				deniedAgy := writeModelRoutedAgy(
+					t,
+					tc.stdout,
+					`{"conversation_id":"c-alt","status":"SUCCESS","structured_output":{"verdict":"PASS","reason":"unexpected retry"}}`,
+				)
 				rep, err := Gate(ctx, GateOptions{
 					Dir:         repo,
 					Target:      wt,
 					Home:        home,
+					RealHome:    realHome,
+					AgyPath:     deniedAgy,
 					Lease:       []string{"pkg/**"},
 					Judge:       "Mul returns a * b",
 					WorkerModel: "gemini-4-neon-high",
@@ -1822,13 +1896,237 @@ func TestGateJudgeParseErrorFallbackAndNoRetryOnDeniedActions(t *testing.T) {
 				if !errors.Is(err, ErrFailed) || rep.OK {
 					t.Fatalf("%s: expected ErrFailed, got err=%v rep=%+v", tc.name, err, rep)
 				}
-				if calls != 1 {
-					t.Fatalf("%s: calls=%d, want 1 (must not retry denied_actions)", tc.name, calls)
+				if strings.Contains(rep.JudgeFallback, "parse_error_fallback:") {
+					t.Fatalf("%s: retried denied_actions: fallback=%q", tc.name, rep.JudgeFallback)
 				}
 				if rep.JudgeVerdict != "FAIL" || hasFinding(rep, "judge-infra", "") {
 					t.Fatalf("%s: report = %+v, want FAIL without judge-infra", tc.name, rep)
 				}
 			})
+		}
+	})
+}
+
+func TestGateOptionsAgyPathEnvParallelSeam(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	modelsText := "gemini-4-carbon-high\tGemini 4 Carbon (High)\n" +
+		"gemini-4-argon-high\tGemini 4 Argon (High)\n" +
+		"gemini-4-hydrogen-high\tGemini 4 Hydrogen (High)\n"
+	usageText := "Gemini Models\tWeekly Limit Remaining\t80%\tx\n" +
+		"Gemini Models\tFive Hour Limit Remaining\t90%\tx\n"
+
+	seedCrossSubfamilyHome := func(t *testing.T) string {
+		t.Helper()
+		home := t.TempDir()
+		pol := models.DefaultPolicy()
+		pol.DiversityMode = "cross_subfamily"
+		pol.DisabledFamilies = []string{"anthropic"}
+		if err := models.SavePolicy(home, pol); err != nil {
+			t.Fatalf("SavePolicy: %v", err)
+		}
+		return home
+	}
+
+	envMap := func(m map[string]string) func(string) string {
+		return func(k string) string { return m[k] }
+	}
+
+	t.Run("concurrent isolated GateOptions single judge and panel injection", func(t *testing.T) {
+		t.Parallel()
+		cases := []struct {
+			name        string
+			workerModel string
+			workerSess  string
+			wantModel   string
+			verdictJSON string
+			wantOK      bool
+		}{
+			{
+				name:        "worker-A PASS",
+				workerModel: "gemini-4-carbon-high",
+				workerSess:  "sess-seam-A",
+				wantModel:   "gemini-4-argon-high",
+				verdictJSON: `{"verdict":"PASS","reason":"seam A ok"}`,
+				wantOK:      true,
+			},
+			{
+				name:        "worker-B FAIL",
+				workerModel: "gemini-4-argon-high",
+				workerSess:  "sess-seam-B",
+				wantModel:   "gemini-4-carbon-high",
+				verdictJSON: `{"verdict":"FAIL","reason":"seam B fail"}`,
+				wantOK:      false,
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				repo, wt, _ := setupPanelTestRepo(t, "feat-seam")
+				home := seedCrossSubfamilyHome(t)
+				realHome := t.TempDir()
+				stageFakeJudgeAuth(t, realHome)
+				agyPath := writeFakeGateAgy(t, filepath.Join(t.TempDir(), "bin"), modelsText, usageText, tc.verdictJSON)
+
+				var recorded []JudgeVerdictRecord
+				rep, err := Gate(ctx, GateOptions{
+					Dir:           repo,
+					Target:        wt,
+					Home:          home,
+					RealHome:      realHome,
+					AgyPath:       agyPath,
+					Env:           envMap(map[string]string{"FYR_WORKER_MODEL": tc.workerModel, "FYR_WORKER_SESSION": tc.workerSess}),
+					Lease:         []string{"pkg/**"},
+					Judge:         "Mul returns a * b",
+					RecordVerdict: func(r JudgeVerdictRecord) error { recorded = append(recorded, r); return nil },
+				})
+				if tc.wantOK {
+					if err != nil || !rep.OK {
+						t.Fatalf("Gate PASS failed: err=%v rep=%+v", err, rep)
+					}
+				} else if !errors.Is(err, ErrFailed) || rep.OK {
+					t.Fatalf("Gate FAIL expected ErrFailed, got err=%v rep=%+v", err, rep)
+				}
+				if rep.JudgeModel != tc.wantModel {
+					t.Errorf("JudgeModel = %q, want %q", rep.JudgeModel, tc.wantModel)
+				}
+				if len(recorded) != 1 || recorded[0].WorkerModel != tc.workerModel || recorded[0].WorkerSessionID != tc.workerSess {
+					t.Errorf("unexpected verdict attribution: %+v", recorded)
+				}
+			})
+		}
+
+		t.Run("panel honors AgyPath RealHome and Env", func(t *testing.T) {
+			t.Parallel()
+			repo, wt, _ := setupPanelTestRepo(t, "feat-seam-panel")
+			home := seedCrossSubfamilyHome(t)
+			realHome := t.TempDir()
+			stageFakeJudgeAuth(t, realHome)
+			agyPath := writeFakeGateAgy(t, filepath.Join(t.TempDir(), "bin"), modelsText, usageText, `{"verdict":"PASS","reason":"panel seam ok"}`)
+
+			var recorded []JudgeVerdictRecord
+			rep, err := Gate(ctx, GateOptions{
+				Dir:           repo,
+				Target:        wt,
+				Home:          home,
+				RealHome:      realHome,
+				AgyPath:       agyPath,
+				Env:           envMap(map[string]string{"FYR_WORKER_MODEL": "gemini-4-carbon-high", "FYR_WORKER_SESSION": "sess-panel"}),
+				Lease:         []string{"pkg/**"},
+				Judge:         "Mul returns a * b",
+				JudgePanel:    true,
+				RecordVerdict: func(r JudgeVerdictRecord) error { recorded = append(recorded, r); return nil },
+			})
+			if err != nil || !rep.OK || rep.JudgePanel == nil || rep.JudgePanel.Verdict != "PASS" {
+				t.Fatalf("panel seam failed: err=%v rep=%+v", err, rep)
+			}
+			final := recorded[len(recorded)-1]
+			if final.RowKind != "panel_final" || final.WorkerModel != "gemini-4-carbon-high" || final.WorkerSessionID != "sess-panel" {
+				t.Errorf("panel_final attribution = %+v", final)
+			}
+		})
+
+		t.Run("must-fail missing AgyPath and missing auth RealHome refuse", func(t *testing.T) {
+			t.Parallel()
+			repo, wt, home := setupPanelTestRepo(t, "feat-seam-fail")
+			missingAgy := filepath.Join(t.TempDir(), "no-such-bin", "agy")
+			if _, err := Gate(ctx, GateOptions{
+				Dir: repo, Target: wt, Home: home, RealHome: t.TempDir(), AgyPath: missingAgy,
+				Lease: []string{"pkg/**"}, Judge: "Mul returns a * b",
+			}); !errors.Is(err, ErrRefused) {
+				t.Fatalf("missing AgyPath err = %v, want ErrRefused", err)
+			}
+			agyPath := writeFakeGateAgy(t, filepath.Join(t.TempDir(), "bin"), modelsText, usageText, `{"verdict":"PASS","reason":"unused"}`)
+			if _, err := Gate(ctx, GateOptions{
+				Dir: repo, Target: wt, Home: home, RealHome: t.TempDir(), AgyPath: agyPath,
+				Lease: []string{"pkg/**"}, Judge: "Mul returns a * b", JudgeModel: "gemini-4-carbon-high",
+			}); !errors.Is(err, ErrRefused) || !errors.Is(err, isolate.ErrNoAuthToken) {
+				t.Fatalf("missing auth RealHome err = %v, want ErrRefused+ErrNoAuthToken", err)
+			}
+		})
+	})
+
+	t.Run("concurrent isolated CheckIntentOptions AgyPath RealHome and Env injection", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name        string
+			workerModel string
+			workerSess  string
+			wantModel   string
+		}{
+			{"intent-A", "gemini-4-carbon-high", "intent-sess-A", "gemini-4-argon-high"},
+			{"intent-B", "gemini-4-argon-high", "intent-sess-B", "gemini-4-carbon-high"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				repo := initTestGoRepo(t)
+				writeFile(t, filepath.Join(repo, "main.go"), "package main\nfunc Add(a, b int) int { return a + b + 1 }\nfunc main() {}\n")
+				home := seedCrossSubfamilyHome(t)
+				realHome := t.TempDir()
+				stageFakeJudgeAuth(t, realHome)
+				agyPath := writeFakeIntentAgy(t, modelsText, usageText, `{"conversation_id":"c1","status":"SUCCESS","structured_output":{"verdict":"ALIGNED","confidence":"high","summary":"ok","drifts":[],"course_correction":""}}`)
+
+				var recorded []JudgeVerdictRecord
+				rep, err := CheckIntent(ctx, CheckIntentOptions{
+					Dir:           repo,
+					Home:          home,
+					RealHome:      realHome,
+					AgyPath:       agyPath,
+					Env:           envMap(map[string]string{"FYR_WORKER_MODEL": tc.workerModel, "FYR_WORKER_SESSION": tc.workerSess}),
+					Intent:        "Update Add",
+					Force:         true,
+					RecordVerdict: func(r JudgeVerdictRecord) error { recorded = append(recorded, r); return nil },
+				})
+				if err != nil || !rep.OK || rep.Model != tc.wantModel {
+					t.Fatalf("CheckIntent seam failed: err=%v rep=%+v (want model %s)", err, rep, tc.wantModel)
+				}
+				if len(recorded) != 1 || recorded[0].WorkerModel != tc.workerModel || recorded[0].WorkerSessionID != tc.workerSess {
+					t.Errorf("unexpected intent verdict attribution: %+v", recorded)
+				}
+			})
+		}
+
+		t.Run("must-fail CheckIntent missing AgyPath refuses", func(t *testing.T) {
+			t.Parallel()
+			repo := initTestGoRepo(t)
+			writeFile(t, filepath.Join(repo, "main.go"), "package main\nfunc Add(a, b int) int { return a + b + 1 }\nfunc main() {}\n")
+			missingAgy := filepath.Join(t.TempDir(), "no-agy", "agy")
+			if _, err := CheckIntent(ctx, CheckIntentOptions{
+				Dir: repo, Home: t.TempDir(), RealHome: t.TempDir(), AgyPath: missingAgy,
+				Intent: "Update Add", Force: true,
+			}); !errors.Is(err, ErrRefused) {
+				t.Fatalf("CheckIntent missing AgyPath err = %v, want ErrRefused", err)
+			}
+		})
+	})
+
+	t.Run("clean fallback when AgyPath RealHome and Env are unset", func(t *testing.T) {
+		t.Parallel()
+		// Nil Env falls back to os.Getenv without panicking.
+		if got, want := resolveGateEnv(nil, "PATH"), os.Getenv("PATH"); got != want {
+			t.Errorf("resolveGateEnv(nil, PATH) = %q, want %q", got, want)
+		}
+		// Explicit Env overrides os.Getenv even for empty return.
+		if got := resolveGateEnv(envMap(map[string]string{"FYR_WORKER_MODEL": "m-override"}), "FYR_WORKER_MODEL"); got != "m-override" {
+			t.Errorf("resolveGateEnv(override) = %q, want m-override", got)
+		}
+		// RealHome precedence: explicit RealHome > Env("HOME") > os.UserHomeDir().
+		if got := resolveRealHomeWithEnv("/explicit/home", envMap(map[string]string{"HOME": "/env/home"})); got != "/explicit/home" {
+			t.Errorf("resolveRealHomeWithEnv explicit = %q, want /explicit/home", got)
+		}
+		if got := resolveRealHomeWithEnv("", envMap(map[string]string{"HOME": "/env/home"})); got != "/env/home" {
+			t.Errorf("resolveRealHomeWithEnv env HOME = %q, want /env/home", got)
+		}
+		wantHome, _ := os.UserHomeDir()
+		if got := resolveRealHomeWithEnv("", nil); got != strings.TrimSpace(wantHome) {
+			t.Errorf("resolveRealHomeWithEnv nil = %q, want %q", got, strings.TrimSpace(wantHome))
+		}
+		// Empty AgyPath falls back to exec.LookPath("agy").
+		gotPath, gotErr := resolveGateAgyPath("")
+		wantPath, wantErr := exec.LookPath("agy")
+		if gotPath != wantPath || (gotErr == nil) != (wantErr == nil) {
+			t.Errorf("resolveGateAgyPath('') = (%q, %v), want (%q, %v)", gotPath, gotErr, wantPath, wantErr)
 		}
 	})
 }

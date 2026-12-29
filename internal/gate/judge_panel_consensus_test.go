@@ -13,13 +13,11 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-
-	"github.com/kesokaj/fyr/internal/isolate"
 )
 
 func TestJudgePanelConsensusMatrix(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
-	repo, wt, home := setupPanelTestRepo(t, "feat-panel-matrix")
 	const crit = "Mul returns a * b"
 	sum := sha256.Sum256([]byte(crit))
 	wantHash := hex.EncodeToString(sum[:])
@@ -142,6 +140,8 @@ func TestJudgePanelConsensusMatrix(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			repo, wt, home := setupPanelTestRepo(t, "feat-panel-matrix")
 			var maxRound atomic.Int32
 			var recorded []JudgeVerdictRecord
 			var mu sync.Mutex
@@ -276,6 +276,7 @@ func TestJudgePanelConsensusMatrix(t *testing.T) {
 }
 
 func TestJudgePanelPriorRoundBlockAndPromptBudget(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	repo, wt, home := setupPanelTestRepo(t, "feat-panel-delib")
 
@@ -363,37 +364,39 @@ func TestJudgePanelPriorRoundBlockAndPromptBudget(t *testing.T) {
 }
 
 func TestJudgePanelDeniedActionsAndErrorHandling(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	repo, wt, home := setupPanelTestRepo(t, "feat-panel-denied")
-
-	origExec := isolate.JudgeExecFunc
-	defer func() { isolate.JudgeExecFunc = origExec }()
+	realHome := t.TempDir()
+	stageFakeJudgeAuth(t, realHome)
 
 	binDir := filepath.Join(t.TempDir(), "bin")
-	writeFakeGateAgy(t, binDir, "", "", `{}`)
-	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
-
-	isolate.JudgeExecFunc = func(_ context.Context, opts isolate.JudgeExecOptions) (isolate.JudgeExecOutput, error) {
-		switch opts.Model {
-		case "claude-opus-5-5-high":
-			return isolate.JudgeExecOutput{
-				Stdout: `{"conversation_id":"c1","status":"SUCCESS","structured_output":{"verdict":"PASS","reason":"ok"}}`,
-			}, nil
-		case "gemini-4-carbon-high":
-			return isolate.JudgeExecOutput{
-				Stdout: `{"conversation_id":"c2","status":"SUCCESS","denied_actions":[{"action":"run_command","display_name":"Run Command"}]}`,
-			}, nil
-		default:
-			return isolate.JudgeExecOutput{
-				Stdout:   `not-json`,
-				ExitCode: 1,
-				Stderr:   "boom",
-			}, nil
-		}
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	agyPath := filepath.Join(binDir, "agy")
+	script := "#!/bin/sh\n" +
+		"case \"$*\" in\n" +
+		"  *claude-opus-5-5-high*)\n" +
+		"    printf '%s\\n' " + shSingleQuote(`{"conversation_id":"c1","status":"SUCCESS","structured_output":{"verdict":"PASS","reason":"ok"}}`) + "\n" +
+		"    exit 0\n" +
+		"    ;;\n" +
+		"  *gemini-4-carbon-high*)\n" +
+		"    printf '%s\\n' " + shSingleQuote(`{"conversation_id":"c2","status":"SUCCESS","denied_actions":[{"action":"run_command","display_name":"Run Command"}]}`) + "\n" +
+		"    exit 0\n" +
+		"    ;;\n" +
+		"  *)\n" +
+		"    printf '%s' 'not-json'\n" +
+		"    echo 'boom' >&2\n" +
+		"    exit 1\n" +
+		"    ;;\n" +
+		"esac\n"
+	if err := os.WriteFile(agyPath, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
 	}
 
 	rep, err := Gate(ctx, GateOptions{
-		Dir: repo, Target: wt, Home: home, Lease: []string{"pkg/**"},
+		Dir: repo, Target: wt, Home: home, RealHome: realHome, AgyPath: agyPath, Lease: []string{"pkg/**"},
 		Judge: "Mul ok", JudgePanel: true, PanelConsensus: ConsensusTwoOfThree,
 		PanelResolver: mockPanelResolver(),
 	})
@@ -413,29 +416,38 @@ func TestJudgePanelDeniedActionsAndErrorHandling(t *testing.T) {
 }
 
 func TestJudgePanelDeniedActionsVetoesTwoOfThreePassAndSanitizes(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	repo, wt, home := setupPanelTestRepo(t, "feat-panel-denied-veto")
-
-	origExec := isolate.JudgeExecFunc
-	defer func() { isolate.JudgeExecFunc = origExec }()
-	binDir := filepath.Join(t.TempDir(), "bin")
-	writeFakeGateAgy(t, binDir, "", "", `{}`)
-	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	realHome := t.TempDir()
+	stageFakeJudgeAuth(t, realHome)
 
 	fakeTok := strings.Join([]string{"gh", "p_", "1234567890abcdefghijklmnop"}, "")
-	isolate.JudgeExecFunc = func(_ context.Context, opts isolate.JudgeExecOptions) (isolate.JudgeExecOutput, error) {
-		if opts.Model == "gemini-4-carbon-high" {
-			return isolate.JudgeExecOutput{
-				Stdout: `{"conversation_id":"c2","status":"SUCCESS","structured_output":{"verdict":"PASS","reason":"ok"},"denied_actions":[{"action":"run_command","display_name":"Run \u001b[31m` + fakeTok + `\u001b[0m"}]}`,
-			}, nil
-		}
-		return isolate.JudgeExecOutput{
-			Stdout: `{"conversation_id":"c1","status":"SUCCESS","structured_output":{"verdict":"PASS","reason":"ok"}}`,
-		}, nil
+	deniedOut := `{"conversation_id":"c2","status":"SUCCESS","structured_output":{"verdict":"PASS","reason":"ok"},"denied_actions":[{"action":"run_command","display_name":"Run \u001b[31m` + fakeTok + `\u001b[0m"}]}`
+	passOut := `{"conversation_id":"c1","status":"SUCCESS","structured_output":{"verdict":"PASS","reason":"ok"}}`
+
+	binDir := filepath.Join(t.TempDir(), "bin")
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	agyPath := filepath.Join(binDir, "agy")
+	script := "#!/bin/sh\n" +
+		"case \"$*\" in\n" +
+		"  *gemini-4-carbon-high*)\n" +
+		"    printf '%s\\n' " + shSingleQuote(deniedOut) + "\n" +
+		"    exit 0\n" +
+		"    ;;\n" +
+		"  *)\n" +
+		"    printf '%s\\n' " + shSingleQuote(passOut) + "\n" +
+		"    exit 0\n" +
+		"    ;;\n" +
+		"esac\n"
+	if err := os.WriteFile(agyPath, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
 	}
 
 	rep, err := Gate(ctx, GateOptions{
-		Dir: repo, Target: wt, Home: home, Lease: []string{"pkg/**"},
+		Dir: repo, Target: wt, Home: home, RealHome: realHome, AgyPath: agyPath, Lease: []string{"pkg/**"},
 		Judge: "Mul ok", JudgePanel: true, PanelConsensus: ConsensusTwoOfThree,
 		PanelResolver: mockPanelResolver(),
 	})

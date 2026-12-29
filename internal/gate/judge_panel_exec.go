@@ -7,7 +7,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"os"
 	"strings"
 	"sync"
 	"time"
@@ -166,8 +165,8 @@ func panelEmitVerdictRecords(ctx context.Context, opts GateOptions, tgt gateTarg
 		RepoID:          repoID,
 		Target:          opts.Target,
 		Model:           "panel:" + rep.Consensus,
-		WorkerModel:     firstNonEmptyStr(opts.WorkerModel, os.Getenv("FYR_WORKER_MODEL")),
-		WorkerSessionID: firstNonEmptyStr(opts.WorkerSessionID, os.Getenv("FYR_WORKER_SESSION")),
+		WorkerModel:     firstNonEmptyStr(opts.WorkerModel, resolveGateEnv(opts.Env, "FYR_WORKER_MODEL")),
+		WorkerSessionID: firstNonEmptyStr(opts.WorkerSessionID, resolveGateEnv(opts.Env, "FYR_WORKER_SESSION")),
 		FallbackReason:  fallback,
 		CriterionHash:   critHash,
 		Verdict:         rep.Verdict,

@@ -7,7 +7,7 @@ import (
 )
 
 func TestGateAndLandJudgeWorkerAttributionAndRepoID(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	t.Parallel()
 	ctx := context.Background()
 	repo := initTestGoRepo(t)
 	runGit(t, repo, "remote", "add", "origin", "git@github.com:ExampleOrg/AttrSvc.git")
@@ -26,6 +26,7 @@ func TestGateAndLandJudgeWorkerAttributionAndRepoID(t *testing.T) {
 		Dir:             repo,
 		Branch:          "branch-attr",
 		Home:            home,
+		RealHome:        t.TempDir(),
 		Lease:           []string{"attr.go"},
 		Judge:           "Attr returns 42",
 		JudgeModel:      "claude-opus-5-5-high",
