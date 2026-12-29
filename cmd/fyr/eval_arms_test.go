@@ -18,7 +18,8 @@ import (
 
 // --list in a checkout whose trail holds no suite is a refusal.
 func TestEvalListWithoutSuite(t *testing.T) {
-	r := newEvalRig(t, "", true)
+	t.Parallel()
+	r := newParallelEvalRig(t, "", true)
 	out, code := r.eval("--list")
 	if code != 2 || !strings.HasPrefix(out, "eval: ") {
 		t.Errorf("exit %d, want 2 and a refusal:\n%s", code, out)
@@ -27,8 +28,11 @@ func TestEvalListWithoutSuite(t *testing.T) {
 
 // No home directory is a refusal, before any row runs.
 func TestEvalRefusesWithoutHome(t *testing.T) {
-	r := newEvalRig(t, evalSuite, true)
-	t.Setenv("HOME", "")
+	t.Parallel()
+	r := newParallelEvalRig(t, evalSuite, true)
+	r.setOverride(func(ov *evalTestOverride) {
+		ov.env = map[string]string{"HOME": ""}
+	})
 	out, code := r.eval("ok")
 	if code != 2 || !strings.HasPrefix(out, "eval: no home directory: ") {
 		t.Errorf("exit %d: %q", code, out)
@@ -38,8 +42,11 @@ func TestEvalRefusesWithoutHome(t *testing.T) {
 // No running fyr to install in the sandboxes is a refusal, before any row
 // runs.
 func TestEvalRefusesWithoutSelf(t *testing.T) {
-	r := newEvalRig(t, evalSuite, true)
-	evalSelf = func() (string, error) { return "", errors.New("no executable") }
+	t.Parallel()
+	r := newParallelEvalRig(t, evalSuite, true)
+	r.setOverride(func(ov *evalTestOverride) {
+		ov.self = func() (string, error) { return "", errors.New("no executable") }
+	})
 	out, code := r.eval("ok")
 	if code != 2 || out != "eval: the running fyr: no executable\n" {
 		t.Errorf("exit %d: %q", code, out)
@@ -49,7 +56,11 @@ func TestEvalRefusesWithoutSelf(t *testing.T) {
 func (r *evalRig) evalNoRepo(args ...string) (string, int) {
 	r.t.Helper()
 	var out bytes.Buffer
-	err := run(append([]string{"eval", "--home", r.home}, args...), &out)
+	base := []string{"eval", "--home", r.home}
+	if !hasDirArg(args) {
+		base = append(base, "--dir", r.dir)
+	}
+	err := run(append(base, args...), &out)
 	var code exitCode
 	switch {
 	case err == nil:
@@ -166,7 +177,8 @@ func TestEvalVerbBareArmAndStageModelsPolicy(t *testing.T) {
 			"list with stage-models-policy": {true, []string{"--list", "--stage-models-policy"}, "--list takes no --stage-models-policy"},
 		} {
 			t.Run(name, func(t *testing.T) {
-				r := newEvalRig(t, evalSuite, true)
+				t.Parallel()
+				r := newParallelEvalRig(t, evalSuite, true)
 				var out string
 				var code int
 				if tc.withRepo {
@@ -183,19 +195,8 @@ func TestEvalVerbBareArmAndStageModelsPolicy(t *testing.T) {
 }
 
 func TestEvalRejectsPolicyBlockedModel(t *testing.T) {
-	t.Run("no policy file still rejects tier aliases and interactive-only IDs", func(t *testing.T) {
-		r := newEvalRig(t, evalSuite, true)
-		for _, bad := range []string{"pro", "flash", "flash_lite", "flash-lite", "auto", "inherit", "gemini-pro-orchestrator-neon"} {
-			out, code := r.eval("--model", bad, "ok")
-			if code != 2 || !strings.Contains(out, "model blocked by policy") {
-				t.Errorf("eval --model %q: exit %d out=%q, want exit 2 containing policy denial", bad, code, out)
-			}
-		}
-		if _, err := os.Stat(filepath.Join(r.rec, "agy.n")); !os.IsNotExist(err) {
-			t.Errorf("agy ran despite refused --model")
-		}
-	})
-
+	// Runs real eval.Run with fake agy on PATH first (serially), then parallel
+	// refusal subtests execute concurrently.
 	t.Run("policy disabled_families, disabled_models, and allowed_models always fail closed", func(t *testing.T) {
 		r := newEvalRig(t, evalSuite, true)
 		pol := models.DefaultPolicy()
@@ -234,8 +235,23 @@ func TestEvalRejectsPolicyBlockedModel(t *testing.T) {
 		}
 	})
 
+	t.Run("no policy file still rejects tier aliases and interactive-only IDs", func(t *testing.T) {
+		t.Parallel()
+		r := newParallelEvalRig(t, evalSuite, true)
+		for _, bad := range []string{"pro", "flash", "flash_lite", "flash-lite", "auto", "inherit", "gemini-pro-orchestrator-neon"} {
+			out, code := r.eval("--model", bad, "ok")
+			if code != 2 || !strings.Contains(out, "model blocked by policy") {
+				t.Errorf("eval --model %q: exit %d out=%q, want exit 2 containing policy denial", bad, code, out)
+			}
+		}
+		if _, err := os.Stat(filepath.Join(r.rec, "agy.n")); !os.IsNotExist(err) {
+			t.Errorf("agy ran despite refused --model")
+		}
+	})
+
 	t.Run("corrupt models-policy.json fails closed exit 2", func(t *testing.T) {
-		r := newEvalRig(t, evalSuite, true)
+		t.Parallel()
+		r := newParallelEvalRig(t, evalSuite, true)
 		dir := filepath.Join(r.home, harness.StateDir)
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			t.Fatal(err)

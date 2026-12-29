@@ -188,6 +188,7 @@ func TestEvalVerbRecordSuiteColumns(t *testing.T) {
 }
 
 func TestEvalTokenGuardsAndFormatting(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		n    int64
 		want string
@@ -240,7 +241,7 @@ func TestEvalTokenGuardsAndFormatting(t *testing.T) {
 		t.Errorf("trialRunTokens(empty run) = %d, want 0", got)
 	}
 
-	t.Setenv("HOME", home)
+	setEvalTestOverride(t, home, evalTestOverride{env: map[string]string{"HOME": home}})
 	if got := evalSandboxTokens(home, eval.Result{Dir: sbDir}); got != 0 {
 		t.Errorf("evalSandboxTokens(shared real home) = %d, want 0", got)
 	}
@@ -299,25 +300,27 @@ func TestEvalRecordTestSourceNoSecretMatches(t *testing.T) {
 }
 
 func TestEvalExpectSkillSummaryAndTrialPersistence(t *testing.T) {
+	t.Parallel()
 	t.Run("checked persists skill and skill_loaded 1/0 with summary suffix", func(t *testing.T) {
-		r := newEvalRig(t, evalSuite, true)
-		oldRun := evalRun
-		t.Cleanup(func() { evalRun = oldRun })
-		evalRun = func(_ context.Context, o eval.Options, rows []eval.Row) ([]eval.Result, error) {
-			now := time.Now().UTC()
-			return []eval.Result{
-				{
-					Row: rows[0].ID, Trial: 1, Run: "2026-12-14-100000/ok/1", Status: eval.StatusPass,
-					Started: now, Seconds: 2, Dir: filepath.Join(o.Home, "sb1"),
-					SkillChecked: true, SkillLoaded: true, LoadedSkills: []string{"golang"},
-				},
-				{
-					Row: rows[1].ID, Trial: 1, Run: "2026-12-14-100000/two/1", Status: eval.StatusPass,
-					Started: now, Seconds: 3, Dir: filepath.Join(o.Home, "sb2"),
-					SkillChecked: true, SkillLoaded: false,
-				},
-			}, nil
-		}
+		t.Parallel()
+		r := newParallelEvalRig(t, evalSuite, true)
+		r.setOverride(func(ov *evalTestOverride) {
+			ov.run = func(_ context.Context, o eval.Options, rows []eval.Row) ([]eval.Result, error) {
+				now := time.Now().UTC()
+				return []eval.Result{
+					{
+						Row: rows[0].ID, Trial: 1, Run: "2026-12-14-100000/ok/1", Status: eval.StatusPass,
+						Started: now, Seconds: 2, Dir: filepath.Join(o.Home, "sb1"),
+						SkillChecked: true, SkillLoaded: true, LoadedSkills: []string{"golang"},
+					},
+					{
+						Row: rows[1].ID, Trial: 1, Run: "2026-12-14-100000/two/1", Status: eval.StatusPass,
+						Started: now, Seconds: 3, Dir: filepath.Join(o.Home, "sb2"),
+						SkillChecked: true, SkillLoaded: false,
+					},
+				}, nil
+			}
+		})
 		out, code := r.eval("--expect-skill", "golang, fyr-swarm, golang", "ok", "two")
 		if code != 0 {
 			t.Fatalf("eval --expect-skill: exit %d\n%s", code, out)
@@ -343,15 +346,16 @@ func TestEvalExpectSkillSummaryAndTrialPersistence(t *testing.T) {
 	})
 
 	t.Run("omitted keeps summary byte-identical and stores skill_loaded -1", func(t *testing.T) {
-		r := newEvalRig(t, evalSuite, true)
-		oldRun := evalRun
-		t.Cleanup(func() { evalRun = oldRun })
-		evalRun = func(_ context.Context, o eval.Options, rows []eval.Row) ([]eval.Result, error) {
-			return []eval.Result{{
-				Row: rows[0].ID, Trial: 1, Run: "2026-12-14-100001/ok/1", Status: eval.StatusPass,
-				Started: time.Now().UTC(), Seconds: 1, Dir: filepath.Join(o.Home, "sb1"),
-			}}, nil
-		}
+		t.Parallel()
+		r := newParallelEvalRig(t, evalSuite, true)
+		r.setOverride(func(ov *evalTestOverride) {
+			ov.run = func(_ context.Context, o eval.Options, rows []eval.Row) ([]eval.Result, error) {
+				return []eval.Result{{
+					Row: rows[0].ID, Trial: 1, Run: "2026-12-14-100001/ok/1", Status: eval.StatusPass,
+					Started: time.Now().UTC(), Seconds: 1, Dir: filepath.Join(o.Home, "sb1"),
+				}}, nil
+			}
+		})
 		out, code := r.eval("ok")
 		if code != 0 {
 			t.Fatalf("eval ok: exit %d\n%s", code, out)
@@ -369,6 +373,7 @@ func TestEvalExpectSkillSummaryAndTrialPersistence(t *testing.T) {
 	})
 
 	t.Run("summary line formats 0/2 when checked and none loaded", func(t *testing.T) {
+		t.Parallel()
 		got := evalSummaryLine(2, 2, 0, "TEST-1", []string{"golang"}, []eval.Result{{SkillChecked: true, SkillLoaded: false}, {SkillChecked: true, SkillLoaded: false}})
 		if got != "eval: 2 of 2 PASS, 0 errors; record TEST-1, skill_loaded=0/2" {
 			t.Errorf("evalSummaryLine = %q", got)
@@ -380,24 +385,25 @@ func TestEvalExpectSkillSummaryAndTrialPersistence(t *testing.T) {
 	})
 
 	t.Run("mixed PASS and unchecked ERROR excludes ERROR from denominator and stores -1", func(t *testing.T) {
-		r := newEvalRig(t, evalSuite, true)
-		oldRun := evalRun
-		t.Cleanup(func() { evalRun = oldRun })
-		evalRun = func(_ context.Context, o eval.Options, rows []eval.Row) ([]eval.Result, error) {
-			now := time.Now().UTC()
-			return []eval.Result{
-				{
-					Row: rows[0].ID, Trial: 1, Run: "2026-12-14-100002/ok/1", Status: eval.StatusPass,
-					Started: now, Seconds: 2, Dir: filepath.Join(o.Home, "sb1"),
-					SkillChecked: true, SkillLoaded: true, LoadedSkills: []string{"golang"},
-				},
-				{
-					Row: rows[1].ID, Trial: 1, Run: "2026-12-14-100002/two/1", Status: eval.StatusError,
-					Cause: eval.ReasonSetup, Started: now, Seconds: 1, Dir: filepath.Join(o.Home, "sb2"),
-					SkillChecked: false, SkillLoaded: false,
-				},
-			}, nil
-		}
+		t.Parallel()
+		r := newParallelEvalRig(t, evalSuite, true)
+		r.setOverride(func(ov *evalTestOverride) {
+			ov.run = func(_ context.Context, o eval.Options, rows []eval.Row) ([]eval.Result, error) {
+				now := time.Now().UTC()
+				return []eval.Result{
+					{
+						Row: rows[0].ID, Trial: 1, Run: "2026-12-14-100002/ok/1", Status: eval.StatusPass,
+						Started: now, Seconds: 2, Dir: filepath.Join(o.Home, "sb1"),
+						SkillChecked: true, SkillLoaded: true, LoadedSkills: []string{"golang"},
+					},
+					{
+						Row: rows[1].ID, Trial: 1, Run: "2026-12-14-100002/two/1", Status: eval.StatusError,
+						Cause: eval.ReasonSetup, Started: now, Seconds: 1, Dir: filepath.Join(o.Home, "sb2"),
+						SkillChecked: false, SkillLoaded: false,
+					},
+				}, nil
+			}
+		})
 		out, code := r.eval("--expect-skill", "golang", "ok", "two")
 		if code != 1 {
 			t.Fatalf("eval mixed --expect-skill: exit %d, want 1\n%s", code, out)
@@ -420,16 +426,17 @@ func TestEvalExpectSkillSummaryAndTrialPersistence(t *testing.T) {
 	})
 
 	t.Run("all-ERROR unchecked run omits skill_loaded summary suffix and stores -1", func(t *testing.T) {
-		r := newEvalRig(t, evalSuite, true)
-		oldRun := evalRun
-		t.Cleanup(func() { evalRun = oldRun })
-		evalRun = func(_ context.Context, o eval.Options, rows []eval.Row) ([]eval.Result, error) {
-			return []eval.Result{{
-				Row: rows[0].ID, Trial: 1, Run: "2026-12-14-100003/ok/1", Status: eval.StatusError,
-				Cause: eval.ReasonInterrupted, Started: time.Now().UTC(), Seconds: 1,
-				Dir: filepath.Join(o.Home, "sb1"), SkillChecked: false, SkillLoaded: false,
-			}}, nil
-		}
+		t.Parallel()
+		r := newParallelEvalRig(t, evalSuite, true)
+		r.setOverride(func(ov *evalTestOverride) {
+			ov.run = func(_ context.Context, o eval.Options, rows []eval.Row) ([]eval.Result, error) {
+				return []eval.Result{{
+					Row: rows[0].ID, Trial: 1, Run: "2026-12-14-100003/ok/1", Status: eval.StatusError,
+					Cause: eval.ReasonInterrupted, Started: time.Now().UTC(), Seconds: 1,
+					Dir: filepath.Join(o.Home, "sb1"), SkillChecked: false, SkillLoaded: false,
+				}}, nil
+			}
+		})
 		out, code := r.eval("--expect-skill", "golang", "ok")
 		if code != 1 {
 			t.Fatalf("eval all-error --expect-skill: exit %d, want 1\n%s", code, out)
@@ -476,21 +483,23 @@ func makeFakeEvalTrialDir(t *testing.T, sbRoot, stamp, row string, trial int) st
 }
 
 func TestEvalCleanupPostRecordAndKeepSandboxes(t *testing.T) {
+	t.Parallel()
 	t.Run("default deletes PASS and strips FAIL and prunes empty run dir", func(t *testing.T) {
-		r := newEvalRig(t, evalSuite+"| `failrow` |  | say fail |  | `false` |  | named |\n", true)
-		oldRun := evalRun
-		t.Cleanup(func() { evalRun = oldRun })
+		t.Parallel()
+		r := newParallelEvalRig(t, evalSuite+"| `failrow` |  | say fail |  | `false` |  | named |\n", true)
 		var okDir, failDir, okRunDir string
-		evalRun = func(_ context.Context, o eval.Options, _ []eval.Row) ([]eval.Result, error) {
-			sbRoot := eval.ProjectSandboxRoot(o.Home, o.Root)
-			okDir = makeFakeEvalTrialDir(t, sbRoot, "2026-12-15-100001", "ok", 1)
-			okRunDir = filepath.Join(sbRoot, "2026-12-15-100001")
-			failDir = makeFakeEvalTrialDir(t, sbRoot, "2026-12-15-100002", "failrow", 1)
-			return []eval.Result{
-				{Row: "ok", Trial: 1, Run: "2026-12-15-100001/ok/1", Status: eval.StatusPass, Started: time.Now().UTC(), Seconds: 1, Dir: okDir},
-				{Row: "failrow", Trial: 1, Run: "2026-12-15-100002/failrow/1", Status: eval.StatusFail, Cause: eval.ReasonCheck, Started: time.Now().UTC(), Seconds: 1, Dir: failDir},
-			}, nil
-		}
+		r.setOverride(func(ov *evalTestOverride) {
+			ov.run = func(_ context.Context, o eval.Options, _ []eval.Row) ([]eval.Result, error) {
+				sbRoot := eval.ProjectSandboxRoot(o.Home, o.Root)
+				okDir = makeFakeEvalTrialDir(t, sbRoot, "2026-12-15-100001", "ok", 1)
+				okRunDir = filepath.Join(sbRoot, "2026-12-15-100001")
+				failDir = makeFakeEvalTrialDir(t, sbRoot, "2026-12-15-100002", "failrow", 1)
+				return []eval.Result{
+					{Row: "ok", Trial: 1, Run: "2026-12-15-100001/ok/1", Status: eval.StatusPass, Started: time.Now().UTC(), Seconds: 1, Dir: okDir},
+					{Row: "failrow", Trial: 1, Run: "2026-12-15-100002/failrow/1", Status: eval.StatusFail, Cause: eval.ReasonCheck, Started: time.Now().UTC(), Seconds: 1, Dir: failDir},
+				}, nil
+			}
+		})
 		out, code := r.eval("ok", "failrow")
 		if code != 1 {
 			t.Fatalf("eval mixed exit=%d, want 1:\n%s", code, out)
@@ -514,17 +523,18 @@ func TestEvalCleanupPostRecordAndKeepSandboxes(t *testing.T) {
 	})
 
 	t.Run("keep-sandboxes preserves PASS and FAIL trees and list rejects it", func(t *testing.T) {
-		r := newEvalRig(t, evalSuite, true)
+		t.Parallel()
+		r := newParallelEvalRig(t, evalSuite, true)
 		if out, code := r.eval("--list", "--keep-sandboxes"); code != 2 || !strings.Contains(out, "--keep-sandboxes") {
 			t.Fatalf("--list --keep-sandboxes exit=%d out=%q, want 2", code, out)
 		}
-		oldRun := evalRun
-		t.Cleanup(func() { evalRun = oldRun })
 		var okDir string
-		evalRun = func(_ context.Context, o eval.Options, _ []eval.Row) ([]eval.Result, error) {
-			okDir = makeFakeEvalTrialDir(t, eval.ProjectSandboxRoot(o.Home, o.Root), "2026-12-15-100003", "ok", 1)
-			return []eval.Result{{Row: "ok", Trial: 1, Run: "2026-12-15-100003/ok/1", Status: eval.StatusPass, Started: time.Now().UTC(), Seconds: 1, Dir: okDir}}, nil
-		}
+		r.setOverride(func(ov *evalTestOverride) {
+			ov.run = func(_ context.Context, o eval.Options, _ []eval.Row) ([]eval.Result, error) {
+				okDir = makeFakeEvalTrialDir(t, eval.ProjectSandboxRoot(o.Home, o.Root), "2026-12-15-100003", "ok", 1)
+				return []eval.Result{{Row: "ok", Trial: 1, Run: "2026-12-15-100003/ok/1", Status: eval.StatusPass, Started: time.Now().UTC(), Seconds: 1, Dir: okDir}}, nil
+			}
+		})
 		if out, code := r.eval("--keep-sandboxes", "ok"); code != 0 {
 			t.Fatalf("eval --keep-sandboxes exit=%d:\n%s", code, out)
 		}
@@ -534,25 +544,26 @@ func TestEvalCleanupPostRecordAndKeepSandboxes(t *testing.T) {
 	})
 
 	t.Run("failed ingest preserves trial sandbox", func(t *testing.T) {
-		r := newEvalRig(t, evalSuite, true)
-		oldRun := evalRun
-		t.Cleanup(func() { evalRun = oldRun })
+		t.Parallel()
+		r := newParallelEvalRig(t, evalSuite, true)
 		var okDir string
-		evalRun = func(_ context.Context, o eval.Options, _ []eval.Row) ([]eval.Result, error) {
-			okDir = makeFakeEvalTrialDir(t, eval.ProjectSandboxRoot(o.Home, o.Root), "2026-12-15-100004", "ok", 1)
-			// Corrupt conversations DB so ingestRow fails while brain.Add succeeds.
-			convDir := filepath.Join(okDir, "home", ".gemini", "antigravity-cli", "conversations")
-			if err := os.MkdirAll(convDir, 0o755); err != nil {
-				t.Fatal(err)
+		r.setOverride(func(ov *evalTestOverride) {
+			ov.run = func(_ context.Context, o eval.Options, _ []eval.Row) ([]eval.Result, error) {
+				okDir = makeFakeEvalTrialDir(t, eval.ProjectSandboxRoot(o.Home, o.Root), "2026-12-15-100004", "ok", 1)
+				// Corrupt conversations DB so ingestRow fails while brain.Add succeeds.
+				convDir := filepath.Join(okDir, "home", ".gemini", "antigravity-cli", "conversations")
+				if err := os.MkdirAll(convDir, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				// Make metrics.db unreadable directory to force ingestRow/recordTrialInput failure.
+				metricsPath := metrics.Path(o.Home)
+				_ = os.RemoveAll(metricsPath)
+				if err := os.MkdirAll(metricsPath, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				return []eval.Result{{Row: "ok", Trial: 1, Run: "2026-12-15-100004/ok/1", Status: eval.StatusPass, Started: time.Now().UTC(), Seconds: 1, Dir: okDir}}, nil
 			}
-			// Make metrics.db unreadable directory to force ingestRow/recordTrialInput failure.
-			metricsPath := metrics.Path(o.Home)
-			_ = os.RemoveAll(metricsPath)
-			if err := os.MkdirAll(metricsPath, 0o755); err != nil {
-				t.Fatal(err)
-			}
-			return []eval.Result{{Row: "ok", Trial: 1, Run: "2026-12-15-100004/ok/1", Status: eval.StatusPass, Started: time.Now().UTC(), Seconds: 1, Dir: okDir}}, nil
-		}
+		})
 		if out, code := r.eval("ok"); code != 1 {
 			t.Fatalf("eval failed-ingest exit=%d, want 1:\n%s", code, out)
 		}
@@ -562,9 +573,8 @@ func TestEvalCleanupPostRecordAndKeepSandboxes(t *testing.T) {
 	})
 
 	t.Run("symlinked runDir outside sandbox root is refused", func(t *testing.T) {
-		r := newEvalRig(t, evalSuite, true)
-		oldRun := evalRun
-		t.Cleanup(func() { evalRun = oldRun })
+		t.Parallel()
+		r := newParallelEvalRig(t, evalSuite, true)
 		outside := t.TempDir()
 		victim := filepath.Join(outside, "ok", "1")
 		if err := os.MkdirAll(filepath.Join(victim, "home"), 0o755); err != nil {
@@ -573,20 +583,22 @@ func TestEvalCleanupPostRecordAndKeepSandboxes(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(victim, "keep.txt"), []byte("precious\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		evalRun = func(_ context.Context, o eval.Options, _ []eval.Row) ([]eval.Result, error) {
-			sbRoot := eval.ProjectSandboxRoot(o.Home, o.Root)
-			if err := os.MkdirAll(sbRoot, 0o755); err != nil {
-				t.Fatal(err)
+		r.setOverride(func(ov *evalTestOverride) {
+			ov.run = func(_ context.Context, o eval.Options, _ []eval.Row) ([]eval.Result, error) {
+				sbRoot := eval.ProjectSandboxRoot(o.Home, o.Root)
+				if err := os.MkdirAll(sbRoot, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				symRun := filepath.Join(sbRoot, "2026-12-15-100005")
+				if err := os.Symlink(outside, symRun); err != nil {
+					t.Fatal(err)
+				}
+				return []eval.Result{{
+					Row: "ok", Trial: 1, Run: "2026-12-15-100005/ok/1", Status: eval.StatusPass,
+					Started: time.Now().UTC(), Seconds: 1, Dir: filepath.Join(symRun, "ok", "1"),
+				}}, nil
 			}
-			symRun := filepath.Join(sbRoot, "2026-12-15-100005")
-			if err := os.Symlink(outside, symRun); err != nil {
-				t.Fatal(err)
-			}
-			return []eval.Result{{
-				Row: "ok", Trial: 1, Run: "2026-12-15-100005/ok/1", Status: eval.StatusPass,
-				Started: time.Now().UTC(), Seconds: 1, Dir: filepath.Join(symRun, "ok", "1"),
-			}}, nil
-		}
+		})
 		if out, code := r.eval("ok"); code != 0 {
 			t.Fatalf("eval symlink runDir exit=%d:\n%s", code, out)
 		}

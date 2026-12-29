@@ -17,7 +17,7 @@ import (
 )
 
 // linkedHome makes a home beside the rig's real one whose rel is a link to
-// target, and returns it.
+// target, registers evalTestHomes for it with HOME=r.real, and returns it.
 func linkedHome(r *evalRig, rel, target string) string {
 	r.t.Helper()
 	h := filepath.Join(filepath.Dir(r.real), "linked-home")
@@ -27,7 +27,26 @@ func linkedHome(r *evalRig, rel, target string) string {
 	if err := os.Symlink(target, filepath.Join(h, rel)); err != nil {
 		r.t.Fatal(err)
 	}
+	setEvalTestOverride(r.t, h, evalTestOverride{env: map[string]string{"HOME": r.real}})
 	return h
+}
+
+func assertEvalRefusesHome(t *testing.T, r *evalRig, args []string, want string) {
+	t.Helper()
+	before := treeOf(t, r.real)
+	var out bytes.Buffer
+	call := append([]string{"eval", "--repo", r.harness, "--dir", r.project}, args...)
+	err := run(append(call, "ok"), &out)
+	var code exitCode
+	if !errors.As(err, &code) || code != 2 || !strings.Contains(out.String(), want) {
+		t.Fatalf("err %v, want exit 2 naming %q:\n%s", err, want, out.String())
+	}
+	if after := treeOf(t, r.real); after != before {
+		t.Errorf("the real home changed:\nbefore:\n%s\nafter:\n%s", before, after)
+	}
+	if n, err := os.ReadFile(filepath.Join(r.rec, "agy.n")); err == nil {
+		t.Errorf("agy ran %s times", n)
+	}
 }
 
 // TestEvalRefusesItsHome: a missing --home, the real home, and a home that
@@ -36,15 +55,24 @@ func linkedHome(r *evalRig, rel, target string) string {
 // any row runs, and nothing is written under the real home (ledger D37 and its
 // security review).
 func TestEvalRefusesItsHome(t *testing.T) {
+	// "missing" omits --home and exercises realhome_guard.go via asInstalled +
+	// HOME, so run it synchronously before the 9 parallel subtests.
+	t.Run("missing", func(t *testing.T) {
+		r := newParallelEvalRig(t, evalSuite, true)
+		t.Setenv("HOME", r.real)
+		asInstalled(t, r.real)
+		assertEvalRefusesHome(t, r, nil, "eval: --home is required")
+	})
 	for name, tc := range map[string]struct {
 		home func(r *evalRig) []string // the --home arguments
 		want string
 	}{
-		// As the installed binary: a development build stops at the
-		// real-home guard first (BUG-507, TestRealHomeGuardRefusesDevBuild).
-		"missing":       {func(r *evalRig) []string { asInstalled(r.t, r.real); return nil }, "eval: --home is required"},
-		"the real home": {func(r *evalRig) []string { return []string{"--home", r.real} }, "is the real home"},
+		"the real home": {func(r *evalRig) []string {
+			setEvalTestOverride(r.t, r.real, evalTestOverride{env: map[string]string{"HOME": r.real}})
+			return []string{"--home", r.real}
+		}, "is the real home"},
 		"the real home, spelled with ..": {func(r *evalRig) []string {
+			setEvalTestOverride(r.t, r.real, evalTestOverride{env: map[string]string{"HOME": r.real}})
 			return []string{"--home", filepath.Join(r.real, "..", filepath.Base(r.real)) + "/"}
 		}, "is the real home"},
 		".config linked": {func(r *evalRig) []string {
@@ -81,6 +109,7 @@ func TestEvalRefusesItsHome(t *testing.T) {
 			if err := os.Link(real, filepath.Join(h, harness.StateDir, "metrics.db")); err != nil {
 				r.t.Skipf("no hard link here: %v", err)
 			}
+			setEvalTestOverride(r.t, h, evalTestOverride{env: map[string]string{"HOME": r.real}})
 			return []string{"--home", h}
 		}, "shares its state directory"},
 		"the registration key hard-linked": {func(r *evalRig) []string {
@@ -98,42 +127,33 @@ func TestEvalRefusesItsHome(t *testing.T) {
 			if err := os.Link(real, filepath.Join(h, harness.StateDir, "registration.key")); err != nil {
 				r.t.Skipf("no hard link here: %v", err)
 			}
+			setEvalTestOverride(r.t, h, evalTestOverride{env: map[string]string{"HOME": r.real}})
 			return []string{"--home", h}
 		}, "shares its state directory"},
 		"a dangling link": {func(r *evalRig) []string {
 			return []string{"--home", linkedHome(r, ".config", filepath.Join(r.real, "not-yet"))}
 		}, "shares its state directory"},
 		"the account's home, HOME elsewhere": {func(r *evalRig) []string {
-			old := accountHomeDir
-			accountHomeDir = func() (string, error) { return r.real, nil }
-			r.t.Cleanup(func() { accountHomeDir = old })
-			r.t.Setenv("HOME", r.t.TempDir())
+			setEvalTestOverride(r.t, r.real, evalTestOverride{
+				accountHomeDir: func() (string, error) { return r.real, nil },
+				env:            map[string]string{"HOME": r.t.TempDir()},
+			})
 			return []string{"--home", r.real}
 		}, "is the real home"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			r := newEvalRig(t, evalSuite, true)
+			t.Parallel()
+			r := newParallelEvalRig(t, evalSuite, true)
 			args := tc.home(r)
-			before := treeOf(t, r.real)
-			var out bytes.Buffer
-			err := run(append(append([]string{"eval", "--repo", r.harness}, args...), "ok"), &out)
-			var code exitCode
-			if !errors.As(err, &code) || code != 2 || !strings.Contains(out.String(), tc.want) {
-				t.Fatalf("err %v, want exit 2 naming %q:\n%s", err, tc.want, out.String())
-			}
-			if after := treeOf(t, r.real); after != before {
-				t.Errorf("the real home changed:\nbefore:\n%s\nafter:\n%s", before, after)
-			}
-			if n, err := os.ReadFile(filepath.Join(r.rec, "agy.n")); err == nil {
-				t.Errorf("agy ran %s times", n)
-			}
+			assertEvalRefusesHome(t, r, args, tc.want)
 		})
 	}
 }
 
 // treeOf detects a rewrite in place of the same size via its modification time.
 func TestEvalHomeSnapshotSeesRewrite(t *testing.T) {
-	r := newEvalRig(t, evalSuite, true)
+	t.Parallel()
+	r := newParallelEvalRig(t, evalSuite, true)
 	stateDir := filepath.Join(r.real, harness.StateDir)
 	if err := os.MkdirAll(stateDir, 0o700); err != nil {
 		t.Fatal(err)
@@ -159,11 +179,12 @@ func TestEvalHomeSnapshotSeesRewrite(t *testing.T) {
 // installed binary: a development build is refused by the real-home guard
 // (BUG-507, TestRealHomeGuardRefusesReads).
 func TestEvalListNeedsNoHome(t *testing.T) {
-	r := newEvalRig(t, evalSuite, true)
+	r := newParallelEvalRig(t, evalSuite, true)
+	t.Setenv("HOME", r.real)
 	asInstalled(t, r.real)
 	before := treeOf(t, r.real)
 	var out bytes.Buffer
-	if err := run([]string{"eval", "--repo", r.harness, "--list"}, &out); err != nil || !strings.HasPrefix(out.String(), "ok  -  named  v1  capability\n") {
+	if err := run([]string{"eval", "--repo", r.harness, "--dir", r.project, "--list"}, &out); err != nil || !strings.HasPrefix(out.String(), "ok  -  named  v1  capability\n") {
 		t.Fatalf("err %v:\n%s", err, out.String())
 	}
 	if treeOf(t, r.real) != before {
@@ -176,7 +197,8 @@ func TestEvalListNeedsNoHome(t *testing.T) {
 // review): ingestRow refuses before any store opens, and recordEval writes no
 // record.
 func TestEvalRechecksItsHomeBeforeWriting(t *testing.T) {
-	r := newEvalRig(t, evalSuite, true)
+	t.Parallel()
+	r := newParallelEvalRig(t, evalSuite, true)
 	home := linkedHome(r, ".config", filepath.Join(r.real, ".config"))
 	if err := os.MkdirAll(filepath.Join(r.real, ".config"), 0o700); err != nil {
 		t.Fatal(err)

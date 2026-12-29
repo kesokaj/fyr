@@ -9,6 +9,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 
 	"github.com/kesokaj/fyr/internal/brain"
@@ -32,6 +33,78 @@ var evalRun = eval.Run
 
 // evalTestHook lets tests adjust eval.Options (e.g. RunnerIsolate and fake binary paths).
 var evalTestHook func(*eval.Options)
+
+// evalTestOverride holds per-home test seams stored in evalTestHomes
+// (keyed by convHomeKey(home)) so parallel eval tests never mutate package
+// globals or process environment.
+type evalTestOverride struct {
+	run            func(context.Context, eval.Options, []eval.Row) ([]eval.Result, error)
+	self           func() (string, error)
+	testHook       func(*eval.Options)
+	accountHomeDir func() (string, error)
+	env            map[string]string
+}
+
+var evalTestHomes sync.Map // convHomeKey(home) -> evalTestOverride
+
+func evalTestOverrideFor(home string) (ov evalTestOverride, ok bool) {
+	if home == "" {
+		return ov, false
+	}
+	if v, found := evalTestHomes.Load(convHomeKey(home)); found {
+		return v.(evalTestOverride), true
+	}
+	return ov, false
+}
+
+func evalRunForHome(home string) func(context.Context, eval.Options, []eval.Row) ([]eval.Result, error) {
+	if ov, ok := evalTestOverrideFor(home); ok && ov.run != nil {
+		return ov.run
+	}
+	return evalRun
+}
+
+func evalSelfForHome(home string) func() (string, error) {
+	if ov, ok := evalTestOverrideFor(home); ok && ov.self != nil {
+		return ov.self
+	}
+	return evalSelf
+}
+
+func evalTestHookForHome(home string) func(*eval.Options) {
+	if ov, ok := evalTestOverrideFor(home); ok && ov.testHook != nil {
+		return ov.testHook
+	}
+	return evalTestHook
+}
+
+func evalAccountHomeDirForHome(home string) func() (string, error) {
+	if ov, ok := evalTestOverrideFor(home); ok && ov.accountHomeDir != nil {
+		return ov.accountHomeDir
+	}
+	return accountHomeDir
+}
+
+func evalEnvForHome(home, key string) string {
+	if ov, ok := evalTestOverrideFor(home); ok && ov.env != nil {
+		if v, set := ov.env[key]; set {
+			return v
+		}
+	}
+	return os.Getenv(key)
+}
+
+func evalUserHomeDir(home string) (string, error) {
+	if ov, ok := evalTestOverrideFor(home); ok && ov.env != nil {
+		if v, set := ov.env["HOME"]; set {
+			if v == "" {
+				return "", errors.New("$HOME is not defined")
+			}
+			return v, nil
+		}
+	}
+	return os.UserHomeDir()
+}
 
 // runEval serves `fyr eval` (spec SPEC-fyr-eval, ADR-065). Every refusal
 // comes before anything is created, in the plan's step-0 order (D20); the
@@ -86,7 +159,7 @@ func execEvalTrials(c *runtimeCtx, root string, names []string) error {
 	if !eo.bare {
 		refreshModelsBestEffort(sig, c.home)
 	}
-	results, err := evalRun(sig, o, rows)
+	results, err := evalRunForHome(c.home)(sig, o, rows)
 	if err != nil {
 		c.out = origOut
 		return c.evalRefuse("%v", err)
@@ -163,11 +236,11 @@ func evalSetup(c *runtimeCtx, root string, names []string) (eval.Options, harnes
 	if err != nil {
 		return fail(c.evalRefuse("%v", err))
 	}
-	realHome, err := os.UserHomeDir()
+	realHome, err := evalUserHomeDir(c.home)
 	if err != nil {
 		return fail(c.evalRefuse("no home directory: %v", err))
 	}
-	self, err := evalSelf()
+	self, err := evalSelfForHome(c.home)()
 	if err != nil {
 		return fail(c.evalRefuse("the running fyr: %v", err))
 	}
@@ -187,8 +260,8 @@ func evalSetup(c *runtimeCtx, root string, names []string) (eval.Options, harnes
 		Out: c.out, BrainWatch: brain.SnapshotScopes,
 		TrialTokens: func(r eval.Result) int64 { return evalSandboxTokens(c.home, r) },
 	}
-	if evalTestHook != nil {
-		evalTestHook(&o)
+	if hook := evalTestHookForHome(c.home); hook != nil {
+		hook(&o)
 	}
 	if err := eval.Preflight(o); err != nil {
 		return fail(c.evalRefuse("%v", err))

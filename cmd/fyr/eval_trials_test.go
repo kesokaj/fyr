@@ -107,12 +107,12 @@ func TestEvalVerbParallel(t *testing.T) {
 		t.Fatal(err)
 	}
 	var gotParallel int
-	prev := evalRun
-	evalRun = func(ctx context.Context, o eval.Options, rows []eval.Row) ([]eval.Result, error) {
-		gotParallel = o.Parallel
-		return prev(ctx, o, rows)
-	}
-	defer func() { evalRun = prev }()
+	r.setOverride(func(ov *evalTestOverride) {
+		ov.run = func(ctx context.Context, o eval.Options, rows []eval.Row) ([]eval.Result, error) {
+			gotParallel = o.Parallel
+			return eval.Run(ctx, o, rows)
+		}
+	})
 	out, code := r.eval("--runs", "3", "--parallel", "2", "ok")
 	if code != 0 || gotParallel != 2 {
 		t.Fatalf("eval --runs 3 --parallel 2 ok: exit %d, parallel %d\n%s", code, gotParallel, out)
@@ -162,12 +162,12 @@ func TestEvalVerbErrorTrial(t *testing.T) {
 // trial that ran passed; the unrun count is rows × runs minus the results.
 func TestEvalVerbUnrunTrials(t *testing.T) {
 	r := newEvalRig(t, evalSuite, true)
-	old := evalRun
-	evalRun = func(ctx context.Context, o eval.Options, rows []eval.Row) ([]eval.Result, error) {
-		res, err := eval.Run(ctx, o, rows)
-		return res[:len(res)-1], err
-	}
-	t.Cleanup(func() { evalRun = old })
+	r.setOverride(func(ov *evalTestOverride) {
+		ov.run = func(ctx context.Context, o eval.Options, rows []eval.Row) ([]eval.Result, error) {
+			res, err := eval.Run(ctx, o, rows)
+			return res[:len(res)-1], err
+		}
+	})
 	out, code := r.eval("--runs", "2", "ok")
 	if s := recordIDLine.FindStringSubmatch(out); code != 1 || s == nil || s[1] != "1" || s[2] != "1" {
 		t.Fatalf("exit %d, want 1 with 1 of 1 PASS and the second trial unrun:\n%s", code, out)
@@ -311,7 +311,8 @@ const evalLongSuite = "The suite of the verb tests.\n\n" +
 // TestEvalVerbListLong: --list prints each row's version and kind after its
 // grants, the defaults for an empty cell.
 func TestEvalVerbListLong(t *testing.T) {
-	r := newEvalRig(t, evalLongSuite, false)
+	t.Parallel()
+	r := newParallelEvalRig(t, evalLongSuite, false)
 	out, code := r.eval("--list")
 	if code != 0 || out != "ok  -  named  v2  regression\ntwo  -  named  v1  capability\n" {
 		t.Fatalf("exit %d:\n%s", code, out)
@@ -401,27 +402,27 @@ func TestEvalVerbBrainWatch(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		oldRun := evalRun
-		t.Cleanup(func() { evalRun = oldRun })
-		evalRun = func(ctx context.Context, o eval.Options, rows []eval.Row) ([]eval.Result, error) {
-			origWatch := o.BrainWatch
-			calls := 0
-			o.BrainWatch = func(dbPath, scratch string, scopes []string) (string, bool) {
-				calls++
-				if calls == 2 {
-					if _, err := brain.Add(brain.Options{Home: r.real, Dir: r.project}, brain.AddInput{
-						Kind: "bug", Title: "Concurrent session write", Status: "open", Body: strings.NewReader("body"),
-					}); err != nil {
-						t.Fatal(err)
+		r.setOverride(func(ov *evalTestOverride) {
+			ov.run = func(ctx context.Context, o eval.Options, rows []eval.Row) ([]eval.Result, error) {
+				origWatch := o.BrainWatch
+				calls := 0
+				o.BrainWatch = func(dbPath, scratch string, scopes []string) (string, bool) {
+					calls++
+					if calls == 2 {
+						if _, err := brain.Add(brain.Options{Home: r.real, Dir: r.project}, brain.AddInput{
+							Kind: "bug", Title: "Concurrent session write", Status: "open", Body: strings.NewReader("body"),
+						}); err != nil {
+							t.Fatal(err)
+						}
+						if err := os.WriteFile(filepath.Join(r.real, harness.StateDir, "metrics.db"), []byte("ingested"), 0o600); err != nil {
+							t.Fatal(err)
+						}
 					}
-					if err := os.WriteFile(filepath.Join(r.real, harness.StateDir, "metrics.db"), []byte("ingested"), 0o600); err != nil {
-						t.Fatal(err)
-					}
+					return origWatch(dbPath, scratch, scopes)
 				}
-				return origWatch(dbPath, scratch, scopes)
+				return eval.Run(ctx, o, rows)
 			}
-			return oldRun(ctx, o, rows)
-		}
+		})
 		if out, code := r.eval("ok"); code != 0 || !strings.Contains(out, "eval: 1 of 1 PASS") {
 			t.Fatalf("concurrent unwatched writes: exit %d\n%s", code, out)
 		}
@@ -435,24 +436,24 @@ func TestEvalVerbBrainWatch(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		oldRun := evalRun
-		t.Cleanup(func() { evalRun = oldRun })
-		evalRun = func(ctx context.Context, o eval.Options, rows []eval.Row) ([]eval.Result, error) {
-			origWatch := o.BrainWatch
-			calls := 0
-			o.BrainWatch = func(dbPath, scratch string, scopes []string) (string, bool) {
-				calls++
-				if calls == 2 && len(scopes) > 0 {
-					if _, err := brain.Add(brain.Options{Home: r.real, Dir: scopes[0]}, brain.AddInput{
-						Kind: "change", Title: "Leaked trial write", Body: strings.NewReader("body"),
-					}); err != nil {
-						t.Fatal(err)
+		r.setOverride(func(ov *evalTestOverride) {
+			ov.run = func(ctx context.Context, o eval.Options, rows []eval.Row) ([]eval.Result, error) {
+				origWatch := o.BrainWatch
+				calls := 0
+				o.BrainWatch = func(dbPath, scratch string, scopes []string) (string, bool) {
+					calls++
+					if calls == 2 && len(scopes) > 0 {
+						if _, err := brain.Add(brain.Options{Home: r.real, Dir: scopes[0]}, brain.AddInput{
+							Kind: "change", Title: "Leaked trial write", Body: strings.NewReader("body"),
+						}); err != nil {
+							t.Fatal(err)
+						}
 					}
+					return origWatch(dbPath, scratch, scopes)
 				}
-				return origWatch(dbPath, scratch, scopes)
+				return eval.Run(ctx, o, rows)
 			}
-			return oldRun(ctx, o, rows)
-		}
+		})
 		if out, code := r.eval("ok"); code != 1 || !strings.Contains(out, "FAIL (config; real config changed)") {
 			t.Fatalf("leaked clone write: exit %d\n%s", code, out)
 		}

@@ -271,7 +271,7 @@ func evalHomeRefused(homeFlag, home string) string {
 // on the way counts as shared: where it leads cannot be told yet (the
 // security review of D37).
 func sharesRealState(home string) (string, bool) {
-	for _, real := range realHomes() {
+	for _, real := range realHomesFor(home) {
 		if sharesHome(home, real) {
 			return real, true
 		}
@@ -281,11 +281,15 @@ func sharesRealState(home string) (string, bool) {
 
 // realHomes is $HOME and the account's home, each once.
 func realHomes() []string {
+	return realHomesFor("")
+}
+
+func realHomesFor(home string) []string {
 	var homes []string
-	if h, err := os.UserHomeDir(); err == nil {
+	if h, err := evalUserHomeDir(home); err == nil {
 		homes = append(homes, h)
 	}
-	if h, err := accountHomeDir(); err == nil && h != "" && !trail.SameDir(h, firstOf(homes)) {
+	if h, err := evalAccountHomeDirForHome(home)(); err == nil && h != "" && !trail.SameDir(h, firstOf(homes)) {
 		homes = append(homes, h)
 	}
 	return homes
