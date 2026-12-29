@@ -8,7 +8,19 @@
 
 ## Now
 
+Wave 1 (Phases 1–6) of `PLAN-2026-12-29-0753-plan-backlog-and-proposal-triage-remediation-202`: security, correctness, active flakes & cache-buster (`workers: yes`, builder `gemini-4-neon-high`, `judge: none`).
+
+- [ ] Phase 1 — Redaction security (`workflows/fyr_wf_redact.py`), `PYTHONDONTWRITEBYTECODE=1` (`workflows/fyr_wf_env.py`), runtime `strings.Join` (`internal/redact/needles_test.go`)
+- [ ] Phase 2 — `[GREP_GUARD]` short-flag cluster parser (`internal/hooks/guard/hook_pretool_nudge.go`, `guard_grep_test.go`) & `tryLockLandWorktree` `*os.Root` (`internal/gate/land.go`)
+- [ ] Phase 3 — Metrics `judge_fail_rate` legacy-unclassified downgrade (`internal/metrics/diagnostics.go`) & R4 shape-only `RetryPattern.Denied` (`internal/metrics/dream_digest.go`)
+- [ ] Phase 4 — `internal/harness` build-dir test override + `.fyr-gc.json` (`internal/harness/repo.go`) & `preflight_scan.py` `VENDORED.md`/R6 fixes
+- [ ] Phase 5 — `TestSuiteChecks/impact-api-doc-sync` `-race` flake fix (`internal/eval/suite_{checks,outcomes}_test.go`) & `vet-question-and-bypass` prompt tightening (`.agents/eval/GUIDE-eval.md`)
+- [ ] Phase 6 — `cmd/fyr` test hygiene (`/tmp/fyr-install-fixture-*` `TestMain` cleanup, dead `convEnv`/`convSpawnDetachedPrune`, fail-fast `FYR=` stub)
+
 ## Next
+
+- Wave 2 (Phases 7–10) of `PLAN-2026-12-29-0753`: context routing dedupe (~700 B freed) + `--if-fresh`, review/audit/release/AST skills & CLI help, hooks dedup & Graph WCAG 2.5.3 a11y, advisory docs parity
+- Phase 11 (Coordinator-only Closeout) of `PLAN-2026-12-29-0753`: `SPEC-*` sync, global `PROPOSAL-*` closeout, `fyr verify --if-fresh`, `reviewer --code --docs`, `security`, sequential `fyr eval` (9 rows), sync `TODO.md`/`DREAM.md`, handoff (stop before `who: user` real-home install/release)
 
 ## Backlog
 
