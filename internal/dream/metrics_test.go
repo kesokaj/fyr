@@ -26,12 +26,14 @@ func toolConversation(t *testing.T, f fixture) {
 // A real run ingests every session's shape into the metrics store before it
 // dreams (R3, ADR-055), and says so in dream.log.
 func TestRunIngestsMetricsFirst(t *testing.T) {
+	t.Parallel()
+
 	f := newFixture(t)
 	scaffold(t, f)
 	toolConversation(t, f)
-	fakeAgy(t, canned, 0)
 	var out bytes.Buffer
-	if err := Run(runOpts(f, &out)); err != nil {
+	o, _ := parallelRunOpts(t, f, &out, canned, 0)
+	if err := Run(o); err != nil {
 		t.Fatalf("run: %v\n%s", err, out.String())
 	}
 	s, err := metrics.Open(metrics.Path(f.home))
@@ -76,14 +78,14 @@ func TestDryRunDoesNotIngest(t *testing.T) {
 // An ingest failure is logged and changes neither the exit status nor
 // last_run.error: the metrics never stop a dream.
 func TestIngestFailureDoesNotFailDream(t *testing.T) {
+	t.Parallel()
+
 	f := newFixture(t)
 	scaffold(t, f)
-	fakeAgy(t, canned, 0)
-	saved := ingestMetrics
-	t.Cleanup(func() { ingestMetrics = saved })
-	ingestMetrics = func(string) (string, error) { return "", errors.New("disk on fire") }
 	var out bytes.Buffer
-	if err := Run(runOpts(f, &out)); err != nil {
+	o, _ := parallelRunOpts(t, f, &out, canned, 0)
+	o.hooks.IngestMetrics = func(string) (string, error) { return "", errors.New("disk on fire") }
+	if err := Run(o); err != nil {
 		t.Fatalf("run failed because ingest failed: %v", err)
 	}
 	st, err := readState(f.home)
@@ -179,6 +181,7 @@ func TestMetricsSummaryIncludesRedactedDailyDigestAndFailOpens(t *testing.T) {
 	t.Parallel()
 
 	t.Run("missing-store-and-missing-digest-returns-empty", func(t *testing.T) {
+		t.Parallel()
 		got, err := metricsSummary(t.TempDir(), "/proj", since, now)
 		if err != nil || got != "" {
 			t.Fatalf("got = %q, err = %v; want empty, nil", got, err)
@@ -186,6 +189,7 @@ func TestMetricsSummaryIncludesRedactedDailyDigestAndFailOpens(t *testing.T) {
 	})
 
 	t.Run("no-store-but-valid-digest-scrubs-home-and-secrets", func(t *testing.T) {
+		t.Parallel()
 		home := t.TempDir()
 		redactedVal := "gh" + "p_" + strings.Repeat("F", 36)
 		d := metrics.DailyDigest{
@@ -216,6 +220,7 @@ func TestMetricsSummaryIncludesRedactedDailyDigestAndFailOpens(t *testing.T) {
 	})
 
 	t.Run("store-present-includes-digest-or-fail-opens-on-corrupt", func(t *testing.T) {
+		t.Parallel()
 		f := newFixture(t)
 		scaffold(t, f)
 		toolConversation(t, f)

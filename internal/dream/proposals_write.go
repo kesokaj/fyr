@@ -32,6 +32,9 @@ type draftPlan struct {
 // only persist after propose() succeeds. Returns non-draft-wrapper proposals
 // and validated session ratings written.
 func (o Options) writeCounts(conf string, c Collected, r response, cli string, t0 time.Time) (int, int, error) {
+	if o.hooks != nil && strings.TrimSpace(o.Home) != "" && hooksForHome(o.Home) != o.hooks {
+		defer registerHomeHooks(o.Home, o.hooks)()
+	}
 	day := t0.Format("2006-01-02")
 	plan, err := o.planDrafts(filepath.Join(conf, "proposals", "dream"), c.Name, day, r.Skills)
 	if err != nil {
@@ -56,7 +59,7 @@ func (o Options) writeCounts(conf string, c Collected, r response, cli string, t
 	}
 	var ids []string
 	if len(ps) > 0 {
-		ids, err = propose(o.Home, proj, ps, t0)
+		ids, err = o.proposeForHome()(o.Home, proj, ps, t0)
 		if err != nil {
 			return 0, 0, err
 		}
@@ -277,6 +280,13 @@ func (o Options) buildProposals(head string, props []proposal, ratings []metrics
 
 // propose is brain.ProposeAll; a test replaces it.
 var propose = brain.ProposeAll
+
+func (o Options) proposeForHome() func(string, string, []brain.Proposal, time.Time) ([]string, error) {
+	if o.hooks != nil {
+		return o.hooks.proposeFn()
+	}
+	return hooksForHome(o.Home).proposeFn()
+}
 
 // header is what every proposal of one project's dream carries: where it came
 // from and what the model read.

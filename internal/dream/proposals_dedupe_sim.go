@@ -49,6 +49,9 @@ type appliedDedupeContext struct {
 }
 
 func newAppliedDedupeContext(home string, now time.Time) *appliedDedupeContext {
+	if h := hooksForHome(home); h != nil && h.DedupeNow != nil {
+		now = h.DedupeNow()
+	}
 	return &appliedDedupeContext{home: home, now: now}
 }
 
@@ -113,7 +116,7 @@ func ShouldSuppressClosedProposal(home string, now time.Time, rec brain.Record, 
 	if origSignal == "" {
 		origSignal = firstSignalInText(rec.Title + "\n" + rec.Body)
 	}
-	return newAppliedDedupeContext(home, now).shouldSuppressApplied(rec, appliedSHA(rec.Status), origSignal)
+	return (&appliedDedupeContext{home: home, now: now}).shouldSuppressApplied(rec, appliedSHA(rec.Status), origSignal)
 }
 
 // MatchesActiveMemory returns the first active MEMORY-* card ID whose slug and

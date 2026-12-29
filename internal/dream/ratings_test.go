@@ -47,8 +47,10 @@ func seedWorkspaceConvDB(t *testing.T, home string, convs map[string]struct {
 }
 
 func TestAllConversationsRatedWithoutRegistration(t *testing.T) {
+	t.Parallel()
+
 	home := t.TempDir()
-	agyLogin(t)
+	real := makeAgyLoginDir(t)
 
 	// 1. Unregistered git repo (with PLAN-* + HANDOFF-* + recent commit within 24h),
 	//    non-git plain dir (with both stale and active conversations),
@@ -167,7 +169,7 @@ func TestAllConversationsRatedWithoutRegistration(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(bin, "agy"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	hooks := &dreamHooks{RealHome: real, LookPath: lookPathInDir(bin)}
 
 	// 2. DryRun must discover unregistered/non-git/global/harness targets and NEVER call WriteRatings.
 	var dryOut bytes.Buffer
@@ -181,6 +183,7 @@ func TestAllConversationsRatedWithoutRegistration(t *testing.T) {
 		ConversationIdle: time.Hour,
 		HarnessRepo:      harnessRepo,
 		SkipIngest:       true,
+		hooks:            hooks,
 		WriteRatings: func(string, string, []metrics.SessionRating) error {
 			dryCalled = true
 			return nil
@@ -212,6 +215,7 @@ func TestAllConversationsRatedWithoutRegistration(t *testing.T) {
 		Now:              func() time.Time { return now },
 		ConversationIdle: time.Hour,
 		HarnessRepo:      harnessRepo,
+		hooks:            hooks,
 		WriteRatings: func(h, proj string, rows []metrics.SessionRating) error {
 			callbackCalls++
 			s, err := metrics.Open(metrics.Path(h))
@@ -318,6 +322,7 @@ func TestAllConversationsRatedWithoutRegistration(t *testing.T) {
 		ConversationIdle: time.Hour,
 		HarnessRepo:      harnessRepo,
 		SkipIngest:       true,
+		hooks:            hooks,
 	}
 	if err := Run(o2); err != nil {
 		t.Fatalf("Run 2: %v\nlog:\n%s", err, read(t, filepath.Join(home, harness.StateDir, "dream.log")))
@@ -386,6 +391,7 @@ func TestAllConversationsRatedWithoutRegistration(t *testing.T) {
 		Out:        &bytes.Buffer{},
 		Now:        func() time.Time { return t3 },
 		SkipIngest: true,
+		hooks:      hooks,
 	}); err != nil {
 		t.Fatalf("--project plainDir: %v", err)
 	}
@@ -395,6 +401,7 @@ func TestAllConversationsRatedWithoutRegistration(t *testing.T) {
 		Out:        &bytes.Buffer{},
 		Now:        func() time.Time { return t3 },
 		SkipIngest: true,
+		hooks:      hooks,
 	}); err != nil {
 		t.Fatalf("--project GlobalWorkspace: %v", err)
 	}
@@ -418,15 +425,17 @@ func TestAllConversationsRatedWithoutRegistration(t *testing.T) {
 }
 
 func TestConversationIdleFailedCooldownAndWriteRatingsError(t *testing.T) {
+	t.Parallel()
+
 	f := newFixture(t)
-	agyLogin(t)
+	real := makeAgyLoginDir(t)
 	plain := t.TempDir()
 	agyConversations(t, f.home, map[string]agyConv{
 		"c1": {plain, now.Add(-2 * time.Hour), []agyStep{{typ: 14, text: "failing write test conversation"}}},
 	})
 	resp := agyResult(`{"proposals":[],"skills":[],"ratings":[{"conversation_id":"c1","outcome_score":2,"token`+
 		`_efficiency":2,"plan_alignment":"missed","skill_action":"new-skill","target_skill":"skills/x/SKILL.md","summary":"s"}]}`, false)
-	rec := fakeCLI(t, "agy", resp, 0)
+	bin, rec := makeFakeCLIBin(t, "agy", resp, 0)
 
 	at := now
 	o := Options{
@@ -438,6 +447,7 @@ func TestConversationIdleFailedCooldownAndWriteRatingsError(t *testing.T) {
 		Projects:         func(string) ([]search.Project, error) { return []search.Project{{Root: plain, Name: "plain"}}, nil },
 		Scopes:           noScopes,
 		SkipIngest:       true,
+		hooks:            &dreamHooks{RealHome: real, LookPath: lookPathInDir(bin)},
 		WriteRatings:     func(string, string, []metrics.SessionRating) error { return errors.New("metrics locked") },
 	}
 	var ee *ExitError

@@ -3,6 +3,7 @@ package dream
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -13,6 +14,7 @@ import (
 	"github.com/kesokaj/fyr/internal/harness"
 	"github.com/kesokaj/fyr/internal/redact"
 	"github.com/kesokaj/fyr/internal/search"
+	"github.com/kesokaj/fyr/internal/trail"
 )
 
 // The kinds, in prompt order. The metrics summary is dropped first when the
@@ -46,10 +48,46 @@ func collectWindow(home, brainHome string, p search.Project, since, cutoff, now 
 	if !cutoff.IsZero() {
 		upper = cutoff
 	}
-	if err := addRecords(brainHome, p.Root, since, upper, add); err != nil {
+	if h := collectHooks(home, brainHome); h != nil && h.ForDream != nil {
+		if err := addRecordsWithHook(h, brainHome, p.Root, since, upper, add); err != nil {
+			return *c, err
+		}
+	} else if err := addRecords(brainHome, p.Root, since, upper, add); err != nil {
 		return *c, err
 	}
 	return c.finishWindow(home, brainHome, p, since, cutoff, upper, limit, add)
+}
+
+func collectHooks(home, brainHome string) *dreamHooks {
+	if h := hooksForHome(home); h != nil {
+		return h
+	}
+	if h := hooksForHome(brainHome); h != nil {
+		return h
+	}
+	return hooksForPath(brainHome)
+}
+
+func addRecordsWithHook(h *dreamHooks, brainHome, root string, since, now time.Time, add func(kind, label, text string, t time.Time)) error {
+	in, err := h.forDreamFn()(brainHome, root, since, now)
+	if err != nil {
+		return fmt.Errorf("reading the brain store: %w", err)
+	}
+	for _, r := range in.Memory {
+		add(kindMemory, r.ID, r.Title+"\n"+r.Body, recordTime(r))
+	}
+	for _, r := range in.Feedback {
+		add(kindFeedback, r.ID, redactFeedback(r.Body), recordTime(r))
+	}
+	for _, r := range in.Trail {
+		add(kindTrail, r.ID, r.Title+"\n"+r.Body, recordTime(r))
+	}
+	if len(in.Feedback) == 0 && root != "" && root != search.GlobalWorkspace && brainDBExists(brainHome) {
+		if _, _, err := trail.Roots(root); errors.Is(err, trail.ErrNotCheckout) {
+			addNonGitFeedback(brainHome, root, since, now, add)
+		}
+	}
+	return nil
 }
 
 // finishWindow adds skills, metrics summary, Antigravity conversations,
@@ -64,7 +102,7 @@ func (c *Collected) finishWindow(home, brainHome string, p search.Project, since
 	// before it (R3's addendum, ADR-055a). A store that cannot be read is
 	// named as left out; it never fails the project.
 	metricsJSON := ""
-	if sum, err := metricsSummary(home, p.Root, since, upper); err != nil {
+	if sum, err := metricsSummaryForHome(home, p.Root, since, upper); err != nil {
 		c.Dropped = append(c.Dropped, "metrics: "+err.Error())
 	} else {
 		metricsJSON = sum
@@ -110,7 +148,7 @@ func (c *Collected) scrubFitAndRender(home string, limit int) (Collected, error)
 	if err := c.fit(limit); err != nil {
 		return *c, err
 	}
-	c.Prompt = render(*c)
+	c.Prompt = renderForHome(home, *c)
 	return *c, nil
 }
 

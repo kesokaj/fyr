@@ -36,12 +36,20 @@ var ingestMetrics = func(home string) (string, error) {
 // dream: the metrics are a side record, and a dream that stopped for them
 // would also stop the proposals (D16).
 func (o Options) ingestFirst(logf func(string)) {
-	line, err := ingestMetrics(o.Home)
+	h := o.hooks
+	if h == nil {
+		h = hooksForHome(o.Home)
+	}
+	line, err := h.ingestMetricsFn()(o.Home)
 	if err != nil {
 		logf("metrics ingest failed: " + scrub(err.Error(), o.Home))
 		return
 	}
 	logf(line)
+}
+
+func metricsSummaryForHome(home, root string, since, now time.Time) (string, error) {
+	return hooksForHome(home).metricsSummaryFn()(home, root, since, now)
 }
 
 // metricsSummary is the numbers-only summary of root's agent metrics for the

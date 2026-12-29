@@ -63,6 +63,10 @@ func oneLine(label string) string {
 // (audit 2026-10-25, SD-S1).
 var render = prompt
 
+func renderForHome(home string, c Collected) string {
+	return hooksForHome(home).renderFn()(c)
+}
+
 // prompt is the instructions and every input, each fenced and labelled as
 // data, plus what the cap dropped.
 // Its length is always len(head(c)) + len(leftOut(c.Dropped)) plus every

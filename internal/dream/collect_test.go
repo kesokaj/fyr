@@ -1,10 +1,12 @@
 package dream
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -209,13 +211,15 @@ func TestSkillsReadsBlockScalarDescription(t *testing.T) {
 // A secret-shaped label (here a record's ID) is redacted with the
 // texts before the prompt leaves fyr (SD31 of the 2026-10-27 audit).
 func TestCollectRedactsLabels(t *testing.T) {
+	t.Parallel()
+
 	f := newFixture(t)
 	token := "ghp_" + strings.Repeat("A1b2C3d4E5", 4)[:36]
-	saved := forDream
-	t.Cleanup(func() { forDream = saved })
-	forDream = func(string, string, time.Time, time.Time) (brain.DreamInput, error) {
-		return brain.DreamInput{Trail: []brain.Record{{ID: "CHANGE-" + token, Title: "a change", Body: "entry", Updated: fresh.Format(time.RFC3339)}}}, nil
-	}
+	t.Cleanup(registerHomeHooks(f.home, &dreamHooks{
+		ForDream: func(string, string, time.Time, time.Time) (brain.DreamInput, error) {
+			return brain.DreamInput{Trail: []brain.Record{{ID: "CHANGE-" + token, Title: "a change", Body: "entry", Updated: fresh.Format(time.RFC3339)}}}, nil
+		},
+	}))
 	c, err := collect(f.home, project(f), since, time.Now(), maxPrompt)
 	if err != nil {
 		t.Fatal(err)
@@ -233,26 +237,27 @@ func TestCollectRedactsLabels(t *testing.T) {
 // The brain read takes the run's clock, not the wall's (SD32 of the
 // 2026-10-27 audit).
 func TestCollectUsesTheRunsClock(t *testing.T) {
+	t.Parallel()
+
+	home := t.TempDir()
 	root := t.TempDir()
 	write(t, filepath.Join(root, ".agents", "trail.jsonl"), "", old)
 	var got time.Time
-	saved := forDream
-	t.Cleanup(func() { forDream = saved })
-	forDream = func(home, root string, since, now time.Time) (brain.DreamInput, error) {
-		got = now
-		return brain.DreamInput{}, nil
-	}
 	// The metrics summary takes the same clock (the 2026-10-27 re-audit,
 	// SD59a: it still read the wall's).
 	var gotMetrics time.Time
-	savedM := metricsSummary
-	t.Cleanup(func() { metricsSummary = savedM })
-	metricsSummary = func(home, root string, since, now time.Time) (string, error) {
-		gotMetrics = now
-		return "", nil
-	}
+	t.Cleanup(registerHomeHooks(home, &dreamHooks{
+		ForDream: func(home, root string, since, now time.Time) (brain.DreamInput, error) {
+			got = now
+			return brain.DreamInput{}, nil
+		},
+		MetricsSummary: func(home, root string, since, now time.Time) (string, error) {
+			gotMetrics = now
+			return "", nil
+		},
+	}))
 	clock := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
-	if _, err := collect(t.TempDir(), search.Project{Root: root, Name: "p"}, since, clock, maxPrompt); err != nil {
+	if _, err := collect(home, search.Project{Root: root, Name: "p"}, since, clock, maxPrompt); err != nil {
 		t.Fatal(err)
 	}
 	if !got.Equal(clock) {
@@ -291,4 +296,175 @@ func TestCollectDailyDigestUnderKindMetricsDoesNotFlipChanged(t *testing.T) {
 	if !foundMetrics {
 		t.Errorf("collectWindow did not attach daily_digest under kindMetrics: %+v", c.Inputs)
 	}
+}
+
+func TestDreamCollectProposalsParallelSeam(t *testing.T) {
+	t.Parallel()
+
+	// Clean fallback when hooks are unset (zero Options and empty &dreamHooks{}).
+	fallbackHome := t.TempDir()
+	fallbackRoot := t.TempDir()
+	if got, err := collect(fallbackHome, search.Project{Root: fallbackRoot, Name: "fb"}, since, now, maxPrompt); err != nil {
+		t.Fatalf("unset collect fallback: %v", err)
+	} else if !strings.HasPrefix(got.Prompt, "dreaming: fb\n") {
+		t.Fatalf("unset render fallback prompt = %q", got.Prompt)
+	}
+	var fallbackLogs []string
+	(Options{Home: fallbackHome, hooks: &dreamHooks{}}).ingestFirst(func(s string) { fallbackLogs = append(fallbackLogs, s) })
+	if len(fallbackLogs) != 1 || !strings.Contains(fallbackLogs[0], "metrics:") {
+		t.Fatalf("empty dreamHooks ingestFirst fallback logs = %v", fallbackLogs)
+	}
+
+	const workers = 8
+	baseTime := time.Date(2026, 11, 10, 12, 0, 0, 0, time.UTC)
+	type seamCase struct {
+		idx        int
+		home       string
+		root       string
+		appliedID  string
+		appliedRec brain.Record
+	}
+	cases := make([]seamCase, workers)
+	for i := 0; i < workers; i++ {
+		home := t.TempDir()
+		root := t.TempDir()
+		id := seedHarnessProposal(t, home, root, "Dream, harness — Cooldown probe", "skills/probe/SKILL.md", "", "sess-seed", "applied:deadbeef", baseTime)
+		recs, err := brain.List(brain.Options{Home: home, Global: true}, brain.ListFilter{Kind: "proposal"})
+		if err != nil || len(recs) != 1 {
+			t.Fatalf("worker %d list seeded proposal: recs=%d err=%v", i, len(recs), err)
+		}
+		cases[i] = seamCase{idx: i, home: home, root: root, appliedID: id, appliedRec: recs[0]}
+	}
+
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	errs := make(chan error, workers)
+	for _, tc := range cases {
+		wg.Add(1)
+		go func(tc seamCase) {
+			defer wg.Done()
+			<-start
+			errs <- verifyDreamCollectProposalsWorker(tc.idx, tc.home, tc.root, baseTime, tc.appliedRec)
+		}(tc)
+	}
+	close(start)
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Error(err)
+		}
+	}
+
+	// After unregistration, hooksForHome returns nil and production defaults resume.
+	for _, tc := range cases {
+		if hooksForHome(tc.home) != nil {
+			t.Errorf("worker %d left home hooks registered", tc.idx)
+		}
+	}
+}
+
+func verifyDreamCollectProposalsWorker(idx int, home, root string, baseTime time.Time, appliedRec brain.Record) error {
+	wantTrail := fmt.Sprintf("CHANGE-worker-%d", idx)
+	wantMetric := fmt.Sprintf(`{"worker":%d}`, idx)
+	wantPrefix := fmt.Sprintf("rendered-worker-%d:", idx)
+	wantIngest := fmt.Sprintf("ingest-worker-%d", idx)
+	wantPropErr := fmt.Sprintf("propose-fail-%d", idx)
+	wantPropID := fmt.Sprintf("PROPOSAL-worker-%d", idx)
+
+	dedupeAt := baseTime.Add(2 * 24 * time.Hour)
+	wantDedupeKept := 0
+	if idx%2 == 1 {
+		dedupeAt = baseTime.Add(8 * 24 * time.Hour)
+		wantDedupeKept = 1
+	}
+
+	var proposeCalledWith string
+	h := &dreamHooks{
+		ForDream: func(bHome, r string, s, n time.Time) (brain.DreamInput, error) {
+			return brain.DreamInput{
+				Trail: []brain.Record{{ID: wantTrail, Title: "t", Body: "body", Updated: fresh.Format(time.RFC3339)}},
+			}, nil
+		},
+		MetricsSummary: func(hHome, r string, s, n time.Time) (string, error) {
+			return wantMetric, nil
+		},
+		Render: func(c Collected) string {
+			return wantPrefix + prompt(c)
+		},
+		IngestMetrics: func(hHome string) (string, error) {
+			if idx%2 == 1 {
+				return "", errors.New(wantIngest)
+			}
+			return wantIngest, nil
+		},
+		Propose: func(hHome, proj string, ps []brain.Proposal, t0 time.Time) ([]string, error) {
+			proposeCalledWith = hHome
+			if idx%2 == 1 {
+				return nil, errors.New(wantPropErr)
+			}
+			return []string{wantPropID}, nil
+		},
+		DedupeNow: func() time.Time { return dedupeAt },
+	}
+	unregister := registerHomeHooks(home, h)
+	defer unregister()
+
+	// 1. collectWindow exercises ForDream, MetricsSummary, and Render.
+	c, err := collectWindow(home, home, search.Project{Root: root, Name: fmt.Sprintf("p%d", idx)}, since, time.Time{}, now, maxPrompt)
+	if err != nil {
+		return fmt.Errorf("worker %d collectWindow: %w", idx, err)
+	}
+	if !strings.Contains(labels(c), "trail:"+wantTrail) {
+		return fmt.Errorf("worker %d ForDream hook ignored; labels=%s", idx, labels(c))
+	}
+	if !strings.Contains(c.Prompt, wantMetric) {
+		return fmt.Errorf("worker %d MetricsSummary hook ignored", idx)
+	}
+	if !strings.HasPrefix(c.Prompt, wantPrefix) {
+		return fmt.Errorf("worker %d Render hook ignored; prefix=%q", idx, c.Prompt[:min(40, len(c.Prompt))])
+	}
+
+	// 2. ingestFirst exercises IngestMetrics.
+	o := Options{Home: home, DryRun: true, Now: func() time.Time { return now }, hooks: h}
+	var gotLog string
+	o.ingestFirst(func(line string) { gotLog = line })
+	if idx%2 == 1 && !strings.Contains(gotLog, "metrics ingest failed: "+wantIngest) {
+		return fmt.Errorf("worker %d IngestMetrics error hook ignored; log=%q", idx, gotLog)
+	}
+	if idx%2 == 0 && gotLog != wantIngest {
+		return fmt.Errorf("worker %d IngestMetrics success hook ignored; log=%q", idx, gotLog)
+	}
+
+	// 3. writeCounts exercises Propose.
+	col := Collected{Root: root, Name: fmt.Sprintf("p%d", idx)}
+	resp := response{Proposals: []proposal{{Title: "Unique rule", Kind: "rule", Target: "project", File: "AGENTS.md", Text: "Run vet", Evidence: "ev"}}}
+	_, _, werr := o.writeCounts(filepath.Join(home, harness.StateDir), col, resp, "agy", now)
+	if proposeCalledWith != home {
+		return fmt.Errorf("worker %d Propose hook not called with worker home: got %q", idx, proposeCalledWith)
+	}
+	if idx%2 == 1 && (werr == nil || !strings.Contains(werr.Error(), wantPropErr)) {
+		return fmt.Errorf("worker %d Propose error hook ignored; err=%v", idx, werr)
+	}
+	if idx%2 == 0 && werr != nil {
+		return fmt.Errorf("worker %d Propose success hook failed: %v", idx, werr)
+	}
+
+	// 4. dedupeProposals exercises DedupeNow without hijacking explicit ShouldSuppressClosedProposal(now).
+	cand := makeCandidateProposal("Dream, harness — Cooldown probe", "skills/probe/SKILL.md", "", "sess-new")
+	kept, err := dedupeProposals(home, root, []brain.Proposal{cand})
+	if err != nil {
+		return fmt.Errorf("worker %d dedupeProposals: %w", idx, err)
+	}
+	if len(kept) != wantDedupeKept {
+		return fmt.Errorf("worker %d DedupeNow hook ignored: kept=%d want=%d", idx, len(kept), wantDedupeKept)
+	}
+	// Explicit now parameter on ShouldSuppressClosedProposal must NOT be overridden by DedupeNow hook.
+	if !ShouldSuppressClosedProposal(home, baseTime.Add(24*time.Hour), appliedRec, "harness") {
+		return fmt.Errorf("worker %d ShouldSuppressClosedProposal explicit inside-cooldown now overridden", idx)
+	}
+	if ShouldSuppressClosedProposal(home, baseTime.Add(10*24*time.Hour), appliedRec, "harness") {
+		return fmt.Errorf("worker %d ShouldSuppressClosedProposal explicit past-cooldown now overridden", idx)
+	}
+	return nil
 }

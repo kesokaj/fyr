@@ -74,6 +74,8 @@ func TestRatingProposalsDistinctSessionsAndTargetSanitization(t *testing.T) {
 }
 
 func TestProposalDeduplicationAndDraftAtomicity(t *testing.T) {
+	t.Parallel()
+
 	home := t.TempDir()
 	projA := t.TempDir()
 	projB := t.TempDir()
@@ -96,16 +98,17 @@ func TestProposalDeduplicationAndDraftAtomicity(t *testing.T) {
 	}
 
 	// Failing propose() leaves zero draft directories and zero ratings.
-	saved := propose
-	propose = func(string, string, []brain.Proposal, time.Time) ([]string, error) {
-		return nil, errors.New("propose failed")
+	o.hooks = &dreamHooks{
+		Propose: func(string, string, []brain.Proposal, time.Time) ([]string, error) {
+			return nil, errors.New("propose failed")
+		},
 	}
 	ratingsCalled := false
 	o.WriteRatings = func(string, string, []metrics.SessionRating) error { ratingsCalled = true; return nil }
 	if _, _, err := o.writeCounts(conf, colA, respA, "agy", now); err == nil {
 		t.Fatal("expected propose error")
 	}
-	propose = saved
+	o.hooks = nil
 	if ratingsCalled {
 		t.Error("WriteRatings ran despite propose failure")
 	}

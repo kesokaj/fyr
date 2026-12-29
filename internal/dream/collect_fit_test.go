@@ -152,6 +152,8 @@ func TestWatermark(t *testing.T) {
 // under it: two runs send all nine between them (choices E2E 5; at ade98e8
 // the first sent six and the second made no call).
 func TestTwoRunsSendEveryCappedInput(t *testing.T) {
+	t.Parallel()
+
 	f := newFixture(t)
 	scaffold(t, f)
 	pad := strings.Repeat("lorem ipsum dolor sit amet ", 1500)
@@ -159,13 +161,16 @@ func TestTwoRunsSendEveryCappedInput(t *testing.T) {
 		when := day(d)
 		f.addTrail(t, brain.Options{Home: f.home, Dir: f.root, Now: func() time.Time { return when }}, "change", fmt.Sprintf("c%02d", d), fmt.Sprintf("MARK-%d-DAYS-AGO %s\n", d, pad))
 	}
-	rec := fakeAgy(t, `{"proposals":[],"skills":[]}`, 0)
+	real := makeAgyLoginDir(t)
+	bin, rec := makeFakeCLIBin(t, "agy", agyResult(`{"proposals":[],"skills":[]}`, false), 0)
+	hooks := &dreamHooks{RealHome: real, LookPath: lookPathInDir(bin)}
 	marks := map[string]bool{}
 	mark := regexp.MustCompile(`MARK-[0-9]+-DAYS-AGO`)
 	for run := 1; run <= 2; run++ {
 		os.Remove(filepath.Join(rec, "stdin"))
 		var out bytes.Buffer
 		o := runOpts(f, &out)
+		o.hooks = hooks
 		// The second run comes a day later: --all tries a project once in
 		// 24 hours (the cooldown), so the rest waits a day, as it did under
 		// the old once-a-night timer.
@@ -269,6 +274,8 @@ func roomFor(n int) int {
 // four as not sent again, and the next run has nothing; it never sends the
 // same five on every run.
 func TestFitTieGroupNeverStalls(t *testing.T) {
+	t.Parallel()
+
 	ts := day(2)
 	sent, lost := sendRuns(t, trailInputs(ts, ts, ts, ts, ts, ts, ts, ts, ts), roomFor(5))
 	if len(sent) != 1 || strings.Join(sent[0], " ") != "c0 c1 c2 c3 c4" || len(lost) != 4 {
@@ -281,6 +288,8 @@ func TestFitTieGroupNeverStalls(t *testing.T) {
 // back; the second run has the group of three, sends two and names one. No
 // run sends the same inputs again, and every input is sent or named.
 func TestFitTieAboveOlderNeverStalls(t *testing.T) {
+	t.Parallel()
+
 	sent, lost := sendRuns(t, trailInputs(day(3), day(2), day(2), day(2)), roomFor(2))
 	n := len(lost)
 	for _, s := range sent {
@@ -294,6 +303,8 @@ func TestFitTieAboveOlderNeverStalls(t *testing.T) {
 // Nine inputs of nine times, between one and two times the cap: two runs
 // send all nine, none named lost (choices E2E 5).
 func TestFitDistinctTimesLoseNothing(t *testing.T) {
+	t.Parallel()
+
 	var times []time.Time
 	for d := 10; d >= 2; d-- {
 		times = append(times, day(d))
@@ -376,6 +387,8 @@ func TestFitChunksOversizedTranscriptAndDropsTinyRoom(t *testing.T) {
 }
 
 func TestCommandWithModelAndPrepareAgyCatalogPick(t *testing.T) {
+	t.Parallel()
+
 	if got := commandWithModel(""); !equalSlice(got, command()) {
 		t.Fatalf("commandWithModel(\"\") = %v, want %v", got, command())
 	}
@@ -400,7 +413,6 @@ func TestCommandWithModelAndPrepareAgyCatalogPick(t *testing.T) {
 	if err := models.SaveCatalog(catHome, cat); err != nil {
 		t.Fatalf("SaveCatalog: %v", err)
 	}
-	_ = fakeAgy(t, `{"proposals":[],"skills":[]}`, 0)
 	r := &dreamRun{o: Options{Home: catHome}}
 	if err := r.prepareAgy(); err != nil {
 		t.Fatalf("prepareAgy: %v", err)

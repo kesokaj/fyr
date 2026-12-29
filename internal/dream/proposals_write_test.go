@@ -124,6 +124,7 @@ func TestHeaderLargeMultiByteDroppedBoundedAndSanitized(t *testing.T) {
 	}
 
 	t.Run("redacts secret needle", func(t *testing.T) {
+		t.Parallel()
 		gotSecret := o.header(Collected{Root: "/proj", Dropped: []string{"trail tok" + "en = FAKEVALUE"}}, "agy", "2026-11-21")
 		if strings.Contains(gotSecret, "FAKEVALUE") {
 			t.Errorf("secret leaked into header:\n%s", gotSecret)
@@ -134,6 +135,7 @@ func TestHeaderLargeMultiByteDroppedBoundedAndSanitized(t *testing.T) {
 	})
 
 	t.Run("bearer kind prefix does not self-redact entire summary", func(t *testing.T) {
+		t.Parallel()
 		gotBearer := o.header(Collected{Root: "/proj", Dropped: []string{"bearer:foo dropped"}}, "agy", "2026-11-21")
 		if !strings.Contains(gotBearer, "Left out: 1 (bearer 1): bearer:foo dropped\n") {
 			t.Errorf("bearer:foo kind self-redacted header:\n%s", gotBearer)
@@ -141,6 +143,7 @@ func TestHeaderLargeMultiByteDroppedBoundedAndSanitized(t *testing.T) {
 	})
 
 	t.Run("full Left out line stays <= 1024 bytes even with worst-case summary", func(t *testing.T) {
+		t.Parallel()
 		worst := make([]string, 0, 120)
 		for i := 0; i < 60; i++ {
 			worst = append(worst, fmt.Sprintf("kind%02dlongprefix: %s", i, strings.Repeat("Z", 150)))
@@ -162,6 +165,7 @@ func TestHeaderLargeMultiByteDroppedBoundedAndSanitized(t *testing.T) {
 	})
 
 	t.Run("scrubs home path and secret crossing sample boundary", func(t *testing.T) {
+		t.Parallel()
 		boundaryHome := filepath.Join(t.TempDir(), "home-boundary-marker")
 		oBoundary := Options{Home: boundaryHome}
 		ghTok := "gh" + "p_" + strings.Repeat("A1b2C3d4E5", 4)[:36]
@@ -190,6 +194,7 @@ func TestHeaderLargeMultiByteDroppedBoundedAndSanitized(t *testing.T) {
 	})
 
 	t.Run("many distinct long multi-byte kinds stay bounded", func(t *testing.T) {
+		t.Parallel()
 		manyKinds := make([]string, 500)
 		for i := range manyKinds {
 			manyKinds[i] = fmt.Sprintf("種%03d%s: %s", i, strings.Repeat("長", 20), strings.Repeat("語🚀", 50))
@@ -247,6 +252,7 @@ func TestValidProposalAndSectionOptionalDigestMeta(t *testing.T) {
 	o := Options{Home: "/home/tester"}
 
 	t.Run("valid-optional-fields-accepted-and-rendered", func(t *testing.T) {
+		t.Parallel()
 		raw := proposal{
 			Title:             "Tighten grep skill",
 			Kind:              "rule",
@@ -282,6 +288,7 @@ func TestValidProposalAndSectionOptionalDigestMeta(t *testing.T) {
 	})
 
 	t.Run("invalid-optional-fields-ignored-safely", func(t *testing.T) {
+		t.Parallel()
 		raw := proposal{
 			Title:             "Keep safe",
 			Kind:              "rule",
@@ -310,6 +317,7 @@ func TestValidProposalAndSectionOptionalDigestMeta(t *testing.T) {
 	})
 
 	t.Run("omitted-optional-fields-preserve-legacy-output", func(t *testing.T) {
+		t.Parallel()
 		raw := proposal{
 			Title:    "Legacy shape",
 			Kind:     "rule",
@@ -419,6 +427,7 @@ func TestParseProposalMetaHeaderBoundsAndNoOverwrite(t *testing.T) {
 	t.Parallel()
 
 	t.Run("body-prose-target-cannot-overwrite-top-header", func(t *testing.T) {
+		t.Parallel()
 		body := "Dream of ~/repo, 2026-12-01, by agy with no tool granted, from redacted inputs: trail 1.\n" +
 			"Left out: 1 (metrics 1): read failed\n\n" +
 			"Target: project   Kind: rule   File: AGENTS.md\n" +
@@ -435,6 +444,7 @@ func TestParseProposalMetaHeaderBoundsAndNoOverwrite(t *testing.T) {
 	})
 
 	t.Run("body-prose-target-does-not-populate-missing-file-or-flip-target", func(t *testing.T) {
+		t.Parallel()
 		body := "Target: project   Kind: rule\n\n" +
 			"Unindented body paragraph explaining rule.\n" +
 			"Target: harness   File: skills/other/SKILL.md\n"
@@ -445,6 +455,7 @@ func TestParseProposalMetaHeaderBoundsAndNoOverwrite(t *testing.T) {
 	})
 
 	t.Run("duplicate-header-lines-do-not-overwrite-first-parsed-fields", func(t *testing.T) {
+		t.Parallel()
 		body := "Occurrences: 2\n" +
 			"LastSeen: 2026-12-01T10:00:00Z\n\n" +
 			"Dream of ~/repo, 2026-11-30.\n" +
@@ -462,6 +473,7 @@ func TestParseProposalMetaHeaderBoundsAndNoOverwrite(t *testing.T) {
 	})
 
 	t.Run("dedupeProposals-ignores-forged-body-target-and-file", func(t *testing.T) {
+		t.Parallel()
 		home := t.TempDir()
 		proj := t.TempDir()
 		g := brain.Options{Home: home, Global: true, Now: func() time.Time { return time.Now().Add(-time.Hour) }}
@@ -489,6 +501,7 @@ func TestParseProposalMetaHeaderBoundsAndNoOverwrite(t *testing.T) {
 	})
 
 	t.Run("actionscope-above-dream-preamble-and-trailing-footer-session", func(t *testing.T) {
+		t.Parallel()
 		body := "Occurrences: 2\n" +
 			"LastSeen: 2026-12-01T10:00:00Z\n" +
 			"ActionScope: auto_skill\n\n" +

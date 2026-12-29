@@ -15,6 +15,7 @@ func TestDreamExplicitModelEnforcesPolicy(t *testing.T) {
 	t.Parallel()
 
 	t.Run("no policy file still denies tier aliases and interactive-only IDs", func(t *testing.T) {
+		t.Parallel()
 		home := t.TempDir()
 		for _, bad := range []string{"pro", "flash", "flash_lite", "flash-lite", "auto", "inherit", "gemini-pro-orchestrator-neon"} {
 			got, err := (Options{Home: home, Model: bad}).resolveModel()
@@ -28,6 +29,7 @@ func TestDreamExplicitModelEnforcesPolicy(t *testing.T) {
 	})
 
 	t.Run("policy disabled_families, disabled_models, and allowed_models block explicit model", func(t *testing.T) {
+		t.Parallel()
 		home := t.TempDir()
 		cat := models.BuildCatalog(now, []models.CatalogEntry{
 			{ID: "gemini-4-argon-medium", DisplayName: "Gemini 4 Argon (Medium)", Family: "gemini", Subfamily: "argon", Tier: "pro", Effort: "medium", Status: "active"},
@@ -63,6 +65,7 @@ func TestDreamExplicitModelEnforcesPolicy(t *testing.T) {
 	})
 
 	t.Run("corrupt models-policy.json fails closed even with explicit model", func(t *testing.T) {
+		t.Parallel()
 		home := t.TempDir()
 		if err := os.MkdirAll(filepath.Join(home, harness.StateDir), 0o700); err != nil {
 			t.Fatal(err)
@@ -76,6 +79,7 @@ func TestDreamExplicitModelEnforcesPolicy(t *testing.T) {
 	})
 
 	t.Run("unpinned dream with missing catalog fails closed under restrictive policy", func(t *testing.T) {
+		t.Parallel()
 		home := t.TempDir()
 		pol := models.DefaultPolicy()
 		pol.AllowedModels = []string{"gemini-4-*"}
@@ -92,6 +96,7 @@ func TestDreamExplicitModelCatalogAndFormatHardening(t *testing.T) {
 	t.Parallel()
 
 	t.Run("corrupt and symlinked models.json fail closed on explicit model", func(t *testing.T) {
+		t.Parallel()
 		home := t.TempDir()
 		if err := os.MkdirAll(filepath.Join(home, harness.StateDir), 0o700); err != nil {
 			t.Fatal(err)
@@ -121,6 +126,7 @@ func TestDreamExplicitModelCatalogAndFormatHardening(t *testing.T) {
 	})
 
 	t.Run("missing catalog rejects unresolved DisplayName and non-ModelIDRe strings", func(t *testing.T) {
+		t.Parallel()
 		home := t.TempDir()
 		pol := models.DefaultPolicy()
 		pol.DisabledModels = []string{"gemini-3*"}
@@ -150,6 +156,7 @@ func TestDreamExplicitModelCatalogAndFormatHardening(t *testing.T) {
 	})
 
 	t.Run("valid catalog resolves DisplayName and models/ prefix to valid ModelIDRe ID", func(t *testing.T) {
+		t.Parallel()
 		home := t.TempDir()
 		cat := models.BuildCatalog(now, []models.CatalogEntry{
 			{ID: "gemini-4-argon-medium", DisplayName: "Gemini 4 Argon (Medium)", Family: "gemini", Subfamily: "argon", Tier: "pro", Effort: "medium", Status: "active"},

@@ -19,6 +19,11 @@ func setDedupeClock(t *testing.T, fixed time.Time) {
 	dedupeNow = func() time.Time { return fixed }
 }
 
+func setHomeDedupeClock(t *testing.T, home string, fixed time.Time) {
+	t.Helper()
+	t.Cleanup(registerHomeHooks(home, &dreamHooks{DedupeNow: func() time.Time { return fixed }}))
+}
+
 func seedHarnessProposal(t *testing.T, home, proj, title, file, sig, sess, status string, when time.Time) string {
 	t.Helper()
 	var b strings.Builder
@@ -121,22 +126,27 @@ func assertDedupeKept(t *testing.T, home, proj string, cand brain.Proposal, want
 }
 
 func TestSIMDreamDedupe(t *testing.T) {
+	t.Parallel()
+
 	refNow := time.Date(2026, 11, 22, 12, 0, 0, 0, time.UTC)
-	setDedupeClock(t, refNow)
 
 	t.Run("open-and-applied-cooldown-boundaries", func(t *testing.T) {
+		t.Parallel()
 		testSIMDreamDedupeCooldown(t, refNow)
 	})
 	t.Run("still-regressing-and-reverted-unlocked", func(t *testing.T) {
+		t.Parallel()
 		testSIMDreamDedupeRegressRevert(t, refNow)
 	})
 	t.Run("policy-generation-shift-and-legacy-empty-model", func(t *testing.T) {
+		t.Parallel()
 		testSIMDreamDedupeModelShift(t, refNow)
 	})
 }
 
 func testSIMDreamDedupeCooldown(t *testing.T, refNow time.Time) {
 	home, proj := t.TempDir(), "/proj"
+	setHomeDedupeClock(t, home, refNow)
 	seedHarnessProposal(t, home, proj, "Dream, harness — Open rule", "skills/open-a/SKILL.md", "sig:global:open_sig", "sess-open", "queued", refNow.Add(-20*24*time.Hour))
 	seedHarnessProposal(t, home, proj, "Dream, harness — Under 7d", "skills/under7/SKILL.md", "", "sess-u7", "applied:abc1234", refNow.Add(-appliedSkillCooldown+time.Second))
 	seedHarnessProposal(t, home, proj, "Dream, harness — At 7d", "skills/at7/SKILL.md", "", "sess-at7", "applied:def5678", refNow.Add(-appliedSkillCooldown))
@@ -158,6 +168,7 @@ func testSIMDreamDedupeCooldown(t *testing.T, refNow time.Time) {
 
 func testSIMDreamDedupeRegressRevert(t *testing.T, refNow time.Time) {
 	home, proj := t.TempDir(), "/proj"
+	setHomeDedupeClock(t, home, refNow)
 	pReg := seedHarnessProposal(t, home, proj, "Dream, harness — Regressing", "skills/reg/SKILL.md", "sig:global:reg", "sess-r1", "applied:1111aaa", refNow.Add(-24*time.Hour))
 	seedHarnessProposal(t, home, proj, "Dream, harness — Reverted", "skills/rev/SKILL.md", "sig:global:rev", "sess-r2", "applied:2222bbb", refNow.Add(-24*time.Hour))
 	seedHarnessProposal(t, home, proj, "Dream, harness — Digest reg", "skills/dig/SKILL.md", "sig:global:dig_sig", "sess-d1", "applied:3333ccc", refNow.Add(-24*time.Hour))
@@ -179,6 +190,7 @@ func testSIMDreamDedupeRegressRevert(t *testing.T, refNow time.Time) {
 func testSIMDreamDedupeModelShift(t *testing.T, refNow time.Time) {
 	assertPolicyGenerationKeyCases(t)
 	home, proj := t.TempDir(), "/proj"
+	setHomeDedupeClock(t, home, refNow)
 	pShift := seedHarnessProposal(t, home, proj, "Dream, harness — Old gen", "skills/gen/SKILL.md", "", "sess-g1", "applied:4444ddd", refNow.Add(-24*time.Hour))
 	pSame := seedHarnessProposal(t, home, proj, "Dream, harness — Same gen", "skills/same/SKILL.md", "", "sess-g2", "applied:5555eee", refNow.Add(-24*time.Hour))
 	seedHarnessProposal(t, home, proj, "Dream, harness — Legacy bare", "skills/leg/SKILL.md", "", "sess-g3", "applied", refNow.Add(-24*time.Hour))
