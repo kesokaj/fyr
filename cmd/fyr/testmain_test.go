@@ -36,5 +36,7 @@ func TestMain(m *testing.M) {
 	// their own spy seams.
 	gcSpawnDetached = func(string, string) error { return nil }
 	indexSpawnDetached = func(string, string) error { return nil }
-	os.Exit(m.Run())
+	code := m.Run()
+	cleanupInstallFixture()
+	os.Exit(code)
 }

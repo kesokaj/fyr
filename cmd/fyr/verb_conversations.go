@@ -5,7 +5,6 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -28,11 +27,7 @@ const (
 	convEnvConvID = "ANTIGRAVITY_CONVERSATION_ID"
 )
 
-var (
-	convEnv                = os.Getenv
-	convSpawnDetachedPrune = convDefaultSpawnDetachedPrune
-	convTestHomes          sync.Map // convHomeKey(home) -> convTestOverride
-)
+var convTestHomes sync.Map // convHomeKey(home) -> convTestOverride
 
 type convTestOverride struct {
 	env   map[string]string
@@ -46,22 +41,13 @@ func convHomeKey(home string) string {
 	return filepath.Clean(home)
 }
 
-func setConvTestOverride(home string, ov convTestOverride) func() {
-	key := convHomeKey(home)
-	if ov.env != nil {
-		ov.env = maps.Clone(ov.env)
-	}
-	convTestHomes.Store(key, ov)
-	return func() { convTestHomes.Delete(key) }
-}
-
 func convEnvForHome(home, key string) string {
 	if v, ok := convTestHomes.Load(convHomeKey(home)); ok {
 		if ov := v.(convTestOverride); ov.env != nil {
 			return ov.env[key]
 		}
 	}
-	return convEnv(key)
+	return os.Getenv(key)
 }
 
 func convSpawnForHome(home string) error {
@@ -70,7 +56,7 @@ func convSpawnForHome(home string) error {
 			return ov.spawn(home)
 		}
 	}
-	return convSpawnDetachedPrune(home)
+	return convDefaultSpawnDetachedPrune(home)
 }
 
 type convOpts struct {

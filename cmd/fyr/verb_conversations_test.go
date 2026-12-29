@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"database/sql"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -207,6 +208,15 @@ func runConvCmd(t *testing.T, args ...string) (string, int) {
 	var out bytes.Buffer
 	err := run(args, &out)
 	return out.String(), exitOf(err)
+}
+
+func setConvTestOverride(home string, ov convTestOverride) func() {
+	key := convHomeKey(home)
+	if ov.env != nil {
+		ov.env = maps.Clone(ov.env)
+	}
+	convTestHomes.Store(key, ov)
+	return func() { convTestHomes.Delete(key) }
 }
 
 func setConvHomeEnv(t *testing.T, home string, env map[string]string) {

@@ -43,6 +43,15 @@ func sharedInstallFixture(t *testing.T) installFixtureTemplate {
 	return installFixtureData
 }
 
+func cleanupInstallFixture() {
+	root := installFixtureData.root
+	installFixtureData.root = ""
+	if root == "" {
+		return
+	}
+	_ = os.RemoveAll(root)
+}
+
 func buildInstallFixture() (installFixtureTemplate, error) {
 	if checkoutRootErr != nil {
 		return installFixtureTemplate{}, checkoutRootErr
@@ -299,5 +308,52 @@ func assertFixtureIsolation(t *testing.T, repo, homeA, homeB string, origAgents 
 		if _, err := os.Stat(filepath.Join(h, filepath.FromSlash(harness.HooksRel))); err != nil {
 			t.Errorf("%s hooks.json missing after homeA delete: %v", name, err)
 		}
+	}
+}
+
+func TestInstallFixtureCleanup(t *testing.T) {
+	prev := installFixtureData
+	t.Cleanup(func() { installFixtureData = prev })
+
+	// Must-pass: idempotent when unset.
+	installFixtureData = installFixtureTemplate{}
+	cleanupInstallFixture()
+	if installFixtureData.root != "" {
+		t.Fatalf("unset cleanup left root=%q, want empty", installFixtureData.root)
+	}
+
+	// Must-pass: removes fixture root and nested contents without touching sibling dirs.
+	parent := t.TempDir()
+	root := filepath.Join(parent, "fyr-install-fixture-sample")
+	sibling := filepath.Join(parent, "keep-sibling")
+	if err := os.MkdirAll(filepath.Join(root, "home"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "home", "marker.txt"), []byte("x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(sibling, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	installFixtureData = installFixtureTemplate{root: root}
+	cleanupInstallFixture()
+
+	if _, err := os.Stat(root); !os.IsNotExist(err) {
+		t.Fatalf("expected fixture root %s removed, stat err=%v", root, err)
+	}
+	if installFixtureData.root != "" {
+		t.Fatalf("cleanup left root=%q, want empty", installFixtureData.root)
+	}
+	if _, err := os.Stat(sibling); err != nil {
+		t.Fatalf("cleanup affected sibling dir %s: %v", sibling, err)
+	}
+
+	// Must-pass: idempotent on repeat call and when pointing at an already-removed path.
+	cleanupInstallFixture()
+	installFixtureData = installFixtureTemplate{root: root}
+	cleanupInstallFixture()
+	if installFixtureData.root != "" {
+		t.Fatalf("already-removed cleanup left root=%q, want empty", installFixtureData.root)
 	}
 }

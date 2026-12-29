@@ -119,7 +119,10 @@ func TestMockScenario1LedgerAPIZeroScaffoldLifecycle(t *testing.T) {
 	t.Chdir(t.TempDir())
 	proj := t.TempDir()
 	home := copyInstallFixture(t)
-	bin := filepath.Join(home, harness.BinPath)
+	bin := filepath.Join(t.TempDir(), "fyr-fail-fast")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\nexit 99\n"), 0o755); err != nil {
+		t.Fatalf("write fail-fast FYR stub: %v", err)
+	}
 	materializeMockInto(t, proj, bin, home, "mock-ledger-api")
 	for _, absent := range []string{".git", ".agents/scratch/search.db", "AGENTS.md", "PRD.md"} {
 		if _, err := os.Stat(filepath.Join(proj, absent)); err == nil {
