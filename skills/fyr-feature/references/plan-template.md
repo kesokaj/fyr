@@ -32,7 +32,7 @@ Each criterion is a yes/no outcome that still holds if Interfaces were built ano
 
 ## Phases
 <a phase is what one fresh session, reading only this plan and the files it names, finishes and verifies, checkpoint included; a phase that would not be is split here>
-- [ ] Cold-reader check — verify: reviewer report (<REVIEW- ID>), who: AI — expect: every item answered by a D-row, a rebuttal or the pre-build interview; or `[-]` skipped: single-phase or non-multi-wave without `PRD.md` or architectural changes; or the user's same-turn override quoted with its date
+- [ ] Cold-reader check — verify: reviewer report (<REVIEW- ID>), who: AI — expect: every item answered by a D-row, a rebuttal or the pre-build interview; or `[-]` skipped: single-phase without `PRD.md`, architectural, or risk-key triggers (concurrency/async, public CLI/JSON change, 2+ production packages, or trust boundary — list risk keys checked); or the user's same-turn override quoted with its date
 ### Phase 1 — <name> (one session; dependency order: data model and migrations → services → API → UI → e2e)
 files: <required on multi-phase plans (optional on single-phase): comma-separated repo-relative files or directories ending in `/` (never record IDs)>
 model: <required on multi-phase `workers: yes` worker phases: bare model ID from `fyr models --pick builder` or `auto`; omit on single-phase or `workers: no` plans>

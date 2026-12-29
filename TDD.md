@@ -127,7 +127,8 @@ Runs read-only drift, dual-track docs style, spec, requirement, trace, and post-
 
 Implements: M14 · Spec: `SPEC-fyr-docs-harness` · Guide: [Workflows & Build Control](features/workflows-and-build-control.md)
 
-- **Checks (`fyr check`):** Validates flags, paths, anchors, `±2`-line symbol citations, budgets, frontmatter, `SPEC-*` contracts, `R -> M -> T` traces, Track 1 style, `DESIGN.md` refs, `eval-overfit`, presence-gated `route-drift`, nine-item `scaffold-docs`, `todo-sync`, and clean-room deploy notes.
+- **Checks (`fyr check`):** Validates flags, paths, anchors, `±2`-line symbol citations, budgets, frontmatter, `SPEC-*` contracts, and `R -> M -> T` traces. Enforces Track 1 style, `DESIGN.md` refs, `eval-overfit`, presence-gated `route-drift`, nine-item `scaffold-docs`, `todo-sync`, and clean-room deploy notes.
+- **Bug trail (`bug-trail`, `internal/check/bug_trail.go`):** Requires graduated bugs to include `Fix` and `Prevention`/`Graduation` sections and cite existing Go `Test*` symbols.
 - **Exits & deps:** `fyr check` exits `1` on findings; `fyr git-check` exits `2` outside git. Reads trails without SQLite.
 
 ## T15 — Trail git reads

@@ -83,7 +83,7 @@ Follow these seven steps in order:
 1. **Run `fyr resume`:** Load `AGENTS.md`, open records, the newest handoff, `TODO.md`, open plans, and memory.
 2. **Search before opening files:** Query `fyr ast --slice`, `--symbol`, `--contracts`, `--affected`, and `--skeleton`. If scope spans `10+` unread files, dispatch `explorer` and save its brief as a closed recon plan.
 3. **Draft `PLAN-*`:** Write the plan in `.agents/scratch/` per [`skills/fyr-feature/SKILL.md`](skills/fyr-feature/SKILL.md) and store it with `fyr record add plan`. Pick worker and judge models with `fyr models --pick`. If a surface exceeds one screen, author a `SPEC-*` record via `/fyr-spec` first.
-4. **Run a cold-reader check when owed:** Dispatch `reviewer` once with plan text only (`<= 15` tool calls, `<= 10` findings) for multi-wave, `PRD.md`, or architectural plans. Apply accepted fixes with `fyr record edit`.
+4. **Run a cold-reader check when owed:** Dispatch `reviewer` once with plan text only (`<= 15` tool calls, `<= 10` findings). Run it for multi-wave, `PRD.md`, architecture, or risk-keyed single-phase plans (concurrency/async, CLI/JSON changes, `2+` packages, or trust boundaries). Skip other single-phase plans with `[-]` listing risk keys checked. Apply accepted fixes with `fyr record edit`.
 5. **Hold one pre-build interview:** Settle `Open:` rows, approve `PRD.md` or `ADR-*` updates, confirm test tiers, and record `workers: yes | no`. Plans with `>= 3` disjoint AI slices default to `workers: yes`.
    - If `workers: no`, store Phase 1's `/fyr-handoff` with a verbatim `## Kickoff` block and stop.
    - If `workers: yes`, stay in the session and launch Wave 1 as the `/fyr-swarm` coordinator.
