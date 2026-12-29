@@ -260,3 +260,113 @@ func TestLandSequentialReusesPersistentWorktree(t *testing.T) {
 		t.Fatalf("expected persistent worktree %q to remain after sequential lands: %v", wtDir, err)
 	}
 }
+
+func TestTryLockLandWorktreeRefusesSymlink(t *testing.T) {
+	t.Run("refuses symlink lock pointing outside", func(t *testing.T) {
+		repo := t.TempDir()
+		scratchDir := filepath.Join(repo, ".agents", "scratch")
+		if err := os.MkdirAll(scratchDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		outside := filepath.Join(t.TempDir(), "outside.lock")
+		writeFile(t, outside, "do-not-touch")
+		if err := os.Symlink(outside, filepath.Join(scratchDir, landWorktreeLockName)); err != nil {
+			t.Skipf("symlink unsupported: %v", err)
+		}
+		f, locked, err := tryLockLandWorktree(repo)
+		if f != nil {
+			releaseLandLock(f)
+		}
+		if !errors.Is(err, ErrRefused) || locked || f != nil {
+			t.Fatalf("tryLockLandWorktree(symlink outside) = (f=%v, locked=%v, err=%v), want (nil, false, ErrRefused)", f, locked, err)
+		}
+		if got, rerr := os.ReadFile(outside); rerr != nil || string(got) != "do-not-touch" {
+			t.Fatalf("outside target altered: content=%q err=%v", string(got), rerr)
+		}
+	})
+
+	t.Run("refuses dangling symlink lock pointing outside", func(t *testing.T) {
+		repo := t.TempDir()
+		scratchDir := filepath.Join(repo, ".agents", "scratch")
+		if err := os.MkdirAll(scratchDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		outsideMissing := filepath.Join(t.TempDir(), "must-not-create.lock")
+		if err := os.Symlink(outsideMissing, filepath.Join(scratchDir, landWorktreeLockName)); err != nil {
+			t.Skipf("symlink unsupported: %v", err)
+		}
+		f, locked, err := tryLockLandWorktree(repo)
+		if f != nil {
+			releaseLandLock(f)
+		}
+		if !errors.Is(err, ErrRefused) || locked || f != nil {
+			t.Fatalf("tryLockLandWorktree(dangling symlink) = (f=%v, locked=%v, err=%v), want (nil, false, ErrRefused)", f, locked, err)
+		}
+		if _, serr := os.Lstat(outsideMissing); !errors.Is(serr, os.ErrNotExist) {
+			t.Fatalf("dangling symlink target should not exist, lstat err=%v", serr)
+		}
+	})
+
+	t.Run("refuses symlink lock pointing inside scratch", func(t *testing.T) {
+		repo := t.TempDir()
+		scratchDir := filepath.Join(repo, ".agents", "scratch")
+		if err := os.MkdirAll(scratchDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		writeFile(t, filepath.Join(scratchDir, "target.txt"), "keep")
+		if err := os.Symlink("target.txt", filepath.Join(scratchDir, landWorktreeLockName)); err != nil {
+			t.Skipf("symlink unsupported: %v", err)
+		}
+		f, locked, err := tryLockLandWorktree(repo)
+		if f != nil {
+			releaseLandLock(f)
+		}
+		if !errors.Is(err, ErrRefused) || locked || f != nil {
+			t.Fatalf("tryLockLandWorktree(in-root symlink) = (f=%v, locked=%v, err=%v), want (nil, false, ErrRefused)", f, locked, err)
+		}
+	})
+
+	t.Run("refuses symlinked scratch directory", func(t *testing.T) {
+		repo := t.TempDir()
+		agentsDir := filepath.Join(repo, ".agents")
+		if err := os.MkdirAll(agentsDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		outsideDir := t.TempDir()
+		if err := os.Symlink(outsideDir, filepath.Join(agentsDir, "scratch")); err != nil {
+			t.Skipf("symlink unsupported: %v", err)
+		}
+		f, locked, err := tryLockLandWorktree(repo)
+		if f != nil {
+			releaseLandLock(f)
+		}
+		if !errors.Is(err, ErrRefused) || locked || f != nil {
+			t.Fatalf("tryLockLandWorktree(symlink scratch dir) = (f=%v, locked=%v, err=%v), want (nil, false, ErrRefused)", f, locked, err)
+		}
+		if _, serr := os.Lstat(filepath.Join(outsideDir, landWorktreeLockName)); !errors.Is(serr, os.ErrNotExist) {
+			t.Fatalf("lock file created through symlinked scratch dir, lstat err=%v", serr)
+		}
+	})
+
+	t.Run("locks regular scratch lock file and blocks concurrent caller", func(t *testing.T) {
+		repo := t.TempDir()
+		f1, locked1, err := tryLockLandWorktree(repo)
+		if err != nil || !locked1 || f1 == nil {
+			t.Fatalf("tryLockLandWorktree(clean) = (f=%v, locked=%v, err=%v), want non-nil locked", f1, locked1, err)
+		}
+		defer releaseLandLock(f1)
+
+		lockPath := filepath.Join(repo, ".agents", "scratch", landWorktreeLockName)
+		info, err := os.Lstat(lockPath)
+		if err != nil || !info.Mode().IsRegular() {
+			t.Fatalf("expected regular lock file at %s, info=%v err=%v", lockPath, info, err)
+		}
+		f2, locked2, err := tryLockLandWorktree(repo)
+		if f2 != nil {
+			releaseLandLock(f2)
+		}
+		if err != nil || locked2 || f2 != nil {
+			t.Fatalf("concurrent tryLockLandWorktree = (f=%v, locked=%v, err=%v), want (nil, false, nil)", f2, locked2, err)
+		}
+	})
+}

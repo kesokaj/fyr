@@ -245,14 +245,11 @@ func landWorktreeDir(ctx context.Context, root, commit string) (string, func(), 
 	if err := checkScratchNoSymlinks(root); err != nil {
 		return "", nil, err
 	}
-	scratchDir := filepath.Join(root, ".agents", "scratch")
-	if err := os.MkdirAll(scratchDir, 0o755); err != nil {
-		return "", nil, err
-	}
-	lockFile, locked, err := tryLockLandWorktree(scratchDir)
+	lockFile, locked, err := tryLockLandWorktree(root)
 	if err != nil {
 		return "", nil, err
 	}
+	scratchDir := filepath.Join(root, ".agents", "scratch")
 	if !locked {
 		return fallbackTempLandWorktree(ctx, root, scratchDir, commit)
 	}
@@ -270,18 +267,28 @@ func landWorktreeDir(ctx context.Context, root, commit string) (string, func(), 
 	return wtDir, release, nil
 }
 
-func tryLockLandWorktree(scratchDir string) (*os.File, bool, error) {
-	lockPath := filepath.Join(scratchDir, landWorktreeLockName)
-	if info, err := os.Lstat(lockPath); err == nil {
+func tryLockLandWorktree(root string) (*os.File, bool, error) {
+	dirRoot, err := openScratchRoot(root)
+	if err != nil {
+		return nil, false, err
+	}
+	defer func() { _ = dirRoot.Close() }()
+	if info, err := dirRoot.Lstat(landWorktreeLockName); err == nil {
 		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
-			return nil, false, refusef("land worktree lock %s is not a regular file", lockPath)
+			return nil, false, refusef("land worktree lock %s is not a regular file", landWorktreeLockName)
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return nil, false, err
 	}
-	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
+	f, err := dirRoot.OpenFile(landWorktreeLockName, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return nil, false, err
+	}
+	fInfo, fErr := f.Stat()
+	lInfo, lErr := dirRoot.Lstat(landWorktreeLockName)
+	if fErr != nil || lErr != nil || !fInfo.Mode().IsRegular() || lInfo.Mode()&os.ModeSymlink != 0 || !os.SameFile(lInfo, fInfo) {
+		_ = f.Close()
+		return nil, false, refusef("land worktree lock %s is not a regular file", landWorktreeLockName)
 	}
 	locked, err := lockVerifyFile(f)
 	if err != nil || !locked {

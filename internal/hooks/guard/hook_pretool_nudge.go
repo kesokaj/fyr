@@ -267,7 +267,7 @@ func parseBashGrepSegment(cmdTok string, rest []string) (grepGuardRequest, bool)
 	return grepGuardRequest{}, false
 }
 
-var grepValFlags = []string{"-A", "-B", "-C", "-m", "-t", "--type", "-T", "--type-not", "--max-count", "--context", "--after-context", "--before-context", "-j", "--threads", "--color", "--colors", "--sort", "--engine", "--exclude", "--exclude-dir"}
+var grepValFlags = []string{"-A", "-B", "-C", "-m", "-t", "--type", "-T", "--type-not", "--max-count", "--context", "--after-context", "--before-context", "-j", "--threads", "--color", "--colors", "--sort", "--engine", "--exclude", "--exclude-dir", "--exclude-from", "--label", "--binary-files", "-d", "--directories", "-D", "--devices"}
 
 func parseGrepCommandRequest(tool string, args []string) (grepGuardRequest, bool) {
 	req := grepGuardRequest{tool: tool}
@@ -373,24 +373,31 @@ func grepGuardStepOtherFlag(tool string, args []string, i int, req *grepGuardReq
 		req.recursive = true
 		return i, true, false
 	}
+	return grepGuardStepShortCluster(args, i, req, tool != "rg", false)
+}
+
+func grepGuardStepShortCluster(args []string, i int, req *grepGuardRequest, allowRecursive, stopOnO bool) (int, bool, bool) {
+	a := args[i]
 	if strings.HasPrefix(a, "--") || len(a) < 2 {
 		return i, true, false
 	}
 	cluster := a[1:]
-	if cluster[0] == 'e' && len(cluster) > 1 {
-		if req.pattern == "" {
-			req.pattern = cluster[1:]
+	for idx, r := range cluster {
+		switch {
+		case r == 'O' && stopOnO:
+			return i, true, false
+		case r == 'f':
+			return i, true, true
+		case r == 'e':
+			if rest := cluster[idx+1:]; rest == "" {
+				return grepGuardConsumePatternArg(args, i, &req.pattern)
+			} else if req.pattern == "" {
+				req.pattern = rest
+			}
+			return i, true, false
+		case allowRecursive && (r == 'r' || r == 'R'):
+			req.recursive = true
 		}
-		return i, true, false
-	}
-	if tool != "rg" && strings.ContainsAny(cluster, "rR") {
-		req.recursive = true
-	}
-	switch cluster[len(cluster)-1] {
-	case 'f':
-		return i, true, true
-	case 'e':
-		return grepGuardConsumePatternArg(args, i, &req.pattern)
 	}
 	return i, true, false
 }
@@ -447,18 +454,8 @@ func stepGitGrepFlagArg(args []string, i int, req *grepGuardRequest) (int, bool,
 }
 
 func stepGitGrepOtherFlag(args []string, i int, req *grepGuardRequest) (int, bool, bool) {
-	a := args[i]
-	grepGuardApplyFixedStringFlag("git grep", a, &req.fixedString)
-	if strings.HasPrefix(a, "--") || len(a) < 2 || strings.ContainsRune(a[1:len(a)-1], 'O') {
-		return i, true, false
-	}
-	switch a[len(a)-1] {
-	case 'f':
-		return i, true, true
-	case 'e':
-		return grepGuardConsumePatternArg(args, i, &req.pattern)
-	}
-	return i, true, false
+	grepGuardApplyFixedStringFlag("git grep", args[i], &req.fixedString)
+	return grepGuardStepShortCluster(args, i, req, false, true)
 }
 
 func grepGuardExtractGitCDir(globalArgs []string) string {

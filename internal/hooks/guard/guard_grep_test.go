@@ -183,15 +183,29 @@ func TestGrepGuardFixedStringFlagParsing(t *testing.T) {
 		{"grep_dashdash_long_pattern", `grep -r -- --fixed-strings .`, false, "--fixed-strings"},
 		{"grep_e_F_pattern", `grep -r -e -F .`, false, "-F"},
 		{"grep_eF_attached_pattern", `grep -r -eF .`, false, "F"},
-		{"grep_neF_attached_not_fixed", `grep -r -neF .`, false, "."},
+		{"grep_neF_attached_not_fixed", `grep -r -neF .`, false, "F"},
+		{"grep_mid_cluster_Fe", `grep -r -FeReconcileProjectIndex .`, true, "ReconcileProjectIndex"},
+		{"grep_mid_cluster_ne", `grep -r -neReconcileProjectIndex .`, false, "ReconcileProjectIndex"},
 		{"grep_F_overridden_by_E", `grep -rF -E "literal" .`, false, "literal"},
+		{"grep_valflag_label_F", `grep -r --label -F "pat" .`, false, "pat"},
+		{"grep_valflag_binary_files_F", `grep -r --binary-files -F "pat" .`, false, "pat"},
+		{"grep_valflag_d_F", `grep -r -d -F "pat" .`, false, "pat"},
+		{"grep_valflag_directories_F", `grep -r --directories -F "pat" .`, false, "pat"},
+		{"grep_valflag_D_F", `grep -r -D -F "pat" .`, false, "pat"},
+		{"grep_valflag_devices_F", `grep -r --devices -F "pat" .`, false, "pat"},
+		{"grep_valflag_exclude_from_F", `grep -r --exclude-from -F "pat" .`, false, "pat"},
 		{"git_grep_dashdash_F_pattern", `git grep -- -F`, false, "-F"},
 		{"git_grep_e_F_pattern", `git grep -e -F`, false, "-F"},
 		{"git_grep_ne_F_pattern", `git grep -ne -F`, false, "-F"},
 		{"git_grep_Fe_dash_pattern", `git grep -Fe -bar`, true, "-bar"},
 		{"git_grep_eF_attached_pattern", `git grep -eF`, false, "F"},
+		{"git_grep_mid_cluster_Fe", `git grep -FeReconcileProjectIndex`, true, "ReconcileProjectIndex"},
+		{"git_grep_mid_cluster_ne", `git grep -neReconcileProjectIndex`, false, "ReconcileProjectIndex"},
+		{"git_grep_nef_attached_pattern", `git grep -nef`, false, "f"},
 		{"git_grep_F_overridden_no_fixed", `git grep -F --no-fixed-strings "literal"`, false, "literal"},
 		{"git_grep_O_pager_F_not_fixed", `git grep -OFoo "literal"`, false, "literal"},
+		{"git_grep_nOFoo_pager_not_fixed", `git grep -nOFoo "literal"`, false, "literal"},
+		{"git_grep_nOf_pager_no_abort", `git grep -nOf "literal"`, false, "literal"},
 		{"rg_F_not_exempt", `rg -F "literal"`, false, "literal"},
 		{"rg_long_not_exempt", `rg --fixed-strings "literal"`, false, "literal"},
 		{"fgrep_not_exempt", `fgrep -r "literal" .`, false, "literal"},
@@ -206,6 +220,47 @@ func TestGrepGuardFixedStringFlagParsing(t *testing.T) {
 			got := reqs[0]
 			if got.fixedString != tc.wantFixed || got.pattern != tc.wantPat {
 				t.Errorf("extractBashGrepInvocations(%q) = {fixed:%v pat:%q}, want {fixed:%v pat:%q}", tc.cmd, got.fixedString, got.pattern, tc.wantFixed, tc.wantPat)
+			}
+		})
+	}
+
+	recCases := []struct {
+		name    string
+		cmd     string
+		wantPat string
+		wantRec bool
+	}{
+		{"grep_nebar_optarg_r_not_recursive", `grep -nebar .`, "bar", false},
+		{"grep_rnebar_r_before_e_recursive", `grep -rnebar .`, "bar", true},
+	}
+	for _, tc := range recCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			reqs := extractBashGrepInvocations(tc.cmd)
+			if len(reqs) != 1 {
+				t.Fatalf("extractBashGrepInvocations(%q) len = %d (%+v), want 1", tc.cmd, len(reqs), reqs)
+			}
+			got := reqs[0]
+			if got.fixedString || got.pattern != tc.wantPat || got.recursive != tc.wantRec {
+				t.Errorf("extractBashGrepInvocations(%q) = {fixed:%v pat:%q rec:%v}, want {fixed:false pat:%q rec:%v}", tc.cmd, got.fixedString, got.pattern, got.recursive, tc.wantPat, tc.wantRec)
+			}
+		})
+	}
+
+	abortCases := []struct {
+		name string
+		cmd  string
+	}{
+		{"git_grep_nfe_aborts", `git grep -nfe foo`},
+		{"git_grep_nf_attached_aborts", `git grep -nfpatterns.txt foo`},
+		{"grep_nf_attached_aborts", `grep -r -nfpatterns.txt foo .`},
+		{"grep_f_attached_aborts", `grep -r -fpatterns.txt foo .`},
+	}
+	for _, tc := range abortCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if reqs := extractBashGrepInvocations(tc.cmd); len(reqs) != 0 {
+				t.Fatalf("extractBashGrepInvocations(%q) = %+v, want empty (abort on -f)", tc.cmd, reqs)
 			}
 		})
 	}
