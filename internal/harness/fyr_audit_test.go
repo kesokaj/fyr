@@ -2703,3 +2703,194 @@ func assertAuditSkillsTaxDedupUnit(t *testing.T, scriptDir, repo string, env []s
 		t.Fatalf("skills context tax dedup unit check failed: %v\n%s", err, pyOut)
 	}
 }
+
+func seedVendoredForkLinksFixture(t *testing.T, repo string, env []string) {
+	t.Helper()
+	vendoredMD := strings.Join([]string{
+		"# Vendored third-party skills",
+		"",
+		"## Forks",
+		"",
+		"| Skill | Publisher | Derived from | Pin | Local changes | License |",
+		"|-------|-----------|--------------|-----|---------------|---------|",
+		"| vendored-fork | Upstream | example.invalid/repo | 0123456789abcdef0123456789abcdef01234567 | trimmed | MIT |",
+		"| bash wizard (two files in `bash`, not a standalone skill) | Upstream | example.invalid/repo | 0123456789abcdef0123456789abcdef01234567 | folded | MIT |",
+		"| ../escape-attempt | Bad | example.invalid/repo | 0123456789abcdef0123456789abcdef01234567 | bad | MIT |",
+		"",
+		"## Notes",
+		"",
+		"| notes-only-skill | Note | example.invalid/repo | 0123456789abcdef0123456789abcdef01234567 | note | MIT |",
+	}, "\n") + "\n"
+	files := map[string]string{
+		"skills/VENDORED.md":                              vendoredMD,
+		"skills/vendored-fork/SKILL.md":                   "# Fork\n\nSee [broken skill link](missing-fork-skill.md).\n",
+		"skills/vendored-fork/references/README.md":       "# Ref\n\nSee [upstream ref](missing-upstream-ref.md).\n",
+		"skills/vendored-fork/references/nested/guide.md": "# Nested\n\nSee [nested ref](missing-nested-ref.md).\n",
+		"skills/notes-only-skill/references/doc.md":       "# Notes\n\nSee [notes broken](missing-notes-ref.md).\n",
+		"skills/other-skill/references/doc.md":            "# Other\n\nSee [other broken](missing-other-ref.md).\n",
+	}
+	for rel, body := range files {
+		p := filepath.Join(repo, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		commitAuditFixtureChange(t, repo, env, rel, body, "add "+rel)
+	}
+}
+
+func readBrokenMDLinks(t *testing.T, stateDir string) []struct {
+	Doc    string `json:"doc"`
+	Target string `json:"target"`
+} {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(stateDir, "preflight-summary.json"))
+	if err != nil {
+		t.Fatalf("read preflight-summary.json: %v", err)
+	}
+	var summary struct {
+		CodeAndDocs struct {
+			Broken []struct {
+				Doc    string `json:"doc"`
+				Target string `json:"target"`
+			} `json:"broken_relative_md_links"`
+		} `json:"code_and_docs"`
+	}
+	if err := json.Unmarshal(raw, &summary); err != nil {
+		t.Fatalf("unmarshal preflight-summary.json: %v", err)
+	}
+	return summary.CodeAndDocs.Broken
+}
+
+// TestPreflightScanVendoredAndNoHomeFallback verifies that fyr-audit's
+// preflight_scan.py skips broken-link checks under skills/<name>/references/
+// for regular symlink-free skills/VENDORED.md ## Forks rows (while keeping
+// SKILL.md checked and refusing symlinked VENDORED.md) and never falls back to
+// Path.home() in resolve_fyr_bin (PRD.md R6).
+func TestPreflightScanVendoredAndNoHomeFallback(t *testing.T) {
+	t.Parallel()
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("python3 not installed")
+	}
+	scriptDir := filepath.Join(fyrAuditDir(t), "scripts")
+	script := filepath.Join(scriptDir, "preflight_scan.py")
+
+	t.Run("vendored_forks_references_excluded_skill_md_checked", func(t *testing.T) {
+		t.Parallel()
+		repo, _, baseEnv := initAuditFixtureRepo(t)
+		tmpHome := evalTempDir(t)
+		cleanEnv := envWithoutKey(baseEnv, "FYR_AUDIT_STATE_DIR")
+		seedVendoredForkLinksFixture(t, repo, cleanEnv)
+
+		out, errs, code := runPyAudit(t, cleanEnv, "", script,
+			"--root", repo, "--home", tmpHome, "--mode", "full")
+		if code != 0 {
+			t.Fatalf("preflight exit=%d\nstdout=%s\nstderr=%s", code, out, errs)
+		}
+		broken := readBrokenMDLinks(t, parsePreflightStateDir(t, out))
+		got := map[string]string{}
+		for _, b := range broken {
+			got[b.Doc] = b.Target
+		}
+		want := map[string]string{
+			"skills/vendored-fork/SKILL.md":             "missing-fork-skill.md",
+			"skills/notes-only-skill/references/doc.md": "missing-notes-ref.md",
+			"skills/other-skill/references/doc.md":      "missing-other-ref.md",
+		}
+		if len(got) != len(want) {
+			t.Fatalf("broken links = %v, want %v", broken, want)
+		}
+		for doc, target := range want {
+			if got[doc] != target {
+				t.Errorf("broken[%q] = %q, want %q (all=%v)", doc, got[doc], target, broken)
+			}
+		}
+	})
+
+	t.Run("symlinked_vendored_md_refused", func(t *testing.T) {
+		t.Parallel()
+		repo, _, baseEnv := initAuditFixtureRepo(t)
+		tmpHome := evalTempDir(t)
+		cleanEnv := envWithoutKey(baseEnv, "FYR_AUDIT_STATE_DIR")
+		seedVendoredForkLinksFixture(t, repo, cleanEnv)
+
+		outside := evalTempDir(t)
+		vendoredTarget := filepath.Join(outside, "VENDORED.md")
+		data, err := os.ReadFile(filepath.Join(repo, "skills", "VENDORED.md"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(vendoredTarget, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		vendoredPath := filepath.Join(repo, "skills", "VENDORED.md")
+		if err := os.Remove(vendoredPath); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(vendoredTarget, vendoredPath); err != nil {
+			t.Fatal(err)
+		}
+
+		out, errs, code := runPyAudit(t, cleanEnv, "", script,
+			"--root", repo, "--home", tmpHome, "--mode", "full")
+		if code != 0 {
+			t.Fatalf("preflight exit=%d\nstdout=%s\nstderr=%s", code, out, errs)
+		}
+		broken := readBrokenMDLinks(t, parsePreflightStateDir(t, out))
+		got := map[string]bool{}
+		for _, b := range broken {
+			got[b.Doc] = true
+		}
+		for _, wantDoc := range []string{
+			"skills/vendored-fork/SKILL.md",
+			"skills/vendored-fork/references/README.md",
+			"skills/vendored-fork/references/nested/guide.md",
+			"skills/notes-only-skill/references/doc.md",
+			"skills/other-skill/references/doc.md",
+		} {
+			if !got[wantDoc] {
+				t.Errorf("symlinked VENDORED.md should be refused, missing broken link for %q in %v", wantDoc, broken)
+			}
+		}
+	})
+
+	t.Run("resolve_fyr_bin_no_path_home_fallback", func(t *testing.T) {
+		t.Parallel()
+		repo, _, baseEnv := initAuditFixtureRepo(t)
+		realHome := evalTempDir(t)
+		explicitHome := evalTempDir(t)
+
+		realBinDir := filepath.Join(realHome, ".local", "bin")
+		if err := os.MkdirAll(realBinDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		realFyr := filepath.Join(realBinDir, "fyr")
+		if err := os.WriteFile(realFyr, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		env := envWithKey(envWithKey(baseEnv, "HOME", realHome), "PATH", filepath.Join(realHome, "empty-path"))
+		pyCode := strings.Join([]string{
+			"import inspect, os, pathlib, sys",
+			"sys.dont_write_bytecode = True",
+			"sys.path.insert(0, sys.argv[1])",
+			"import preflight_scan as p",
+			"src = inspect.getsource(p.resolve_fyr_bin)",
+			"assert 'Path.home' not in src, f'resolve_fyr_bin still references Path.home: {src}'",
+			"explicit_home = pathlib.Path(sys.argv[2])",
+			"repo = pathlib.Path(sys.argv[3])",
+			"got = p.resolve_fyr_bin(explicit_home, repo, repo)",
+			"assert got is None, f'resolve_fyr_bin fell back to Path.home(): {got!r}'",
+			"exp_bin = explicit_home / '.local' / 'bin' / 'fyr'",
+			"exp_bin.parent.mkdir(parents=True, exist_ok=True)",
+			"exp_bin.write_text('#!/bin/sh\\nexit 0\\n', encoding='utf-8')",
+			"os.chmod(exp_bin, 0o755)",
+			"got2 = p.resolve_fyr_bin(explicit_home, repo, repo)",
+			"assert got2 == os.path.abspath(str(exp_bin)), f'got {got2!r}, want {exp_bin!r}'",
+		}, "\n")
+		cmd := exec.Command("python3", "-B", "-c", pyCode, scriptDir, explicitHome, repo)
+		cmd.Env = env
+		if pyOut, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("resolve_fyr_bin check failed: %v\n%s", err, pyOut)
+		}
+	})
+}

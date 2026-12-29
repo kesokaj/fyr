@@ -2554,3 +2554,111 @@ func assertProjectAuditTopLevelSkillsContextTax(t *testing.T, scriptDir string) 
 	assertAuditOnDemandSkillCount(t, stateDir, 2)
 	assertAuditSkillsTaxDedupUnit(t, scriptDir, repo, env)
 }
+
+// TestProjectAuditVendoredExclusions verifies that project-audit's
+// preflight_scan.py skips broken-link checks under skills/<name>/references/
+// for regular symlink-free skills/VENDORED.md ## Forks rows, keeps SKILL.md
+// checked, and refuses symlinked VENDORED.md.
+func TestProjectAuditVendoredExclusions(t *testing.T) {
+	t.Parallel()
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("python3 not installed")
+	}
+	scriptDir := filepath.Join(projectAuditDir(t), "scripts")
+	script := filepath.Join(scriptDir, "preflight_scan.py")
+
+	t.Run("vendored_forks_references_excluded_skill_md_checked", func(t *testing.T) {
+		t.Parallel()
+		repo, _, env := initAuditFixtureRepo(t)
+		stateDir := evalTempDir(t)
+		seedVendoredForkLinksFixture(t, repo, env)
+
+		out, errs, code := runPyAudit(t, env, "", script,
+			"--root", repo, "--state-dir", stateDir, "--mode", "full")
+		if code != 0 {
+			t.Fatalf("preflight exit=%d\nstdout=%s\nstderr=%s", code, out, errs)
+		}
+		broken := readBrokenMDLinks(t, stateDir)
+		got := map[string]string{}
+		for _, b := range broken {
+			got[b.Doc] = b.Target
+		}
+		want := map[string]string{
+			"skills/vendored-fork/SKILL.md":             "missing-fork-skill.md",
+			"skills/notes-only-skill/references/doc.md": "missing-notes-ref.md",
+			"skills/other-skill/references/doc.md":      "missing-other-ref.md",
+		}
+		if len(got) != len(want) {
+			t.Fatalf("broken links = %v, want %v", broken, want)
+		}
+		for doc, target := range want {
+			if got[doc] != target {
+				t.Errorf("broken[%q] = %q, want %q (all=%v)", doc, got[doc], target, broken)
+			}
+		}
+
+		// Direct 3-arg check_markdown_links unit check without explicit cache arg.
+		pyCode := strings.Join([]string{
+			"import pathlib, sys",
+			"sys.dont_write_bytecode = True",
+			"sys.path.insert(0, sys.argv[1])",
+			"import preflight_scan as p",
+			"root = pathlib.Path(sys.argv[2])",
+			"ref = root / 'skills/vendored-fork/references/README.md'",
+			"assert p.check_markdown_links(root, ref, ref.read_text(encoding='utf-8')) == []",
+			"sk = root / 'skills/vendored-fork/SKILL.md'",
+			"assert len(p.check_markdown_links(root, sk, sk.read_text(encoding='utf-8'))) == 1",
+		}, "\n")
+		cmd := exec.Command("python3", "-B", "-c", pyCode, scriptDir, repo)
+		cmd.Env = env
+		if pyOut, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("direct check_markdown_links unit check failed: %v\n%s", err, pyOut)
+		}
+	})
+
+	t.Run("symlinked_vendored_md_refused", func(t *testing.T) {
+		t.Parallel()
+		repo, _, env := initAuditFixtureRepo(t)
+		stateDir := evalTempDir(t)
+		seedVendoredForkLinksFixture(t, repo, env)
+
+		outside := evalTempDir(t)
+		vendoredTarget := filepath.Join(outside, "VENDORED.md")
+		data, err := os.ReadFile(filepath.Join(repo, "skills", "VENDORED.md"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(vendoredTarget, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		vendoredPath := filepath.Join(repo, "skills", "VENDORED.md")
+		if err := os.Remove(vendoredPath); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(vendoredTarget, vendoredPath); err != nil {
+			t.Fatal(err)
+		}
+
+		out, errs, code := runPyAudit(t, env, "", script,
+			"--root", repo, "--state-dir", stateDir, "--mode", "full")
+		if code != 0 {
+			t.Fatalf("preflight exit=%d\nstdout=%s\nstderr=%s", code, out, errs)
+		}
+		broken := readBrokenMDLinks(t, stateDir)
+		got := map[string]bool{}
+		for _, b := range broken {
+			got[b.Doc] = true
+		}
+		for _, wantDoc := range []string{
+			"skills/vendored-fork/SKILL.md",
+			"skills/vendored-fork/references/README.md",
+			"skills/vendored-fork/references/nested/guide.md",
+			"skills/notes-only-skill/references/doc.md",
+			"skills/other-skill/references/doc.md",
+		} {
+			if !got[wantDoc] {
+				t.Errorf("symlinked VENDORED.md should be refused, missing broken link for %q in %v", wantDoc, broken)
+			}
+		}
+	})
+}

@@ -1207,9 +1207,109 @@ def extract_inline_md_targets(line: str) -> list[str]:
   return targets
 
 
-def check_markdown_links(root: Path, path: Path, text: str) -> list[dict[str, Any]]:
+_VENDORED_SKILL_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*\Z")
+_VENDORED_MD_MAX_BYTES = 256 * 1024
+
+
+def load_vendored_fork_skills(root: Path) -> frozenset[str]:
+  """Parse regular symlink-free <root>/skills/VENDORED.md ## Forks column 1."""
+  dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+  file_flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+  dir_fd = -1
+  fd = -1
+  try:
+    dir_fd = os.open(str(root / "skills"), dir_flags)
+    fd = os.open("VENDORED.md", file_flags, dir_fd=dir_fd)
+    st_file = os.fstat(fd)
+    if not stat.S_ISREG(st_file.st_mode) or st_file.st_size > _VENDORED_MD_MAX_BYTES:
+      return frozenset()
+    chunks: list[bytes] = []
+    total = 0
+    while total <= _VENDORED_MD_MAX_BYTES:
+      chunk = os.read(fd, 65536)
+      if not chunk:
+        break
+      chunks.append(chunk)
+      total += len(chunk)
+    if total > _VENDORED_MD_MAX_BYTES:
+      return frozenset()
+  except OSError:
+    return frozenset()
+  finally:
+    for h in (fd, dir_fd):
+      if h >= 0:
+        try:
+          os.close(h)
+        except OSError:
+          pass
+  return _parse_vendored_fork_skills(b"".join(chunks).decode("utf-8", errors="replace"))
+
+
+def _parse_vendored_fork_skills(text: str) -> frozenset[str]:
+  forks: set[str] = set()
+  in_forks = False
+  fence_char = ""
+  fence_len = 0
+  for line in text.splitlines():
+    s = line.lstrip()
+    m_fence = re.match(r"^(`{3,}|~{3,})", s)
+    if m_fence:
+      marker = m_fence.group(1)
+      if not fence_char:
+        fence_char, fence_len = marker[0], len(marker)
+      elif marker[0] == fence_char and len(marker) >= fence_len and s[len(marker):].strip() == "":
+        fence_char, fence_len = "", 0
+      continue
+    if fence_char:
+      continue
+    m_head = re.match(r"^(#{1,6})\s+(.*)$", s)
+    if m_head:
+      level = len(m_head.group(1))
+      title = re.sub(r"\s+#+\s*$", "", m_head.group(2)).strip().lower()
+      if level == 2 and title == "forks":
+        in_forks = True
+      elif level <= 2:
+        in_forks = False
+      continue
+    if not in_forks or not s.startswith("|"):
+      continue
+    parts = s.split("|")
+    if len(parts) < 3:
+      continue
+    col1 = parts[1].strip()
+    if len(col1) >= 2 and col1.startswith("`") and col1.endswith("`"):
+      col1 = col1[1:-1].strip()
+    if _VENDORED_SKILL_NAME_RE.match(col1):
+      forks.add(col1)
+  return frozenset(forks)
+
+
+def _is_vendored_fork_reference(
+    rel: str, vendored_fork_skills: set[str] | frozenset[str]
+) -> bool:
+  if not vendored_fork_skills:
+    return False
+  parts = rel.split("/")
+  return (
+      len(parts) >= 4
+      and parts[0] == "skills"
+      and parts[1] in vendored_fork_skills
+      and parts[2] == "references"
+  )
+
+
+def check_markdown_links(
+    root: Path,
+    path: Path,
+    text: str,
+    vendored_fork_skills: set[str] | frozenset[str] | None = None,
+) -> list[dict[str, Any]]:
   broken: list[dict[str, Any]] = []
   rel = path.relative_to(root).as_posix()
+  if vendored_fork_skills is None:
+    vendored_fork_skills = load_vendored_fork_skills(root)
+  if _is_vendored_fork_reference(rel, vendored_fork_skills):
+    return broken
   fence_char = ""
   fence_len = 0
   in_html_comment = False
@@ -1303,6 +1403,7 @@ def collect_code_and_docs(root: Path, files: list[Path]) -> dict[str, Any]:
   test_count = 0
   total_source_files = 0
   total_source_lines = 0
+  vendored_fork_skills = load_vendored_fork_skills(root)
 
   for path in files:
     rel = path.relative_to(root).as_posix()
@@ -1321,7 +1422,9 @@ def collect_code_and_docs(root: Path, files: list[Path]) -> dict[str, Any]:
         text = path.read_text(encoding="utf-8", errors="replace")
       except OSError:
         continue
-      broken_md_links.extend(check_markdown_links(root, path, text))
+      broken_md_links.extend(
+          check_markdown_links(root, path, text, vendored_fork_skills=vendored_fork_skills)
+      )
 
     if ext in SOURCE_EXTS:
       total_source_files += 1

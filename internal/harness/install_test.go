@@ -3,11 +3,13 @@ package harness
 import (
 	"bytes"
 	"debug/buildinfo"
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestInventoryAndRender(t *testing.T) {
@@ -231,10 +233,9 @@ func TestInstallMarksDirtyTree(t *testing.T) {
 }
 
 // TestReinstallBuildsAndInstalls runs the real rebuild path against this
-// checkout: go build into the repo's scratch space, then that build installs
+// checkout: go build into an isolated test build root, then that build installs
 // into a scratch home and copies itself there, stamped with the revision.
 func TestReinstallBuildsAndInstalls(t *testing.T) {
-	t.Parallel()
 	if _, err := exec.LookPath("go"); err != nil {
 		t.Skip("go not on PATH")
 	}
@@ -242,6 +243,11 @@ func TestReinstallBuildsAndInstalls(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	buildRoot := t.TempDir()
+	prev := reinstallBuildDirRoot
+	reinstallBuildDirRoot = func(string) string { return buildRoot }
+	t.Cleanup(func() { reinstallBuildDirRoot = prev })
+
 	home := t.TempDir()
 	var out bytes.Buffer
 	if err := Reinstall(repo, []string{"--home", home}, &out); err != nil {
@@ -430,4 +436,134 @@ func initFixtureReinstallRepo(t *testing.T, mainSrc string) string {
 		}
 	}
 	return repo
+}
+
+// TestReinstallBuildDirGCAndTestOverride verifies that Reinstall honors the
+// package-private reinstallBuildDirRoot test override without touching
+// <repo>/.agents/scratch/, writes a 0600 .fyr-gc.json directory marker inside
+// fyr-build-* matching internal/gc.DirMarker, and removes fyr-build-* on exit.
+func TestReinstallBuildDirGCAndTestOverride(t *testing.T) {
+	for _, bin := range []string{"go", "git"} {
+		if _, err := exec.LookPath(bin); err != nil {
+			t.Skipf("%s is not on PATH", bin)
+		}
+	}
+	repo := initFixtureReinstallRepo(t, `package main
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+)
+
+func main() {
+	home := ""
+	for i := 1; i+1 < len(os.Args); i++ {
+		if os.Args[i] == "--home" {
+			home = os.Args[i+1]
+		}
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		panic(err)
+	}
+	buildDir := filepath.Dir(exe)
+	markerPath := filepath.Join(buildDir, ".fyr-gc.json")
+	info, lstatErr := os.Lstat(markerPath)
+	raw, readErr := os.ReadFile(markerPath)
+	obs := map[string]any{
+		"build_dir": buildDir,
+		"raw":       string(raw),
+	}
+	if lstatErr != nil {
+		obs["err"] = lstatErr.Error()
+	} else {
+		obs["exists"] = true
+		obs["is_regular"] = info.Mode().IsRegular()
+		obs["mode"] = uint32(info.Mode().Perm())
+	}
+	if readErr != nil && obs["err"] == nil {
+		obs["err"] = readErr.Error()
+	}
+	out, err := json.Marshal(obs)
+	if err != nil {
+		panic(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, "observed.json"), out, 0o600); err != nil {
+		panic(err)
+	}
+}
+`)
+
+	wantDefault := filepath.Join(repo, ".agents", "scratch")
+	if got := reinstallBuildDirRoot(repo); got != wantDefault {
+		t.Fatalf("default reinstallBuildDirRoot(%q) = %q, want %q", repo, got, wantDefault)
+	}
+
+	customRoot := t.TempDir()
+	prev := reinstallBuildDirRoot
+	reinstallBuildDirRoot = func(string) string { return customRoot }
+	t.Cleanup(func() { reinstallBuildDirRoot = prev })
+
+	home := t.TempDir()
+	var out bytes.Buffer
+	if err := Reinstall(repo, []string{"--home", home}, &out); err != nil {
+		t.Fatalf("Reinstall with build-dir override: %v\n%s", err, out.String())
+	}
+
+	// Must not create or touch <repo>/.agents/scratch/.
+	if _, err := os.Lstat(filepath.Join(repo, ".agents", "scratch")); !os.IsNotExist(err) {
+		t.Fatalf("<repo>/.agents/scratch should not exist under override, lstat err=%v", err)
+	}
+
+	// Inspect the observed build directory and .fyr-gc.json captured during Reinstall.
+	obsBytes, err := os.ReadFile(filepath.Join(home, "observed.json"))
+	if err != nil {
+		t.Fatalf("read observed.json: %v", err)
+	}
+	var obs struct {
+		BuildDir  string `json:"build_dir"`
+		Exists    bool   `json:"exists"`
+		IsRegular bool   `json:"is_regular"`
+		Mode      uint32 `json:"mode"`
+		Raw       string `json:"raw"`
+		Err       string `json:"err"`
+	}
+	if err := json.Unmarshal(obsBytes, &obs); err != nil {
+		t.Fatalf("unmarshal observed.json: %v", err)
+	}
+	if filepath.Dir(obs.BuildDir) != customRoot || !strings.HasPrefix(filepath.Base(obs.BuildDir), "fyr-build-") {
+		t.Errorf("build_dir = %q, want %s/fyr-build-*", obs.BuildDir, customRoot)
+	}
+	if !obs.Exists || obs.Err != "" {
+		t.Fatalf(".fyr-gc.json missing or unreadable in %q: err=%q", obs.BuildDir, obs.Err)
+	}
+	if !obs.IsRegular {
+		t.Errorf(".fyr-gc.json is not a regular file")
+	}
+	if obs.Mode != 0o600 {
+		t.Errorf(".fyr-gc.json mode = %#o, want 0600", obs.Mode)
+	}
+	var marker struct {
+		Version   int    `json:"version"`
+		Mode      string `json:"mode"`
+		Producer  string `json:"producer"`
+		CreatedAt string `json:"created_at"`
+		TTL       string `json:"ttl"`
+		OwnerPID  int    `json:"owner_pid"`
+	}
+	if err := json.Unmarshal([]byte(obs.Raw), &marker); err != nil {
+		t.Fatalf("unmarshal .fyr-gc.json %q: %v", obs.Raw, err)
+	}
+	if marker.Version != 1 || marker.Mode != "dir" || marker.Producer != "reinstall" || marker.TTL != "24h" || marker.OwnerPID != os.Getpid() {
+		t.Errorf("unexpected .fyr-gc.json fields: %+v (want pid=%d)", marker, os.Getpid())
+	}
+	if _, err := time.Parse(time.RFC3339, marker.CreatedAt); err != nil {
+		t.Errorf(".fyr-gc.json created_at %q is not RFC3339: %v", marker.CreatedAt, err)
+	}
+
+	// Build directory must be removed after Reinstall completes.
+	if left, _ := filepath.Glob(filepath.Join(customRoot, "fyr-build-*")); len(left) != 0 {
+		t.Errorf("build directories left behind in override root: %v", left)
+	}
 }

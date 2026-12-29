@@ -1,12 +1,14 @@
 package harness
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"time"
 )
 
 // ResolveSource locates the harness: an explicit path, then $FYR_REPO,
@@ -128,6 +130,45 @@ func isRepo(dir string) bool {
 // process does the plain install instead of rebuilding again.
 const ChildEnv = "FYR_CHILD"
 
+// reinstallBuildDirRoot returns the parent directory for Reinstall's temporary
+// fyr-build-* directory. Production defaults to <repo>/.agents/scratch; tests
+// may override it to avoid mutating the live checkout's .agents/scratch/.
+var reinstallBuildDirRoot = func(repo string) string {
+	return filepath.Join(repo, ".agents", "scratch")
+}
+
+// writeReinstallGCMarker writes a best-effort 0600 .fyr-gc.json directory
+// marker matching internal/gc.DirMarker without importing internal/gc
+// (which imports internal/harness). Fails open on error.
+func writeReinstallGCMarker(dir string) {
+	marker := struct {
+		Version   int    `json:"version"`
+		Mode      string `json:"mode"`
+		Producer  string `json:"producer"`
+		CreatedAt string `json:"created_at"`
+		TTL       string `json:"ttl"`
+		OwnerPID  int    `json:"owner_pid"`
+	}{
+		Version:   1,
+		Mode:      "dir",
+		Producer:  "reinstall",
+		CreatedAt: time.Now().UTC().Format(time.RFC3339),
+		TTL:       "24h",
+		OwnerPID:  os.Getpid(),
+	}
+	data, err := json.Marshal(marker)
+	if err != nil {
+		return
+	}
+	data = append(data, '\n')
+	f, err := os.OpenFile(filepath.Join(dir, ".fyr-gc.json"), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return
+	}
+	_, _ = f.Write(data)
+	_ = f.Close()
+}
+
 // Reinstall builds the binary from the repo's source and runs that build's
 // install. It is the only path that changes the deployed binary: `go run`
 // leaves no VCS stamp, and an installed copy re-installing itself never
@@ -138,6 +179,11 @@ func Reinstall(repo string, args []string, out io.Writer) error {
 		return errors.New("go is not on PATH; install Go to rebuild fyr")
 	}
 	scratch := filepath.Join(repo, ".agents", "scratch")
+	if reinstallBuildDirRoot != nil {
+		if custom := reinstallBuildDirRoot(repo); custom != "" {
+			scratch = custom
+		}
+	}
 	if err := os.MkdirAll(scratch, 0o755); err != nil {
 		return fmt.Errorf("creating build directory: %w", err)
 	}
@@ -146,6 +192,7 @@ func Reinstall(repo string, args []string, out io.Writer) error {
 		return fmt.Errorf("creating build directory: %w", err)
 	}
 	defer os.RemoveAll(dir)
+	writeReinstallGCMarker(dir)
 	bin := filepath.Join(dir, "fyr")
 	fmt.Fprintf(out, "building fyr from %s\n", repo)
 	build := exec.Command("go", "build", "-o", bin, "./cmd/fyr")
