@@ -179,7 +179,7 @@ When run, fix what comes back at the source (plan, `TODO.md`, or the mutable dra
 Verify `command -v fyr` and locate `scripts/check-trailers.sh` up front (`~/.gemini/config/skills/fyr-handoff/scripts/check-trailers.sh` or `.agents/skills/fyr-handoff/scripts/check-trailers.sh`, whichever exists first). Run verification, closure, staging, committing, trailer check, and pushing as **separate ordered commands** — never chain commits onto tests or verification (forbid `go test ... && git commit`, `fyr verify && git commit`, or `git add ... && git commit`). One commit, one push, and one `fyr metrics ingest` per conversation.
 
 1. **Stamped closure (when `fyr verify` wrote a valid `.agents/scratch/verify.stamp`):** Run in strict order:
-   1. Run `fyr verify` bare if `.agents/scratch/verify.stamp` is stale (freeze tracked edits until it finishes).
+   1. Run `fyr verify` bare if `.agents/scratch/verify.stamp` is stale (or `fyr verify --if-fresh` when `.agents/scratch/verify.stamp` is already fresh on clean `main`; freeze tracked edits until it finishes).
    2. Run `fyr close` **while `verify.stamp` is valid** (`ADR-541`/`ADR-548`/`ADR-549` — embeds `## Verification Digest`, stores the immutable `HANDOFF-*` record, logs `[session]` to `brain.db` `activity_log` (`fyr record log`), and syncs `DREAM.md` `## Auto / Proposals` without auto-committing):
       ```bash
       fyr close --id HANDOFF-<stamp>-<slug> --title "Handoff — <date> — <topic>" --body-file .agents/scratch/handoff-<stamp>.md

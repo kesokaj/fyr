@@ -16,22 +16,13 @@ Checkpoints/end: `/fyr-handoff` (commit, push, `handoff`, `fyr metrics ingest`, 
 
 ## Definition of Done (scaffolded `fyr` repos, once per task)
 
-1. **Verify:** `fyr verify` (Go/`go.work`/`--test` -> `.agents/scratch/verify.stamp`; `go test` override adds `gofmt -l .` + `go vet ./...`). `verifier` only on UI/container/live HTTP.
+1. **Verify:** `fyr verify` (`fyr verify --if-fresh` on clean post-land follow-ups; Go/`go.work`/`--test` -> `.agents/scratch/verify.stamp`; `go test` override adds `gofmt -l .` + `go vet ./...`). `verifier` only on UI/container/live HTTP.
 2. **Review & Docs:** `reviewer` (diff) on 200+ LOC/8+ files/`fyr-bug` (`--docs` on interface/cmd/deploy; self-review smaller in `handoff`); `security` on auth/crypto/secrets/IAM/parsing/deps. Docs `<= 100` LOC self, else `documentation`. Draft in `.agents/scratch/`, batch `adr`/`bug`, tick plan, sync `TODO.md` (`PLAN`/`BUG`/`[operator]`).
 3. **Close:** export `.agents/trail.jsonl` if tracked; single task: `fyr close --id <ID> --title <t> --body-file <p>` (`brain.db`) then commit/push (sans stamp: commit/push, `handoff`; skips `/fyr-handoff`/ingest/auto-spawn). Phase/knee: `/fyr-handoff` or compact.
 
 ## Work, search, and routing
 
-| Trigger | Route |
-|---|---|
-| Lookup | `fyr ast --slice`/`--contracts`/`--affected`/`--skeleton`/`--symbol`, `fyr search` (`--refs`, `[GREP_GUARD]`); `fyr record get --toc`/`--section`; ranged reads |
-| Start/end | `fyr resume` -> `/fyr-handoff` |
-| Feature/design | `/fyr-feature` (`ask_question` interview; cold-read multi-wave/`PRD`/arch only) |
-| 3+ slices/waves | `/fyr-swarm` (`Files:` leases, `fyr gate` -> `fyr land`) |
-| Model/policy | `fyr models --pick <role>` · `fyr models policy show\|set\|reset\|suggest\|check` |
-| Bug/queue | `/fyr-bug` · `/fyr-triage` -> `/fyr-swarm` |
-| Review/docs/eval | `reviewer`/`security`/`verifier` (`--judge`) · `docs-ste100-80` + `fyr check` · `fyr eval <row>` |
-
+- **Routing:** `rules/fyr-features.md` (`--contracts`, ranged reads; `/fyr-feature` cold-read: multi-wave, `PRD.md`, architecture, or risk-keyed single-phase).
 - **Classify:** Trivial (`<= 10` LOC docs/typo/config) -> act+DoD 2-3. Task (1 sitting, no design) -> 3-line plan+execute+DoD.
 - **Wait & progress:** End the turn to await a subagent or background command (never poll `manage_task`); only a print-mode run (`agy -p`) stays in the turn (`manage_subagents`/`ls`/`fyr watch`, no loops). 1-line update every ~5m on waves.
 - **Subagents & learning:** Skill = main-thread; subagent = isolated (`agy-dispatch`). Post-write: `fyr git-check` (unnamed change = stop). Escaped bugs -> `fyr record add bug` (`graduated` in tests/skills/agents/rules). Skills: `fyr adopt`+`fyr install`. Corrections -> `fyr-project-memory`; 2+ -> `/fyr-retro`.
