@@ -134,7 +134,6 @@ function bindToolbarControls() {
     const btn = document.getElementById('physicsBtn');
     btn.textContent = state.physics ? 'Pause' : 'Resume';
     btn.setAttribute('aria-label', state.physics ? 'Pause simulation' : 'Resume simulation');
-    btn.setAttribute('aria-pressed', String(!state.physics));
     if (state.physics) wakeSimulation(0.35); else scheduleRender();
   });
   document.getElementById('fitBtn').addEventListener('click', () => fitCamera());
@@ -144,7 +143,6 @@ function bindToolbarControls() {
     const btn = document.getElementById('themeBtn');
     btn.textContent = state.light ? 'Dark' : 'Light';
     btn.setAttribute('aria-label', state.light ? 'Dark theme' : 'Light theme');
-    btn.setAttribute('aria-pressed', String(state.light));
     recolorNodes(); updateUILists(); scheduleRender();
   });
   document.getElementById('collapseLeftBtn').addEventListener('click', () => {

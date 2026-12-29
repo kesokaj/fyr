@@ -71,10 +71,6 @@ func NeedsGuardedProUpgradeForHome(home, modelName string) bool {
 	return isFastExecutionModelForHome(home, s)
 }
 
-func classifyModelNudge(_, _, fam, class, eff string, res vet.Result) (string, string) {
-	return telemetry.ClassifyModelNudge(fam, class, eff, res)
-}
-
 func suggestSessionModelNudgeForHome(home string, sc *Scope, convID string, genID, turnNum int, modelName string, res vet.Result) string {
 	cat, hasCat := loadHookCatalog(home)
 	var db *sql.DB

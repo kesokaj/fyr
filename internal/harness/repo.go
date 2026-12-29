@@ -161,12 +161,16 @@ func writeReinstallGCMarker(dir string) {
 		return
 	}
 	data = append(data, '\n')
-	f, err := os.OpenFile(filepath.Join(dir, ".fyr-gc.json"), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	markerPath := filepath.Join(dir, ".fyr-gc.json")
+	f, err := os.OpenFile(markerPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return
 	}
-	_, _ = f.Write(data)
-	_ = f.Close()
+	_, wErr := f.Write(data)
+	cErr := f.Close()
+	if wErr != nil || cErr != nil {
+		_ = os.Remove(markerPath)
+	}
 }
 
 // Reinstall builds the binary from the repo's source and runs that build's

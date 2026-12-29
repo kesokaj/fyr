@@ -352,6 +352,23 @@ def _has_matching_non_private_pem_open(s, c_start, c_end, min_offset):
     return open_marker.upper() in s[max(0, min_offset):c_start].upper()
 
 
+def _prefixed_pem_colon_header_start(seg):
+    last_non_ws = len(seg.rstrip(" \t\r\x00")) - 1
+    if last_non_ws < 0:
+        return -1, _PEM_NONE
+    cur = seg.rfind(":")
+    while cur > 0:
+        prev = seg.rfind(":", 0, cur)
+        if prev < 0:
+            break
+        if cur < last_non_ws:
+            cand = seg[prev + 1:cur]
+            if cand.replace("\x00", "").strip().lower() in _PEM_HEADER_KEYS:
+                return prev + 1 + (len(cand) - len(cand.lstrip(" \t\r\x00"))), _PEM_HEADER
+        cur = prev
+    return -1, _PEM_NONE
+
+
 def _prefixed_pem_line_start(seg):
     eq_end = len(seg.rstrip(" \t\r\x00"))
     while eq_end > 0 and seg[eq_end - 1] == "=":
@@ -365,7 +382,7 @@ def _prefixed_pem_line_start(seg):
         kind = _classify_pem_line(rest)
         if kind in (_PEM_BASE64, _PEM_HEADER):
             return idx + 1 + (len(rest) - len(rest.lstrip(" \t\r\x00"))), kind
-    return -1, _PEM_NONE
+    return _prefixed_pem_colon_header_start(seg)
 
 
 def _orphan_pem_escaped_nl_start(s, m_start, min_offset):

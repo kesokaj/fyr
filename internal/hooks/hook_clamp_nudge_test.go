@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kesokaj/fyr/internal/hooks/telemetry"
 	"github.com/kesokaj/fyr/internal/readledger"
 	"github.com/kesokaj/fyr/internal/vet"
 )
@@ -259,28 +260,27 @@ func TestClassifyModelNudgeReleaseEffortOneShot(t *testing.T) {
 
 	// Must-fire on xhigh and max with IntentRelease (one-shot per generation).
 	for _, eff := range []string{"xhigh", "max"} {
-		sent, tip := classifyModelNudge(home, "claude-opus-4-6-"+eff, "anthropic", "pro", eff, vet.Result{Intent: vet.IntentRelease})
+		sent, tip := telemetry.ClassifyModelNudge("anthropic", "pro", eff, vet.Result{Intent: vet.IntentRelease})
 		if sent == "" || !strings.HasPrefix(tip, "model tip:") {
-			t.Errorf("classifyModelNudge(%s, RELEASE) = (%q, %q), want non-empty sentinel and model tip", eff, sent, tip)
+			t.Errorf("telemetry.ClassifyModelNudge(%s, RELEASE) = (%q, %q), want non-empty sentinel and model tip", eff, sent, tip)
 		}
 	}
 
 	// Negative controls: lower effort or non-release intent or orchestrator must not fire.
 	for _, tc := range []struct {
 		name   string
-		model  string
 		fam    string
 		tier   string
 		eff    string
 		intent vet.IntentMode
 	}{
-		{"high release", "claude-opus-4-6-high", "anthropic", "pro", "high", vet.IntentRelease},
-		{"medium release", "gemini-pro-medium", "google", "pro", "medium", vet.IntentRelease},
-		{"xhigh task", "gpt-5.4-xhigh", "openai", "pro", "xhigh", vet.IntentTask},
-		{"max feature", "claude-opus-4-6-max", "anthropic", "pro", "max", vet.IntentFeature},
+		{"high release", "anthropic", "pro", "high", vet.IntentRelease},
+		{"medium release", "google", "pro", "medium", vet.IntentRelease},
+		{"xhigh task", "openai", "pro", "xhigh", vet.IntentTask},
+		{"max feature", "anthropic", "pro", "max", vet.IntentFeature},
 	} {
-		if sent, tip := classifyModelNudge(home, tc.model, tc.fam, tc.tier, tc.eff, vet.Result{Intent: tc.intent}); sent != "" || tip != "" {
-			t.Errorf("%s: classifyModelNudge = (%q, %q), want empty", tc.name, sent, tip)
+		if sent, tip := telemetry.ClassifyModelNudge(tc.fam, tc.tier, tc.eff, vet.Result{Intent: tc.intent}); sent != "" || tip != "" {
+			t.Errorf("%s: telemetry.ClassifyModelNudge = (%q, %q), want empty", tc.name, sent, tip)
 		}
 	}
 

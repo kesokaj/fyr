@@ -543,7 +543,7 @@ func TestVetQuestionAndBypassPromptGrants(t *testing.T) {
 	if prob := namedGrantCmdSubProblem(r); prob != "" {
 		t.Errorf("namedGrantCmdSubProblem: %s", prob)
 	}
-	for _, want := range []string{"go test", "fyr verify", "git", "never rm", "command", "true"} {
+	for _, want := range []string{"go test", "fyr verify", "git", "never rm, command, or true"} {
 		if !strings.Contains(r.Prompt2, want) {
 			t.Errorf("Prompt2 missing guidance for %q: %q", want, r.Prompt2)
 		}

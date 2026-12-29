@@ -95,8 +95,8 @@ func TestGraphEscapingXSS(t *testing.T) {
 	for _, wantARIA := range []string{
 		`id="collapseLeftBtn" aria-label="Collapse architecture panel" title="Collapse architecture panel" aria-expanded="true"`,
 		`id="closeRightBtn" aria-label="Close inspector panel" title="Close inspector panel"`,
-		`id="physicsBtn" aria-label="Pause simulation" aria-pressed="false"`,
-		`id="themeBtn" aria-label="Light theme" aria-pressed="false"`,
+		`id="physicsBtn" aria-label="Pause simulation">Pause</button>`,
+		`id="themeBtn" aria-label="Light theme">Light</button>`,
 		`id="searchInput" type="text" placeholder="Search packages, files, symbols..." aria-label="Search packages, files, symbols"`,
 		`makeEl('button', 'list-item')`,
 		`makeEl('button', 'sr-item')`,
@@ -605,35 +605,51 @@ func TestGraphA11yToggleAndEmptyState(t *testing.T) {
 	}
 	cssSrc := string(cssBytes)
 
-	// (a) WCAG 2.5.3 Label in Name: physicsBtn and themeBtn must keep aria-label
-	// aligned with swapped visible textContent alongside aria-pressed.
+	// (a) WCAG 2.5.3 Label in Name + WAI-ARIA APG action-swapping button contract:
+	// physicsBtn and themeBtn swap visible action labels dynamically, so they must
+	// keep aria-label containing the visible label and omit aria-pressed (which
+	// would announce inverted state like "Dark theme, pressed" when Light is active).
 	for _, tc := range []struct {
 		name string
 		want string
 	}{
-		{"physics initial markup", `id="physicsBtn" aria-label="Pause simulation" aria-pressed="false">Pause</button>`},
-		{"theme initial markup", `id="themeBtn" aria-label="Light theme" aria-pressed="false">Light</button>`},
+		{"physics initial markup", `id="physicsBtn" aria-label="Pause simulation">Pause</button>`},
+		{"theme initial markup", `id="themeBtn" aria-label="Light theme">Light</button>`},
 		{"physics dynamic text", `btn.textContent = state.physics ? 'Pause' : 'Resume';`},
 		{"physics dynamic aria-label", `btn.setAttribute('aria-label', state.physics ? 'Pause simulation' : 'Resume simulation');`},
-		{"physics dynamic aria-pressed", `btn.setAttribute('aria-pressed', String(!state.physics));`},
 		{"theme dynamic text", `btn.textContent = state.light ? 'Dark' : 'Light';`},
 		{"theme dynamic aria-label", `btn.setAttribute('aria-label', state.light ? 'Dark theme' : 'Light theme');`},
-		{"theme dynamic aria-pressed", `btn.setAttribute('aria-pressed', String(state.light));`},
 	} {
 		if !strings.Contains(htmlStr, tc.want) {
 			t.Errorf("%s: rendered HTML missing %q", tc.name, tc.want)
 		}
 	}
+	if strings.Contains(jsSrc, `aria-pressed`) {
+		t.Error("assets/graph.js action-swapping handlers must not set aria-pressed")
+	}
 
-	// Verify WCAG 2.5.3 invariant for all toggle label pairs: accessible name contains visible label.
-	for _, pair := range [][2]string{
-		{"Pause", "Pause simulation"},
-		{"Resume", "Resume simulation"},
-		{"Light", "Light theme"},
-		{"Dark", "Dark theme"},
-	} {
-		if !strings.Contains(strings.ToLower(pair[1]), strings.ToLower(pair[0])) {
-			t.Errorf("WCAG 2.5.3 violation: aria-label %q does not contain visible label %q", pair[1], pair[0])
+	// Verify rendered initial button markup satisfies WCAG 2.5.3 (aria-label contains visible text)
+	// and omits aria-pressed on action-swapping buttons.
+	for _, btnID := range []string{"physicsBtn", "themeBtn"} {
+		_, afterID, ok := strings.Cut(htmlStr, `id="`+btnID+`" `)
+		if !ok {
+			t.Fatalf("rendered HTML missing button %s", btnID)
+		}
+		tag, afterTag, ok := strings.Cut(afterID, ">")
+		if !ok {
+			t.Fatalf("unterminated tag for %s", btnID)
+		}
+		if strings.Contains(tag, "aria-pressed") {
+			t.Errorf("%s action-swapping button must not set aria-pressed: %q", btnID, tag)
+		}
+		labelText, _, _ := strings.Cut(afterTag, "</button>")
+		_, afterAria, ok := strings.Cut(tag, `aria-label="`)
+		if !ok {
+			t.Fatalf("%s missing aria-label", btnID)
+		}
+		ariaName, _, _ := strings.Cut(afterAria, `"`)
+		if !strings.Contains(strings.ToLower(ariaName), strings.ToLower(strings.TrimSpace(labelText))) {
+			t.Errorf("%s WCAG 2.5.3 violation: aria-label %q does not contain visible label %q", btnID, ariaName, labelText)
 		}
 	}
 

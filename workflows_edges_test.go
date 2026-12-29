@@ -6644,6 +6644,8 @@ cases = [
     ("unquoted_eq_pad1_crlf", 'pem=' + b64Pad1 + '\\r\\n' + rsaEnd, 'pem=[REDACTED]'),
     ("unquoted_multi_eq_pad2", 'a=1 pem=' + b64Pad2 + '\\n' + rsaEnd, 'a=1 pem=[REDACTED]'),
     ("unquoted_eq_with_short_tail_crlf", 'pem=' + b64A + '\\r\\nABCD\\r\\n' + rsaEnd, 'pem=[REDACTED]'),
+    ("colon_prefixed_pem_header", 'err: DEK-Info: AES-128-CBC,0123456789ABCDEF\\n\\n' + b64A + '\\n' + rsaEnd, 'err: [REDACTED]'),
+    ("colon_prefixed_proc_type_header", 'log: Proc-Type: 4,ENCRYPTED\\r\\n\\r\\n' + b64A + '\\r\\n' + rsaEnd, 'log: [REDACTED]'),
     # Benign near-misses (must preserve non-secret prefix/prose while redacting only the orphan footer)
     ("benign_prose_short_tail", '{"msg":"normal prose line\\nABCD\\n' + rsaEnd + '"}', '{"msg":"normal prose line\\nABCD\\n[REDACTED]"}'),
     ("benign_two_words_after_b64", '{"msg":"' + b64A + '\\nhello\\nworld\\n' + rsaEnd + '"}', '{"msg":"' + b64A + '\\nhello\\nworld\\n[REDACTED]"}'),
@@ -6661,6 +6663,15 @@ for name, inp, want in cases:
 
 if errs:
     raise AssertionError("\n".join(errs))
+
+# 6. Linear-time O(N) guard on colon-dense input before escaped newline + orphan footer.
+import time
+colon_inp = (":" * 16000) + "\\n" + rsaEnd
+t0 = time.monotonic()
+colon_got = mod.redact_text(colon_inp)
+dt = time.monotonic() - t0
+assert colon_got == (":" * 16000) + "\\n[REDACTED]", f"unexpected colon-dense output: len={len(colon_got)}"
+assert dt < 0.25, f"colon-dense _prefixed_pem_line_start regressed to superlinear: {dt:.3f}s"
 `
 	if out, err := exec.Command(pyBin, "-B", "-c", pyCheck, absRedact, string(payload)).CombinedOutput(); err != nil {
 		t.Fatalf("orphan PEM edge-case check failed: %v\n%s", err, out)

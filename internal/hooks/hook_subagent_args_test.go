@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/kesokaj/fyr/internal/hooks/telemetry"
 	"github.com/kesokaj/fyr/internal/models"
 	"github.com/kesokaj/fyr/internal/vet"
 )
@@ -229,13 +230,9 @@ func TestFastExecutionModelForHome(t *testing.T) {
 
 func TestClassifyModelNudge(t *testing.T) {
 	t.Parallel()
-	home := t.TempDir()
-	seedHookClassificationCatalog(t, home)
 
 	cases := []struct {
 		name     string
-		home     string
-		model    string
 		fam      string
 		class    string
 		eff      string
@@ -244,8 +241,6 @@ func TestClassifyModelNudge(t *testing.T) {
 	}{
 		{
 			name:     "frontier heavy trivial nudges fast",
-			home:     home,
-			model:    "gemini-4-neon-high",
 			fam:      "gemini",
 			class:    "frontier",
 			eff:      "high",
@@ -254,8 +249,6 @@ func TestClassifyModelNudge(t *testing.T) {
 		},
 		{
 			name:     "legacy pro heavy trivial nudges fast",
-			home:     home,
-			model:    "gemini-4-neon-high",
 			fam:      "gemini",
 			class:    "pro",
 			eff:      "high",
@@ -264,8 +257,6 @@ func TestClassifyModelNudge(t *testing.T) {
 		},
 		{
 			name:     "anthropic frontier medium trivial nudges fast",
-			home:     home,
-			model:    "claude-opus-5-5-medium",
 			fam:      "anthropic",
 			class:    "frontier",
 			eff:      "medium",
@@ -274,8 +265,6 @@ func TestClassifyModelNudge(t *testing.T) {
 		},
 		{
 			name:     "unknown model feature never nudges pro",
-			home:     home,
-			model:    "gemini-5-nova-medium",
 			fam:      "gemini",
 			class:    "unknown",
 			eff:      "medium",
@@ -284,8 +273,6 @@ func TestClassifyModelNudge(t *testing.T) {
 		},
 		{
 			name:     "unknown catalog model low-score bug never nudges pro",
-			home:     home,
-			model:    "custom-catalog-unknown-medium",
 			fam:      "gemini",
 			class:    "unknown",
 			eff:      "medium",
@@ -294,8 +281,6 @@ func TestClassifyModelNudge(t *testing.T) {
 		},
 		{
 			name:     "high-effort fast model feature never nudges pro",
-			home:     home,
-			model:    "gemini-4-hydrogen-high",
 			fam:      "gemini",
 			class:    "fast",
 			eff:      "high",
@@ -304,8 +289,6 @@ func TestClassifyModelNudge(t *testing.T) {
 		},
 		{
 			name:     "medium-effort fast model feature nudges pro",
-			home:     home,
-			model:    "gemini-helium-medium",
 			fam:      "gemini",
 			class:    "fast",
 			eff:      "medium",
@@ -314,8 +297,6 @@ func TestClassifyModelNudge(t *testing.T) {
 		},
 		{
 			name:     "light model low-score bug nudges pro",
-			home:     home,
-			model:    "gemini-2.5-flash-lite-high",
 			fam:      "gemini",
 			class:    "light",
 			eff:      "high",
@@ -326,9 +307,9 @@ func TestClassifyModelNudge(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			sent, tip := classifyModelNudge(tc.home, tc.model, tc.fam, tc.class, tc.eff, tc.res)
+			sent, tip := telemetry.ClassifyModelNudge(tc.fam, tc.class, tc.eff, tc.res)
 			if sent != tc.wantSent {
-				t.Fatalf("classifyModelNudge(%q, class=%q) = (%q, %q), want sentinel %q", tc.model, tc.class, sent, tip, tc.wantSent)
+				t.Fatalf("telemetry.ClassifyModelNudge(fam=%q, class=%q, eff=%q) = (%q, %q), want sentinel %q", tc.fam, tc.class, tc.eff, sent, tip, tc.wantSent)
 			}
 			if tc.wantSent != "" && tip == "" {
 				t.Errorf("expected non-empty tip for sentinel %q", tc.wantSent)
