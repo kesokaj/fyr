@@ -2662,3 +2662,8 @@ func TestProjectAuditVendoredExclusions(t *testing.T) {
 		}
 	})
 }
+
+func TestProjectAuditVendoredHeadingLinearAndTableHeader(t *testing.T) {
+	t.Parallel()
+	assertVendoredHeadingLinearAndTableHeader(t, filepath.Join(projectAuditDir(t), "scripts"))
+}

@@ -255,7 +255,6 @@ func TestClassifyModelNudgeReleaseEffortOneShot(t *testing.T) {
 	t.Parallel()
 	repo := makePhase1GitRepo(t)
 	st, _ := openPhase1TestStore(t, repo)
-	sc := &Scope{St: st, Projects: []string{repo}}
 	home := t.TempDir()
 
 	// Must-fire on xhigh and max with IntentRelease (one-shot per generation).
@@ -284,19 +283,23 @@ func TestClassifyModelNudgeReleaseEffortOneShot(t *testing.T) {
 		}
 	}
 
-	// One-shot behavior through suggestSessionModelNudgeForHome (gen 0 fires once, suppresses 2nd, re-arms gen 1).
+	// One-shot behavior via telemetry.SuggestSessionModelNudgeWithCatalog (gen 0 fires once, suppresses 2nd, re-arms gen 1).
+	cat, hasCat := loadHookCatalog(home)
+	markOnce := func(cid string, gID, tNum int, key string) bool {
+		return MarkSessionSentinelOnce(st.SQLDB, cid, gID, tNum, key)
+	}
 	relRes := vet.Result{Intent: vet.IntentRelease}
-	tip1 := suggestSessionModelNudgeForHome(home, sc, "conv-rel-nudge", 0, 1, "gpt-5.4-xhigh", relRes)
+	tip1 := telemetry.SuggestSessionModelNudgeWithCatalog(cat, hasCat, "conv-rel-nudge", 0, 1, "gpt-5.4-xhigh", relRes, markOnce)
 	if !strings.HasPrefix(tip1, "model tip:") {
 		t.Fatalf("1st xhigh release nudge = %q, want model tip", tip1)
 	}
-	if tip2 := suggestSessionModelNudgeForHome(home, sc, "conv-rel-nudge", 0, 2, "gpt-5.4-xhigh", relRes); tip2 != "" {
+	if tip2 := telemetry.SuggestSessionModelNudgeWithCatalog(cat, hasCat, "conv-rel-nudge", 0, 2, "gpt-5.4-xhigh", relRes, markOnce); tip2 != "" {
 		t.Fatalf("2nd xhigh release nudge in same gen = %q, want empty", tip2)
 	}
-	if tipGen1 := suggestSessionModelNudgeForHome(home, sc, "conv-rel-nudge", 1, 3, "gpt-5.4-xhigh", relRes); !strings.HasPrefix(tipGen1, "model tip:") {
+	if tipGen1 := telemetry.SuggestSessionModelNudgeWithCatalog(cat, hasCat, "conv-rel-nudge", 1, 3, "gpt-5.4-xhigh", relRes, markOnce); !strings.HasPrefix(tipGen1, "model tip:") {
 		t.Fatalf("gen=1 xhigh release nudge = %q, want re-armed model tip", tipGen1)
 	}
-	if tipOrch := suggestSessionModelNudgeForHome(home, sc, "conv-rel-orch", 0, 1, "gemini-pro-orchestrator", relRes); tipOrch != "" {
+	if tipOrch := telemetry.SuggestSessionModelNudgeWithCatalog(cat, hasCat, "conv-rel-orch", 0, 1, "gemini-pro-orchestrator", relRes, markOnce); tipOrch != "" {
 		t.Fatalf("orchestrator release nudge = %q, want empty", tipOrch)
 	}
 }

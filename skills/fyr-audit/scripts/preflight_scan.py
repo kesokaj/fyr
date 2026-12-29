@@ -647,6 +647,7 @@ def extract_inline_md_targets(line: str) -> list[str]:
 
 
 _VENDORED_SKILL_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*\Z")
+_VENDORED_TABLE_SEP_RE = re.compile(r"^\|[\s:-]+\|")
 _VENDORED_MD_MAX_BYTES = 256 * 1024
 
 
@@ -684,15 +685,25 @@ def load_vendored_fork_skills(root: Path) -> frozenset[str]:
   return _parse_vendored_fork_skills(b"".join(chunks).decode("utf-8", errors="replace"))
 
 
+def _normalize_atx_heading_title(raw: str) -> str:
+  t = raw.rstrip(" \t")
+  no_hash = t.rstrip("#")
+  if len(no_hash) < len(t) and (not no_hash or no_hash[-1] in " \t"):
+    t = no_hash
+  return t.strip().lower()
+
+
 def _parse_vendored_fork_skills(text: str) -> frozenset[str]:
   forks: set[str] = set()
   in_forks = False
+  seen_separator = False
   fence_char = ""
   fence_len = 0
   for line in text.splitlines():
     s = line.lstrip()
     m_fence = re.match(r"^(`{3,}|~{3,})", s)
     if m_fence:
+      seen_separator = False
       marker = m_fence.group(1)
       if not fence_char:
         fence_char, fence_len = marker[0], len(marker)
@@ -703,17 +714,27 @@ def _parse_vendored_fork_skills(text: str) -> frozenset[str]:
       continue
     m_head = re.match(r"^(#{1,6})\s+(.*)$", s)
     if m_head:
+      seen_separator = False
       level = len(m_head.group(1))
-      title = re.sub(r"\s+#+\s*$", "", m_head.group(2)).strip().lower()
+      title = _normalize_atx_heading_title(m_head.group(2))
       if level == 2 and title == "forks":
         in_forks = True
       elif level <= 2:
         in_forks = False
       continue
-    if not in_forks or not s.startswith("|"):
+    if not in_forks:
+      continue
+    if not s.startswith("|"):
+      seen_separator = False
       continue
     parts = s.split("|")
     if len(parts) < 3:
+      seen_separator = False
+      continue
+    if _VENDORED_TABLE_SEP_RE.match(s) and "-" in parts[1]:
+      seen_separator = True
+      continue
+    if not seen_separator:
       continue
     col1 = parts[1].strip()
     if len(col1) >= 2 and col1.startswith("`") and col1.endswith("`"):

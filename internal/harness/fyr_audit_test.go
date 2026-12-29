@@ -2894,3 +2894,44 @@ func TestPreflightScanVendoredAndNoHomeFallback(t *testing.T) {
 		}
 	})
 }
+
+func assertVendoredHeadingLinearAndTableHeader(t *testing.T, scriptDir string) {
+	t.Helper()
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("python3 not installed")
+	}
+	pyCode := strings.Join([]string{
+		"import sys, time",
+		"sys.dont_write_bytecode = True",
+		"sys.path.insert(0, sys.argv[1])",
+		"import preflight_scan as p",
+		"t0 = time.monotonic()",
+		"got_ws = p._parse_vendored_fork_skills('## Forks' + (' ' * 16384) + 'x\\n')",
+		"dt = time.monotonic() - t0",
+		"assert dt < 1.0, f'16K-space heading took {dt:.3f}s (>= 1s)'",
+		"assert got_ws == frozenset(), f'unexpected ws forks: {got_ws!r}'",
+		"t1 = time.monotonic()",
+		"got_atx_ws = p._parse_vendored_fork_skills('## Forks' + (' ' * 16384) + '##  \\n| skill | pin |\\n|---|---|\\n| fast-fork | 1 |\\n')",
+		"dt1 = time.monotonic() - t1",
+		"assert dt1 < 1.0, f'16K-space ATX heading took {dt1:.3f}s (>= 1s)'",
+		"assert got_atx_ws == frozenset({'fast-fork'}), f'got {got_atx_ws!r}'",
+		"doc_atx = '## Forks ###\\t \\n| skill | pin |\\n| :---: | --- |\\n| atx-fork | 1 |\\n\\nprose resets table\\n| header-two | pin |\\n|---|---|\\n| `second-fork` | 2 |\\n### Sub\\n| sub-hdr | pin |\\n|---|---|\\n| sub-fork | 3 |\\n## ###\\n| skill | pin |\\n|---|---|\\n| after-empty-head | 4 |\\n'",
+		"assert p._parse_vendored_fork_skills(doc_atx) == frozenset({'atx-fork', 'second-fork', 'sub-fork'}), p._parse_vendored_fork_skills(doc_atx)",
+		"doc_bad_hash = '## Forks#\\n| skill | pin |\\n|---|---|\\n| attached-hash | 1 |\\n'",
+		"assert p._parse_vendored_fork_skills(doc_bad_hash) == frozenset(), 'attached # must not strip'",
+		"doc_no_sep = '## Forks\\n| skill | pin |\\n|   | pin |\\n| no-sep-row | 1 |\\n'",
+		"assert p._parse_vendored_fork_skills(doc_no_sep) == frozenset(), 'rows before separator must skip'",
+		"doc_bt_hdr = '## Forks\\n| `skill` | pin |\\n|---|---|\\n| real-fork | 1 |\\n## Notes\\n| note-hdr | pin |\\n|---|---|\\n| notes-fork | 2 |\\n'",
+		"assert p._parse_vendored_fork_skills(doc_bt_hdr) == frozenset({'real-fork'}), p._parse_vendored_fork_skills(doc_bt_hdr)",
+	}, "\n")
+	cmd := exec.Command("python3", "-B", "-c", pyCode, scriptDir)
+	cmd.Env = auditFixtureEnv()
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("vendored heading/table parser check failed: %v\n%s", err, out)
+	}
+}
+
+func TestFyrAuditVendoredHeadingLinearAndTableHeader(t *testing.T) {
+	t.Parallel()
+	assertVendoredHeadingLinearAndTableHeader(t, filepath.Join(fyrAuditDir(t), "scripts"))
+}

@@ -1,7 +1,6 @@
 package hooks
 
 import (
-	"database/sql"
 	"fmt"
 	"sort"
 	"strings"
@@ -9,7 +8,6 @@ import (
 	"github.com/kesokaj/fyr/internal/hooks/guard"
 	"github.com/kesokaj/fyr/internal/hooks/telemetry"
 	"github.com/kesokaj/fyr/internal/models"
-	"github.com/kesokaj/fyr/internal/vet"
 )
 
 // FormatModelTag formats a model ID with display name and thinking effort for hook notices.
@@ -69,17 +67,6 @@ func NeedsGuardedProUpgradeForHome(home, modelName string) bool {
 		return false
 	}
 	return isFastExecutionModelForHome(home, s)
-}
-
-func suggestSessionModelNudgeForHome(home string, sc *Scope, convID string, genID, turnNum int, modelName string, res vet.Result) string {
-	cat, hasCat := loadHookCatalog(home)
-	var db *sql.DB
-	if sc != nil && sc.St != nil {
-		db = sc.St.SQLDB
-	}
-	return telemetry.SuggestSessionModelNudgeWithCatalog(cat, hasCat, convID, genID, turnNum, modelName, res, func(cid string, gID, tNum int, key string) bool {
-		return MarkSessionSentinelOnce(db, cid, gID, tNum, key)
-	})
 }
 
 // IsModelGuardedSubagent reports whether name is a guarded audit/judge subagent role.
