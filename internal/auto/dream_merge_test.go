@@ -39,6 +39,7 @@ func legacyDreamFiles(t *testing.T, home, goos string) []string {
 func TestAutoRunIngestsMetricsFirstAndDreamsPlanMode(t *testing.T) {
 	t.Parallel()
 	t.Run("ingest then dream then sweep", func(t *testing.T) {
+		t.Parallel()
 		home := t.TempDir()
 		writeConfig(t, home, validConfig)
 		var order []string
@@ -65,6 +66,7 @@ func TestAutoRunIngestsMetricsFirstAndDreamsPlanMode(t *testing.T) {
 	})
 
 	t.Run("ingest error does not stop dream or sweep", func(t *testing.T) {
+		t.Parallel()
 		home := t.TempDir()
 		writeConfig(t, home, validConfig)
 		var dreamed, swept bool
@@ -85,6 +87,7 @@ func TestAutoRunIngestsMetricsFirstAndDreamsPlanMode(t *testing.T) {
 	})
 
 	t.Run("dream error marks run failed and still runs sweep", func(t *testing.T) {
+		t.Parallel()
 		home := t.TempDir()
 		writeConfig(t, home, validConfig)
 		swept := false
@@ -106,6 +109,7 @@ func TestAutoRunIngestsMetricsFirstAndDreamsPlanMode(t *testing.T) {
 	})
 
 	t.Run("auto turned off during dream stops before sweep", func(t *testing.T) {
+		t.Parallel()
 		home := t.TempDir()
 		writeConfig(t, home, validConfig)
 		swept := false

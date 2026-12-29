@@ -174,7 +174,11 @@ func (r *run) readProject(root string) projectRead {
 	if root == globalWorkspace {
 		return projectRead{}
 	}
-	o, dry, readFn := r.o, r.dry, readable
+	o, dry := r.o, r.dry
+	readFn := o.resolvedPorts().Readable
+	if readFn == nil {
+		readFn = trail.Readable
+	}
 	got, err := limited(r.context(), o.limit(projectLimit), func() ([]projectRead, error) {
 		if _, _, rerr := trail.Roots(root); errors.Is(rerr, trail.ErrNotCheckout) {
 			return []projectRead{{}}, nil
@@ -203,8 +207,6 @@ type projectRead struct {
 	findings []Finding
 	failed   bool
 }
-
-var readable = trail.Readable
 
 const (
 	projectLimit = 10 * time.Minute

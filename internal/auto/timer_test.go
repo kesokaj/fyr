@@ -125,8 +125,8 @@ func TestAutoTimerPlistText(t *testing.T) {
 // A refusal names auto's own verbs: the dream's would send the operator to a
 // verb that cannot touch this unit.
 func TestAutoTimerRefusalNamesAuto(t *testing.T) {
+	t.Parallel()
 	home := homeWithBinary(t)
-	fakeManagers(t, "0")
 	name, _ := unit.Names(home)
 	service := filepath.Join(home, ".config", "systemd", "user", name+".service")
 	if err := os.MkdirAll(filepath.Dir(service), 0o755); err != nil {

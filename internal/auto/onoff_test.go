@@ -151,8 +151,8 @@ func TestAutoOnRejectsOutOfRangeIdleAndNeedsNoCheckout(t *testing.T) {
 // leaves enabled false, and exits 2.
 func TestAutoOnTimerRefusalLeavesItOff(t *testing.T) {
 	t.Run("no binary", func(t *testing.T) {
+		t.Parallel()
 		home := t.TempDir()
-		fakeManagers(t, "0")
 		var out bytes.Buffer
 		err := On(opts(home, &out), Request{ConversationIdle: "2h"})
 		if exit(err) != 2 || !strings.Contains(err.Error(), "no binary at") {
@@ -204,8 +204,8 @@ func TestAutoOffRemovesAndKeepsTheValues(t *testing.T) {
 }
 
 func TestAutoOffWithNothingOnSaysSo(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
-	fakeManagers(t, "0")
 	var out bytes.Buffer
 	if err := Off(opts(home, &out)); err != nil {
 		t.Fatal(err)
@@ -221,7 +221,7 @@ func TestAutoOffWithNothingOnSaysSo(t *testing.T) {
 // The kill switch: a corrupt file, and a link, are replaced, never followed;
 // a held lock does not stop it.
 func TestAutoOffReplacesCorruptAndLink(t *testing.T) {
-	fakeManagers(t, "0")
+	t.Parallel()
 	var out bytes.Buffer
 	home := t.TempDir()
 	writeConfig(t, home, "garbage")

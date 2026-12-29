@@ -25,6 +25,8 @@ func makeConsolidateHarnessDir(t *testing.T, dir string) {
 }
 
 func TestMissingSkillProposalRejectsGlobalSymlink(t *testing.T) {
+	t.Parallel()
+
 	home := t.TempDir()
 	tmp := t.TempDir()
 	repoDir := filepath.Join(tmp, "repo")
@@ -41,7 +43,6 @@ func TestMissingSkillProposalRejectsGlobalSymlink(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	t.Chdir(tmp)
 
 	now := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
 	g := brain.Options{Home: home, Global: true, Now: func() time.Time { return now }}
@@ -94,6 +95,8 @@ func TestMissingSkillProposalRejectsGlobalSymlink(t *testing.T) {
 }
 
 func TestResolveConsolidateHarnessRootGuards(t *testing.T) {
+	t.Parallel()
+
 	tmp := t.TempDir()
 	fakeHome := filepath.Join(tmp, "home-dir")
 	realHarness := filepath.Join(tmp, "real-harness")
@@ -112,7 +115,6 @@ func TestResolveConsolidateHarnessRootGuards(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	t.Chdir(tmp)
 
 	cases := []struct {
 		name    string
@@ -158,6 +160,7 @@ func TestResolveConsolidateHarnessRootGuards(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			if got := resolveConsolidateHarnessRoot(tc.repo, fakeHome, tc.targets); got != tc.want {
 				t.Errorf("resolveConsolidateHarnessRoot(%q, %q, targets) = %q, want %q", tc.repo, fakeHome, got, tc.want)
 			}
@@ -166,6 +169,8 @@ func TestResolveConsolidateHarnessRootGuards(t *testing.T) {
 }
 
 func TestAutoSyncProposalRootGuards(t *testing.T) {
+	t.Parallel()
+
 	tmp := t.TempDir()
 	realHarness := filepath.Join(tmp, "real-harness")
 	writeTree(t, realHarness, "context/AGENTS.md", "# ctx\n")
@@ -186,7 +191,6 @@ func TestAutoSyncProposalRootGuards(t *testing.T) {
 	if err := os.Symlink(realHarness, filepath.Join(tmp, "rel-harness")); err != nil {
 		t.Fatal(err)
 	}
-	t.Chdir(tmp)
 
 	harnessSpec := func(proj string) proposalSpec {
 		return proposalSpec{Title: "Auto, harness — Fix skill", Body: "Target: harness\n\nBody.\n", Project: proj}
@@ -223,6 +227,7 @@ func TestAutoSyncProposalRootGuards(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			r := &run{o: Options{Home: fakeHome, Repo: tc.repo}}
 			if got := r.autoSyncProposalRoot(tc.spec); got != tc.want {
 				t.Errorf("autoSyncProposalRoot(repo=%q, proj=%q) = %q, want %q", tc.repo, tc.spec.Project, got, tc.want)

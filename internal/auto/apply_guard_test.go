@@ -58,6 +58,7 @@ func TestApplyMovedCheckoutKeepsBranch(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			home := t.TempDir()
 			root := applyFixture(t, home, defaultAgentsMD)
 			baseHead := git(t, root, "rev-parse", "HEAD")
@@ -104,6 +105,7 @@ func TestApplyNoMarkedTestBecomesProposal(t *testing.T) {
 		{"comment-only-line", "# AGENTS.md\n\n## Setup commands\n\n```bash\n# just a comment   # auto: test\n```\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			home := t.TempDir()
 			root := applyFixture(t, home, tc.agentsMD)
 			baseHead := git(t, root, "rev-parse", "HEAD")
@@ -248,6 +250,7 @@ func TestApplyRubricDeniedPathOnBranchKeepsBranch(t *testing.T) {
 			baseSpecLine + baseUserPlanLine + `{"id":"CHANGE-1","kind":"change"}` + "\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			home := t.TempDir()
 			root := applyFixture(t, home, defaultAgentsMD)
 			baseHead := git(t, root, "rev-parse", "HEAD")
@@ -411,6 +414,7 @@ func TestAutoApplyVerifyRejectsEvalOverfit(t *testing.T) {
 	}
 
 	t.Run("must-fail-overfit-patterns", func(t *testing.T) {
+		t.Parallel()
 		for _, tc := range []struct {
 			name, path, content, wantSub string
 		}{
@@ -434,6 +438,7 @@ func TestAutoApplyVerifyRejectsEvalOverfit(t *testing.T) {
 			},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
 				_, _, root, base := seedFixture(t)
 				branch := "work/overfit-" + tc.name
 				tip := commitPlumbing(t, root, base, "100644", tc.path, tc.content, "overfit edit")
@@ -447,6 +452,7 @@ func TestAutoApplyVerifyRejectsEvalOverfit(t *testing.T) {
 	})
 
 	t.Run("eval-gate-rejects-before-eval-and-sim", func(t *testing.T) {
+		t.Parallel()
 		home, realHome, root, base := seedFixture(t)
 		evalCalls := 0
 		var out bytes.Buffer
@@ -475,6 +481,7 @@ func TestAutoApplyVerifyRejectsEvalOverfit(t *testing.T) {
 	})
 
 	t.Run("must-pass-clean-and-allowlisted", func(t *testing.T) {
+		t.Parallel()
 		_, _, root, base := seedFixture(t)
 		for _, tc := range []struct{ name, path, content string }{
 			{
@@ -504,6 +511,7 @@ func TestAutoApplyVerifyRejectsEvalOverfit(t *testing.T) {
 	})
 
 	t.Run("mnemonic-prefix-and-hostile-diff-config-still-catch-overfit", func(t *testing.T) {
+		t.Parallel()
 		_, _, root, base := seedFixture(t)
 		git(t, root, "config", "diff.mnemonicPrefix", "true")
 		git(t, root, "config", "diff.noprefix", "true")

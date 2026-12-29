@@ -109,6 +109,7 @@ func TestAutoOnBinarySwitchAndAllProjectsSweep(t *testing.T) {
 	})
 
 	t.Run("all-projects-sweep-and-harness-dispatch", func(t *testing.T) {
+		t.Parallel()
 		home := t.TempDir()
 		realHome := t.TempDir()
 		harnessRoot, _, propID := initHarnessEvalGateFixture(t, home, realHome, "")
@@ -194,6 +195,7 @@ func TestAutoOnBinarySwitchAndAllProjectsSweep(t *testing.T) {
 	})
 
 	t.Run("active-vs-stale-conversation-window", func(t *testing.T) {
+		t.Parallel()
 		home := t.TempDir()
 		realHome := t.TempDir()
 		proj := idleProject(t)
@@ -236,6 +238,7 @@ func TestAutoOnBinarySwitchAndAllProjectsSweep(t *testing.T) {
 	})
 
 	t.Run("worker-checkout-stop-enforces-gateclean", func(t *testing.T) {
+		t.Parallel()
 		for _, tc := range []struct {
 			name string
 			prep func(t *testing.T, root string)
@@ -262,6 +265,7 @@ func TestAutoOnBinarySwitchAndAllProjectsSweep(t *testing.T) {
 			},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
 				home := t.TempDir()
 				realHome := t.TempDir()
 				proj := idleProject(t)
@@ -304,23 +308,44 @@ func TestAutoOnBinarySwitchAndAllProjectsSweep(t *testing.T) {
 	})
 
 	t.Run("drafts-only-runs-on-dirty-detached-nongit-and-global", func(t *testing.T) {
-		dirtyRoot := idleProject(t)
-		writeTree(t, dirtyRoot, "dirty.txt", "wip\n")
-		detachedRoot := idleProject(t)
-		git(t, detachedRoot, "checkout", "-q", "--detach", "HEAD")
-		nonGitRoot := t.TempDir()
-
+		t.Parallel()
 		for _, tc := range []struct {
-			name   string
-			root   string
-			wsJSON string
+			name    string
+			makeDir func(t *testing.T) (root, wsJSON string)
 		}{
-			{"dirty", dirtyRoot, `["file://` + dirtyRoot + `"]`},
-			{"detached", detachedRoot, `["file://` + detachedRoot + `"]`},
-			{"non-git", nonGitRoot, `["file://` + nonGitRoot + `"]`},
-			{"global", search.GlobalWorkspace, `[]`},
+			{
+				name: "dirty",
+				makeDir: func(t *testing.T) (string, string) {
+					r := idleProject(t)
+					writeTree(t, r, "dirty.txt", "wip\n")
+					return r, `["file://` + r + `"]`
+				},
+			},
+			{
+				name: "detached",
+				makeDir: func(t *testing.T) (string, string) {
+					r := idleProject(t)
+					git(t, r, "checkout", "-q", "--detach", "HEAD")
+					return r, `["file://` + r + `"]`
+				},
+			},
+			{
+				name: "non-git",
+				makeDir: func(t *testing.T) (string, string) {
+					r := t.TempDir()
+					return r, `["file://` + r + `"]`
+				},
+			},
+			{
+				name: "global",
+				makeDir: func(*testing.T) (string, string) {
+					return search.GlobalWorkspace, `[]`
+				},
+			},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				root, wsJSON := tc.makeDir(t)
 				home := t.TempDir()
 				realHome := t.TempDir()
 				seedSweepConversations(t, realHome, []struct {
@@ -329,7 +354,7 @@ func TestAutoOnBinarySwitchAndAllProjectsSweep(t *testing.T) {
 					modified time.Time
 					text     string
 				}{
-					{"conv-stale-" + tc.name, tc.wsJSON, runAt.Add(-2 * time.Hour), "stale session for drafts-only dreaming should run now"},
+					{"conv-stale-" + tc.name, wsJSON, runAt.Add(-2 * time.Hour), "stale session for drafts-only dreaming should run now"},
 				})
 				if err := save(home, Config{Enabled: true, ConversationIdle: "1h"}); err != nil {
 					t.Fatal(err)
@@ -339,7 +364,7 @@ func TestAutoOnBinarySwitchAndAllProjectsSweep(t *testing.T) {
 				var out bytes.Buffer
 				o := runOpts(home, &out)
 				o.RealHome = realHome
-				o.Env = &fakeEnv{targets: targetsOf(tc.root), usage: usageText("90%", "90%")}
+				o.Env = &fakeEnv{targets: targetsOf(root), usage: usageText("90%", "90%")}
 				o.IsolateAvailable = func() error { return nil }
 				o.Work = func(_ context.Context, wo isolate.WorkerOptions, paths ...string) ([]isolate.WorkerResult, error) {
 					workCalled = true

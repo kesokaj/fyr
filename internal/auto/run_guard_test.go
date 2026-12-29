@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/kesokaj/fyr/internal/brain"
-	"github.com/kesokaj/fyr/internal/trail"
 )
 
 func bugProject(t *testing.T, lines string) string {
@@ -27,28 +26,36 @@ func bugProject(t *testing.T, lines string) string {
 }
 
 func TestGatePartialCloneIsNotRead(t *testing.T) {
-	readable = func(string) bool { return false }
-	t.Cleanup(func() { readable = trail.Readable })
+	t.Parallel()
+
 	home := t.TempDir()
 	writeConfig(t, home, validConfig)
 	e := &fakeEnv{targets: targetsOf(idleProject(t))}
 	e.onUsage = func() { t.Error("usage ran for skipped partial clone") }
-	if out := reportRun(t, home, e); !strings.Contains(out, "partial clone") {
-		t.Errorf("%s", out)
+	var out bytes.Buffer
+	o := runOpts(home, &out)
+	o.Env = e
+	o.Ports.Readable = func(string) bool { return false }
+	if err := Run(o, false); err != nil {
+		t.Fatalf("%v\n%s", err, out.String())
+	}
+	if !strings.Contains(out.String(), "partial clone") {
+		t.Errorf("%s", out.String())
 	}
 }
 
-// `readable` runs git, so a hostile config can hang it as it can any read.
+// `Ports.Readable` runs git by default, so a hostile config can hang it as it can any read.
 func TestGateHungReadableIsLeftBehind(t *testing.T) {
+	t.Parallel()
+
 	release := make(chan struct{})
-	t.Cleanup(func() { readable = trail.Readable })
 	t.Cleanup(func() { close(release) })
-	readable = func(string) bool { <-release; return true }
 	home := t.TempDir()
 	writeConfig(t, home, validConfig)
 	var out bytes.Buffer
 	o := runOpts(home, &out)
 	o.Env, o.ReadLimit = &fakeEnv{targets: targetsOf(idleProject(t))}, 200*time.Millisecond
+	o.Ports.Readable = func(string) bool { <-release; return true }
 	if exit(Run(o, false)) != 1 || !strings.Contains(out.String(), "a read took over") {
 		t.Errorf("%s", out.String())
 	}
@@ -99,22 +106,23 @@ const finishingLimit = 3 * time.Second
 
 // A read that hangs is left behind: the run goes on and exits 1.
 func TestGateHungReadIsLeftBehind(t *testing.T) {
+	t.Parallel()
+
 	home := t.TempDir()
 	writeConfig(t, home, validConfig)
 	release := make(chan struct{})
-	t.Cleanup(func() { readable = trail.Readable })
 	t.Cleanup(func() { close(release) })
 	first, second := idleProject(t), idleProject(t)
-	readable = func(root string) bool {
+	e := &fakeEnv{targets: targetsOf(first, second), usage: usageText("90%", "90%")}
+	var out bytes.Buffer
+	o := runOpts(home, &out)
+	o.Env, o.ReadLimit = e, finishingLimit
+	o.Ports.Readable = func(root string) bool {
 		if root == first {
 			<-release
 		}
 		return true
 	}
-	e := &fakeEnv{targets: targetsOf(first, second), usage: usageText("90%", "90%")}
-	var out bytes.Buffer
-	o := runOpts(home, &out)
-	o.Env, o.ReadLimit = e, finishingLimit
 	if exit(Run(o, false)) != 1 {
 		t.Errorf("%s", out.String())
 	}
@@ -174,18 +182,19 @@ func TestReportOneLongLineKeepsTheReport(t *testing.T) {
 
 // off written while the only project is read: no `/usage`, no machine checks.
 func TestGateRereadBeforeUsage(t *testing.T) {
+	t.Parallel()
+
 	home := t.TempDir()
 	writeConfig(t, home, validConfig)
 	e := &fakeEnv{targets: targetsOf(idleProject(t)), usage: usageText("90%", "90%")}
-	readable = func(string) bool {
-		writeConfig(t, home, `{"enabled": false, "conversation_idle": "1h"}`)
-		return true
-	}
-	t.Cleanup(func() { readable = trail.Readable })
 	installs := 0
 	var out bytes.Buffer
 	o := runOpts(home, &out)
 	o.Env = e
+	o.Ports.Readable = func(string) bool {
+		writeConfig(t, home, `{"enabled": false, "conversation_idle": "1h"}`)
+		return true
+	}
 	o.Install = func() []Finding { installs++; return nil }
 	if err := Run(o, false); err != nil {
 		t.Fatal(err)
@@ -250,20 +259,28 @@ func TestChecksQueuedProposal(t *testing.T) {
 	}
 }
 
-func fakeTool(t *testing.T, name, script string) {
+func writeFakeToolScript(t *testing.T, name, script string) string {
 	t.Helper()
-	bin := t.TempDir()
-	if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\n"+script), 0o755); err != nil {
+	path := filepath.Join(t.TempDir(), name)
+	if err := os.WriteFile(path, []byte("#!/bin/sh\n"+script), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return path
+}
+
+func fakeTool(t *testing.T, name, script string) {
+	t.Helper()
+	path := writeFakeToolScript(t, name, script)
+	t.Setenv("PATH", filepath.Dir(path)+string(os.PathListSeparator)+os.Getenv("PATH"))
 }
 
 func TestGateToolKillsItsGroupAtTheDeadline(t *testing.T) {
+	t.Parallel()
+
 	pidFile := filepath.Join(t.TempDir(), "pid")
-	fakeTool(t, "hang", "sleep 60 &\necho $! > "+pidFile+"\nwait\n")
+	hang := writeFakeToolScript(t, "hang", "sleep 60 &\necho $! > "+pidFile+"\nwait\n")
 	start := time.Now()
-	if _, err := tool(300*time.Millisecond, "", nil, "hang"); err == nil {
+	if _, err := tool(300*time.Millisecond, "", nil, hang); err == nil {
 		t.Fatal("no error")
 	}
 	if time.Since(start) > 5*time.Second {
@@ -283,8 +300,10 @@ func TestGateToolKillsItsGroupAtTheDeadline(t *testing.T) {
 }
 
 func TestGateToolRefusesOutputPastItsLimit(t *testing.T) {
-	fakeTool(t, "loud", "head -c 5000000 /dev/zero\n")
-	if _, err := tool(10*time.Second, "", nil, "loud"); err == nil {
+	t.Parallel()
+
+	loud := writeFakeToolScript(t, "loud", "head -c 5000000 /dev/zero\n")
+	if _, err := tool(10*time.Second, "", nil, loud); err == nil {
 		t.Error("no error")
 	}
 }
@@ -297,4 +316,116 @@ func TestGateRealUsageRunsInDirWithHome(t *testing.T) {
 	if err != nil || got != want {
 		t.Errorf("%q, %v", got, err)
 	}
+}
+
+func TestAutoPortsReadablePathParallelSeam(t *testing.T) {
+	t.Parallel()
+
+	t.Run("concurrent-ports-readable-isolation", func(t *testing.T) {
+		t.Parallel()
+
+		t.Run("false-skips-partial-clone", func(t *testing.T) {
+			t.Parallel()
+			home := t.TempDir()
+			writeConfig(t, home, validConfig)
+			proj := idleProject(t)
+			e := &fakeEnv{targets: targetsOf(proj), usage: usageText("90%", "90%")}
+			e.onUsage = func() { t.Error("usage ran for skipped partial clone") }
+			var out bytes.Buffer
+			o := runOpts(home, &out)
+			o.Env = e
+			var seen string
+			o.Ports.Readable = func(root string) bool {
+				seen = root
+				return false
+			}
+			if err := Run(o, false); err != nil {
+				t.Fatalf("Run: %v\n%s", err, out.String())
+			}
+			if seen != proj {
+				t.Errorf("Ports.Readable got %q, want %q", seen, proj)
+			}
+			if !strings.Contains(out.String(), "partial clone") {
+				t.Errorf("expected partial clone skip, got:\n%s", out.String())
+			}
+		})
+
+		t.Run("true-allows-health", func(t *testing.T) {
+			t.Parallel()
+			home := t.TempDir()
+			writeConfig(t, home, validConfig)
+			proj := idleProject(t)
+			var out bytes.Buffer
+			o := runOpts(home, &out)
+			o.Env = &fakeEnv{targets: targetsOf(proj), usage: usageText("90%", "90%")}
+			var seen string
+			o.Ports.Readable = func(root string) bool {
+				seen = root
+				return true
+			}
+			if err := Run(o, false); err != nil {
+				t.Fatalf("Run: %v\n%s", err, out.String())
+			}
+			if seen != proj {
+				t.Errorf("Ports.Readable got %q, want %q", seen, proj)
+			}
+			if !strings.Contains(out.String(), "1 of 1 projects checked") {
+				t.Errorf("expected project checked, got:\n%s", out.String())
+			}
+		})
+	})
+
+	t.Run("fallback-when-readable-unset", func(t *testing.T) {
+		t.Parallel()
+		home := t.TempDir()
+		writeConfig(t, home, validConfig)
+		proj := idleProject(t)
+		var out bytes.Buffer
+		o := runOpts(home, &out)
+		o.Env = &fakeEnv{targets: targetsOf(proj), usage: usageText("90%", "90%")}
+		if err := Run(o, false); err != nil {
+			t.Fatalf("Run: %v\n%s", err, out.String())
+		}
+		if !strings.Contains(out.String(), "1 of 1 projects checked") {
+			t.Errorf("expected fallback trail.Readable to allow checkout, got:\n%s", out.String())
+		}
+	})
+
+	t.Run("concurrent-options-path-isolation-and-fallback", func(t *testing.T) {
+		t.Parallel()
+
+		t.Run("valid-custom-path", func(t *testing.T) {
+			t.Parallel()
+			home := homeWithBinary(t)
+			var out bytes.Buffer
+			o := Options{Home: home, Out: &out, GOOS: "linux", Path: "/custom/a:/custom/b", DryRun: true}
+			if got := o.path(); got != "/custom/a:/custom/b" {
+				t.Fatalf("o.path() = %q, want %q", got, "/custom/a:/custom/b")
+			}
+			if err := On(o, Request{}); err != nil {
+				t.Fatalf("On dry-run with custom Options.Path: %v\n%s", err, out.String())
+			}
+		})
+
+		t.Run("invalid-quoted-path-refused", func(t *testing.T) {
+			t.Parallel()
+			home := homeWithBinary(t)
+			var out bytes.Buffer
+			o := Options{Home: home, Out: &out, GOOS: "linux", Path: `/bad"quote`, DryRun: true}
+			if got := o.path(); got != `/bad"quote` {
+				t.Fatalf("o.path() = %q, want %q", got, `/bad"quote`)
+			}
+			if err := On(o, Request{}); exit(err) != 2 {
+				t.Fatalf("On dry-run with quoted Options.Path = %v (exit %d), want exit 2", err, exit(err))
+			}
+		})
+
+		t.Run("unset-path-falls-back-to-env", func(t *testing.T) {
+			t.Parallel()
+			o := Options{}
+			if got, want := o.path(), os.Getenv("PATH"); got != want {
+				t.Errorf("Options{}.path() = %q, want os.Getenv(PATH) = %q", got, want)
+			}
+		})
+	})
 }

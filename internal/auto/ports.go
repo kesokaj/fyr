@@ -59,6 +59,7 @@ type Ports struct {
 	ReadAgyConversations func(home, root string, since, cutoff time.Time) ([]AgyConversation, error)
 	NewFence             func(texts ...string) func(name, who, body string) string
 	IndexRefresh         func(ctx context.Context) error
+	Readable             func(string) bool
 }
 
 // defaultPorts is zero in production (cmd/fyr wires Options.Ports explicitly);
@@ -99,6 +100,9 @@ func (o Options) resolvedPorts() Ports {
 	}
 	if p.IndexRefresh == nil {
 		p.IndexRefresh = defaultPorts.IndexRefresh
+	}
+	if p.Readable == nil {
+		p.Readable = defaultPorts.Readable
 	}
 	return p
 }

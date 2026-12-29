@@ -321,6 +321,7 @@ func TestApplyAttributionFlowCommitAndReport(t *testing.T) {
 func TestApplyRedMarkedTestKeepsBranch(t *testing.T) {
 	t.Parallel()
 	t.Run("marked-test-fails", func(t *testing.T) {
+		t.Parallel()
 		home := t.TempDir()
 		root := applyFixture(t, home, "# AGENTS.md\n\n## Setup commands\n\n```bash\nfalse   # auto: test\n```\n")
 		baseHead := git(t, root, "rev-parse", "HEAD")
@@ -343,6 +344,7 @@ func TestApplyRedMarkedTestKeepsBranch(t *testing.T) {
 	})
 
 	t.Run("fyr-check-fails-when-prd-present", func(t *testing.T) {
+		t.Parallel()
 		home := t.TempDir()
 		root := applyFixture(t, home, defaultAgentsMD)
 		writeTree(t, root, "PRD.md", "# PRD\n\n## Must\n\n- **R1** — Req.\n  <!-- provenance: op, 2026-11-01; enforced by: TestNonExistentCheckPin -->\n")
