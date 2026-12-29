@@ -1,4 +1,4 @@
-# Spec — fyr: delivery   (2026-12-28)
+# Spec — fyr: delivery   (2026-12-29)
 
 Status: agreed
 
@@ -18,7 +18,7 @@ Experience stays on each machine in `~/.config/fyr/`. Five outbound flows leave 
 
 ## Where things stand
 
-**Built and shipped** at newest tag v11.18.0, `cmd/fyr` ships 37 action verbs plus `help`: `install`, `update`, `status`, `diff`, `uninstall`, `list`, `render`, `adopt`, `record`, `memory`, `state`, `resume`, `search`, `ast`, `vet`, `hook`, `index`, `graph`, `dream`, `auto`, `conversations`, `continue`, `gc`, `metrics`, `report`, `models`, `eval`, `verify`, `gate`, `land`, `close`, `checkpoint`, `check`, `check-intent`, `git-check`, `watch`, and `version`.
+**Built and shipped** at newest tag v11.19.0, `cmd/fyr` ships 37 action verbs plus `help`: `install`, `update`, `status`, `diff`, `uninstall`, `list`, `render`, `adopt`, `record`, `memory`, `state`, `resume`, `search`, `ast`, `vet`, `hook`, `index`, `graph`, `dream`, `auto`, `conversations`, `continue`, `gc`, `metrics`, `report`, `models`, `eval`, `verify`, `gate`, `land`, `close`, `checkpoint`, `check`, `check-intent`, `git-check`, `watch`, and `version`.
 
 ## Interfaces
 
@@ -30,7 +30,7 @@ fyr update [--check] [--from-zip FILE] [--repo DIR] [--home DIR] [--dry-run]
 fyr status [--repo DIR] [--home DIR] [--json]
 fyr diff [--repo DIR] [--home DIR] [--json]
 fyr uninstall [--home DIR] [--dry-run] [--json]
-fyr verify [--test CMD] [--json]
+fyr verify [--if-fresh] [--test CMD] [--json]
 fyr gate [--base REF] [--judge PROMPT [--judge-panel [--panel-consensus 2/3|3/3] [--judge-models M1,M2,M3]]] [REF]
 fyr land [--judge PROMPT [--judge-panel [--panel-consensus 2/3|3/3] [--judge-models M1,M2,M3]]] BRANCH
 fyr close --id ID --title TITLE --body-file FILE

@@ -8,24 +8,11 @@
 
 ## Now
 
-Phase 11 — Closeout of `PLAN-2026-12-28-1512-plan-speed-audit-follow-through-faster-verify-la`: measure, review, eval, docs, handoff (coordinator-only, S3 session on `main`).
-
-- [ ] Coordinator-only: `fyr verify --if-fresh` on `main` after Wave 2
-- [x] Measure `go test -race -count=1 ./...` on the idle machine (`.agents/scratch/audit-speed/gotest-race-after.txt`: `467 s` wall / `452.2 s` `cmd/fyr`, D22)
-- [x] Record Wave 2 land cache evidence (20/32 `internal/*` `(cached)` in `.agents/scratch/audit-speed/land-phase-10-cache.log`; `internal/harness` root cause in D21)
-- [ ] `reviewer` (diff since plan commit, `--code --docs`) and `security` (Phase 4 guard parsing)
-- [ ] `fyr eval review reviewer reviewer-cold feature feature-recon` in sequence vs `.agents/scratch/audit-speed/evals-before.json`
-- [x] Docs: `SPEC-fyr-pre-hook-coordinator` grep-guard rule, `TDD.md` T8/T20 notes, and `BUG-013` for Phase 1 flake
-- [ ] Close plan, sync `TODO.md` Backlog (always-on routing dedupe, `internal/dream`/`internal/auto` next floor, judge-panel early cancel after `BUG-012`, `internal/harness` scratch-dir cache-buster), then `/fyr-handoff`
-
 ## Next
-
-(none — Phase 11 is the final AI phase; operator real-home install and minor release are tracked in Backlog)
 
 ## Backlog
 
 - 2026-12-28 · [operator] Delete the 4.9 GB scratch copy of `~/.gemini` (holds credentials) made by the speed audit: `rm -rf .agents/scratch/audit-speed/home` (speed audit, conversation b83bde87)
-- 2026-12-28 · [operator] After Phase 11: install the updated harness and workflows to the real home from clean pushed `main`, then cut a minor release (`PLAN-2026-12-28-1512-plan-speed-audit-follow-through-faster-verify-la` Phase 11, `who: user`)
 
 - 2026-12-28 · Triage persistent high `judge_fail_rate` (`61.5%` 7d / `58.8%` 30d; 100% pre-`BUG-008` / pre-`v17` unclassified `FAIL`s) once `>= 10` post-`v17` classified verdicts accumulate (`BUG-012`, `PLAN-2026-12-27-2335-plan-audit-fix-2026-12-27` D5, `RETRO-2026-12-28-0429-retro-fyr-2026-12-28`)
 - 2026-12-28 · Fix `workflows/fyr_wf_redact.py` orphan-PEM edge cases: slice before `.upper()` in `_has_matching_non_private_pem_open` (avoid Unicode offset drift & `O(N*M)` copy) and handle escaped CRLF (`\\r\\n`), short tails after prefixed lines, and unquoted `=` padding in `_orphan_pem_escaped_nl_start` (`REVIEW-2026-12-28-1252-release-v11-18-0`)
@@ -39,5 +26,10 @@ Phase 11 — Closeout of `PLAN-2026-12-28-1512-plan-speed-audit-follow-through-f
 - 2026-12-29 · Speed audit next floor: parallelize remaining serial `cmd/fyr` tests (`452.2 s`) and `internal/dream` (`250.0 s`) / `internal/auto` (`229.7 s`) / `internal/gate` (`215.8 s`), plus harden `TestSuiteChecks/impact-api-doc-sync` against 16-way `-race` hook-deadline CPU contention (`PLAN-2026-12-28-1512-plan-speed-audit-follow-through-faster-verify-la` D20, D22)
 - 2026-12-29 · Fix `internal/harness` test cache-buster by building temporary test binaries outside `<repo>/.agents/scratch/` (`t.TempDir()`) so `fyr land` Go test cache hits on `internal/harness` (`PLAN-2026-12-28-1512-plan-speed-audit-follow-through-faster-verify-la` D21)
 - 2026-12-29 · Evaluate judge-panel 2/3 early cancel once `BUG-012` post-`v17` verdict baseline stabilizes (`PLAN-2026-12-28-1512-plan-speed-audit-follow-through-faster-verify-la` Phase 11)
+- 2026-12-29 · Fix `[GREP_GUARD]` short-flag cluster mid-cluster `-e`/`-f` optarg parsing (`internal/hooks/guard/hook_pretool_nudge.go:369-395,449-462`), unlisted value-taking `grep` flags (`--label`, `--binary-files`, `-d`/`-D`, `--exclude-from`), and `guard_grep_test.go:186` `wantPat` expectation (`REVIEW-2026-12-29-0137-release-v11-19-0`)
+- 2026-12-29 · Fix `skills/fyr-review/references/fix-and-record.md:7-9,30-33` Round 2 `Settled findings:` / `Clean round` contradiction (exclude unverified current-round `fixed` items from `Settled findings:` and add operator-escalation carve-out on `security` medium+ `Churn stop`) plus broaden `skills/fyr-review/SKILL.md:13` load trigger to acting on findings (`REVIEW-2026-12-29-0137-release-v11-19-0`)
+- 2026-12-29 · Clean up process-wide `/tmp/fyr-install-fixture-*` template dir (`cmd/fyr/fixture_install_test.go:22-75`) in `cmd/fyr/testmain_test.go` `TestMain`, remove unused `convEnv`/`convSpawnDetachedPrune` and move `setConvTestOverride` to test file (`cmd/fyr/verb_conversations.go`), and use a fail-fast `FYR=` stub in `cmd/fyr/mock_scenarios_test.go:120-123` (`REVIEW-2026-12-29-0137-release-v11-19-0`)
+- 2026-12-29 · Harden `tryLockLandWorktree` (`internal/gate/land.go:274-292`) to open `landWorktreeLockName` via `openScratchRoot(root)` (`*os.Root`) matching `acquireVerifyLock` (`REVIEW-2026-12-29-0137-release-v11-19-0`)
+- 2026-12-29 · Sync advisory docs parity: align single-phase cold-read risk-key restatements in `context/AGENTS.md:29`, `skills/fyr-feature/references/plan-template.md:35`, and `Workflow.md:85-90`, and update `features/{workflows-and-build-control,hooks-and-ast-graph}.md` for `--if-fresh`, persistent `land-wt`, and `[GREP_GUARD]` (`REVIEW-2026-12-29-0137-release-v11-19-0`)
 
 
