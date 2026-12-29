@@ -10,15 +10,16 @@ import (
 // A wedged manager cannot hang a removal: the call ends at the limit, and a
 // strict timer reports it.
 func TestRemoveManagerCallHasALimit(t *testing.T) {
-	bin := t.TempDir()
-	if err := os.WriteFile(filepath.Join(bin, "systemctl"), []byte("#!/bin/sh\nexec sleep 60\n"), 0o755); err != nil {
-		t.Fatal(err)
+	t.Parallel()
+	bin := writeManagerScript(t, "systemctl", "#!/bin/sh\nexec sleep 60\n")
+	timer := Timer{
+		Unit:         "fyr-limit",
+		Plist:        "com.fyr.limit",
+		RemoveVerb:   "verb",
+		StrictStop:   true,
+		LookPath:     lookPathOnly("systemctl", bin),
+		ManagerLimit: 50 * time.Millisecond,
 	}
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+"/usr/bin:/bin")
-	prev := managerLimit
-	managerLimit = 50 * time.Millisecond
-	t.Cleanup(func() { managerLimit = prev })
-	timer := Timer{Unit: "fyr-limit", Plist: "com.fyr.limit", RemoveVerb: "verb", StrictStop: true}
 	home := t.TempDir()
 	unit, _ := timer.Names(home)
 	dir := filepath.Join(home, ".config", "systemd", "user")
@@ -34,18 +35,15 @@ func TestRemoveManagerCallHasALimit(t *testing.T) {
 }
 
 func TestInstallLimitAndRemoveReloadStrict(t *testing.T) {
-	bin := t.TempDir()
-	if err := os.WriteFile(filepath.Join(bin, "systemctl"), []byte("#!/bin/sh\nif [ \"$2\" = \"daemon-reload\" ]; then exit 1; fi\nif [ \"$2\" = \"enable\" ]; then exec sleep 60; fi\nexit 0\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+"/usr/bin:/bin")
-	prev := managerLimit
-	managerLimit = 50 * time.Millisecond
-	t.Cleanup(func() { managerLimit = prev })
+	t.Parallel()
+	bin := writeManagerScript(t, "systemctl", "#!/bin/sh\nif [ \"$2\" = \"daemon-reload\" ]; then exit 1; fi\nif [ \"$2\" = \"enable\" ]; then exec sleep 60; fi\nexit 0\n")
+	lookPath := lookPathOnly("systemctl", bin)
 
-	home := timerHome(t)
+	home := makeTimerHome(t)
+	inst := timerForHome(home, lookPath)
+	inst.ManagerLimit = 50 * time.Millisecond
 	start := time.Now()
-	if err := installTimer(home, "/usr/bin:/bin", "linux"); err == nil {
+	if err := inst.Install(home, "/usr/bin:/bin", "linux"); err == nil {
 		t.Error("expected install error from failing/timed-out systemctl")
 	}
 	if d := time.Since(start); d > 10*time.Second {
@@ -53,7 +51,15 @@ func TestInstallLimitAndRemoveReloadStrict(t *testing.T) {
 	}
 
 	// Remove with failing daemon-reload surfaces error when strict=true, ignores when false.
-	timer := Timer{Unit: "fyr-reload", Plist: "com.fyr.reload", RemoveVerb: "verb", StrictStop: true}
+	timer := Timer{
+		Unit:         "fyr-reload",
+		Plist:        "com.fyr.reload",
+		RemoveVerb:   "verb",
+		StrictStop:   true,
+		HomeDir:      inst.HomeDir,
+		LookPath:     lookPath,
+		ManagerLimit: 50 * time.Millisecond,
+	}
 	unit, _ := timer.Names(home)
 	dir := filepath.Join(home, ".config", "systemd", "user")
 	os.MkdirAll(dir, 0o755)

@@ -18,12 +18,12 @@ func renderLaunchd(label, bin, home, path string) string {
 	return dreamTimer.renderLaunchd(label, bin, home, path)
 }
 
-func installTimer(home, path, goos string) error { return dreamTimer.Install(home, path, goos) }
-
 func TestInstallTimerLinux(t *testing.T) {
-	home := timerHome(t)
-	calls := fakeManager(t, "systemctl", 0)
-	if err := installTimer(home, "/p:/q", "linux"); err != nil {
+	t.Parallel()
+	home := makeTimerHome(t)
+	lookPath, calls := fakeManagerLookPath(t, "systemctl", 0)
+	tm := timerForHome(home, lookPath)
+	if err := tm.Install(home, "/p:/q", "linux"); err != nil {
 		t.Fatal(err)
 	}
 	unitDir := filepath.Join(home, ".config", "systemd", "user")
@@ -34,16 +34,16 @@ func TestInstallTimerLinux(t *testing.T) {
 	if got := callsOf(t, calls); got != "--user daemon-reload\n--user enable --now fyr-dream.timer\n" {
 		t.Errorf("systemctl calls:\n%s", got)
 	}
-	if !TimerInstalled(home) {
+	if !tm.installed(home) {
 		t.Error("TimerInstalled = false after install")
 	}
 	// Identical files: a rerun is fine.
-	if err := installTimer(home, "/p:/q", "linux"); err != nil {
+	if err := tm.Install(home, "/p:/q", "linux"); err != nil {
 		t.Errorf("identical rerun: %v", err)
 	}
 	// Another PATH renders other text: the file on disk is kept and named.
 	os.Remove(calls)
-	err := installTimer(home, "/other", "linux")
+	err := tm.Install(home, "/other", "linux")
 	var ee *ExitError
 	if !errors.As(err, &ee) || ee.Code != 2 || !strings.Contains(ee.Msg, "fyr-dream.service") || !strings.Contains(ee.Msg, "fyr auto off") {
 		t.Errorf("a differing unit: %v", err)
@@ -57,64 +57,71 @@ func TestInstallTimerLinux(t *testing.T) {
 }
 
 func TestInstallTimerRefusals(t *testing.T) {
+	t.Parallel()
 	var ee *ExitError
 	// No binary at BinPath.
-	fakeManager(t, "systemctl", 0)
-	if err := installTimer(t.TempDir(), "/p", "linux"); !errors.As(err, &ee) || ee.Code != 2 || !strings.Contains(ee.Msg, "fyr") {
+	okLookPath, _ := fakeManagerLookPath(t, "systemctl", 0)
+	emptyHome := t.TempDir()
+	if err := timerForHome(emptyHome, okLookPath).Install(emptyHome, "/p", "linux"); !errors.As(err, &ee) || ee.Code != 2 || !strings.Contains(ee.Msg, "fyr") {
 		t.Errorf("no binary: %v", err)
 	}
 	// No systemctl on PATH.
-	home := timerHome(t)
-	t.Setenv("PATH", t.TempDir())
-	if err := installTimer(home, "/p", "linux"); !errors.As(err, &ee) || ee.Code != 2 || !strings.Contains(ee.Msg, "systemctl") {
+	home := makeTimerHome(t)
+	tmNoMgr := timerForHome(home, noManagerLookPath)
+	if err := tmNoMgr.Install(home, "/p", "linux"); !errors.As(err, &ee) || ee.Code != 2 || !strings.Contains(ee.Msg, "systemctl") {
 		t.Errorf("no systemctl: %v", err)
 	}
-	if TimerInstalled(home) {
+	if tmNoMgr.installed(home) {
 		t.Error("files written although systemctl is missing")
 	}
 	// systemctl fails: the files stay and are named.
-	home = timerHome(t)
-	fakeManager(t, "systemctl", 1)
-	if err := installTimer(home, "/p", "linux"); !errors.As(err, &ee) || ee.Code != 2 || !strings.Contains(ee.Msg, "left in place") {
+	home = makeTimerHome(t)
+	failLookPath, _ := fakeManagerLookPath(t, "systemctl", 1)
+	if err := timerForHome(home, failLookPath).Install(home, "/p", "linux"); !errors.As(err, &ee) || ee.Code != 2 || !strings.Contains(ee.Msg, "left in place") {
 		t.Errorf("failing systemctl: %v", err)
 	}
 	// An OS with no user timer.
-	if err := installTimer(timerHome(t), "/p", "windows"); err == nil {
+	winHome := makeTimerHome(t)
+	if err := timerForHome(winHome, okLookPath).Install(winHome, "/p", "windows"); err == nil {
 		t.Error("installed on an unsupported OS")
 	}
 }
 
 func TestRemoveTimerLinux(t *testing.T) {
-	home := timerHome(t)
-	calls := fakeManager(t, "systemctl", 0)
-	if _, err := RemoveTimer(home, "linux"); err != nil {
+	t.Parallel()
+	home := makeTimerHome(t)
+	lookPath, calls := fakeManagerLookPath(t, "systemctl", 0)
+	tm := timerForHome(home, lookPath)
+	if _, err := tm.Remove(home, "linux"); err != nil {
 		t.Fatalf("absent is fine: %v", err)
 	}
 	if callsOf(t, calls) != "" {
 		t.Error("systemctl ran with no unit installed")
 	}
-	if err := installTimer(home, "/p", "linux"); err != nil {
+	if err := tm.Install(home, "/p", "linux"); err != nil {
 		t.Fatal(err)
 	}
 	os.Remove(calls)
-	if _, err := RemoveTimer(home, "linux"); err != nil {
+	if _, err := tm.Remove(home, "linux"); err != nil {
 		t.Fatal(err)
 	}
 	if got := callsOf(t, calls); got != "--user disable --now fyr-dream.timer\n--user daemon-reload\n" {
 		t.Errorf("systemctl calls:\n%s", got)
 	}
-	if TimerInstalled(home) {
+	if tm.installed(home) {
 		t.Error("unit files left after remove")
 	}
 }
 
 func TestTimerMacOS(t *testing.T) {
-	home := timerHome(t)
-	calls := fakeManager(t, "launchctl", 0)
-	if err := installTimer(home, "/p", "darwin"); err != nil {
+	t.Parallel()
+	home := makeTimerHome(t)
+	lookPath, calls := fakeManagerLookPath(t, "launchctl", 0)
+	tm := timerForHome(home, lookPath)
+	if err := tm.Install(home, "/p", "darwin"); err != nil {
 		t.Fatal(err)
 	}
-	plist := macPlistPath(home)
+	plist := tm.plistPath(home)
 	if _, err := os.Stat(plist); err != nil {
 		t.Fatal(err)
 	}
@@ -122,23 +129,25 @@ func TestTimerMacOS(t *testing.T) {
 		t.Errorf("launchctl calls:\n%s", got)
 	}
 	os.Remove(calls)
-	if _, err := RemoveTimer(home, "darwin"); err != nil {
+	if _, err := tm.Remove(home, "darwin"); err != nil {
 		t.Fatal(err)
 	}
 	if got := callsOf(t, calls); !strings.HasPrefix(got, "bootout gui/") {
 		t.Errorf("launchctl calls:\n%s", got)
 	}
-	if TimerInstalled(home) {
+	if tm.installed(home) {
 		t.Error("plist left after remove")
 	}
 }
 
 func TestInstallTimerRefusesUnsafePaths(t *testing.T) {
-	fakeManager(t, "systemctl", 0)
+	t.Parallel()
+	lookPath, _ := fakeManagerLookPath(t, "systemctl", 0)
 	var ee *ExitError
 	for _, path := range []string{"/p\"\nExecStartPre=/bin/evil", "/p\\x", "/p\r"} {
-		home := timerHome(t)
-		if err := installTimer(home, path, "linux"); !errors.As(err, &ee) || ee.Code != 2 || TimerInstalled(home) {
+		home := makeTimerHome(t)
+		tm := timerForHome(home, lookPath)
+		if err := tm.Install(home, path, "linux"); !errors.As(err, &ee) || ee.Code != 2 || tm.installed(home) {
 			t.Errorf("PATH %q: %v", path, err)
 		}
 	}
@@ -159,18 +168,21 @@ func TestInstallTimerRefusesUnsafePaths(t *testing.T) {
 // home as well as in PATH (project review 2026-10-09, row 21). One case per
 // character, in each place.
 func TestInstallTimerRefusesEveryControlCharacter(t *testing.T) {
-	fakeManager(t, "systemctl", 0)
+	t.Parallel()
+	lookPath, _ := fakeManagerLookPath(t, "systemctl", 0)
 	var ee *ExitError
 	for name, c := range map[string]string{"quote": `"`, "backslash": `\`, "newline": "\n", "carriage return": "\r",
 		"tab": "\t", "start of heading": "\x01", "escape": "\x1b", "delete": "\x7f", "next line (U+0085)": "\u0085"} {
-		home := timerHome(t)
-		if err := installTimer(home, "/p"+c+"q", "linux"); !errors.As(err, &ee) || ee.Code != 2 || TimerInstalled(home) {
+		home := makeTimerHome(t)
+		tm := timerForHome(home, lookPath)
+		if err := tm.Install(home, "/p"+c+"q", "linux"); !errors.As(err, &ee) || ee.Code != 2 || tm.installed(home) {
 			t.Errorf("PATH with a %s: %v", name, err)
 		}
 		// The home is in the binary's path and in --home.
 		home = filepath.Join(t.TempDir(), "h"+c+"o")
 		write(t, filepath.Join(home, ".local", "bin", "fyr"), "#!/bin/sh\n", fresh)
-		if err := installTimer(home, "/p", "linux"); !errors.As(err, &ee) || ee.Code != 2 || TimerInstalled(home) {
+		tm2 := timerForHome(home, lookPath)
+		if err := tm2.Install(home, "/p", "linux"); !errors.As(err, &ee) || ee.Code != 2 || tm2.installed(home) {
 			t.Errorf("home with a %s: %v", name, err)
 		}
 	}
@@ -182,12 +194,13 @@ func TestInstallTimerRefusesEveryControlCharacter(t *testing.T) {
 // first, which kept the CLI safe; InstallTimer no longer depends on that
 // (the release gate's security review of v2.6.2..13c5bde, finding 3).
 func TestInstallTimerChecksTheHomeItself(t *testing.T) {
-	fakeManager(t, "systemctl", 0)
+	t.Parallel()
+	lookPath, _ := fakeManagerLookPath(t, "systemctl", 0)
 	base := t.TempDir()
 	write(t, filepath.Join(base, ".local", "bin", "fyr"), "#!/bin/sh\n", fresh)
 	home := base + string(filepath.Separator) + `"x` + string(filepath.Separator) + ".."
 	var ee *ExitError
-	if err := installTimer(home, "/p", "linux"); !errors.As(err, &ee) || ee.Code != 2 {
+	if err := timerForHome(base, lookPath).Install(home, "/p", "linux"); !errors.As(err, &ee) || ee.Code != 2 {
 		t.Errorf("a home holding a quote that Join cleans away: %v", err)
 	}
 }
@@ -197,9 +210,11 @@ func TestInstallTimerChecksTheHomeItself(t *testing.T) {
 // timer fires, not where the operator's shell was; only absolute entries are
 // frozen in.
 func TestInstallTimerKeepsOnlyAbsolutePath(t *testing.T) {
-	home := timerHome(t)
-	fakeManager(t, "systemctl", 0)
-	if err := installTimer(home, "/a/bin::.:node_modules/.bin:/b", "linux"); err != nil {
+	t.Parallel()
+	home := makeTimerHome(t)
+	lookPath, _ := fakeManagerLookPath(t, "systemctl", 0)
+	tm := timerForHome(home, lookPath)
+	if err := tm.Install(home, "/a/bin::.:node_modules/.bin:/b", "linux"); err != nil {
 		t.Fatal(err)
 	}
 	service := read(t, filepath.Join(home, ".config", "systemd", "user", "fyr-dream.service"))
@@ -212,9 +227,11 @@ func TestInstallTimerKeepsOnlyAbsolutePath(t *testing.T) {
 // TimeoutStartSec, is kept and the refusal names that case and the way out;
 // --remove-timer then --install-timer writes the current unit (SD36).
 func TestInstallTimerOlderUnitNamed(t *testing.T) {
-	home := timerHome(t)
-	fakeManager(t, "systemctl", 0)
-	if err := installTimer(home, "/p", "linux"); err != nil {
+	t.Parallel()
+	home := makeTimerHome(t)
+	lookPath, _ := fakeManagerLookPath(t, "systemctl", 0)
+	tm := timerForHome(home, lookPath)
+	if err := tm.Install(home, "/p", "linux"); err != nil {
 		t.Fatal(err)
 	}
 	path := filepath.Join(home, ".config", "systemd", "user", "fyr-dream.service")
@@ -222,7 +239,7 @@ func TestInstallTimerOlderUnitNamed(t *testing.T) {
 	if err := os.WriteFile(path, []byte(older), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	err := installTimer(home, "/p", "linux")
+	err := tm.Install(home, "/p", "linux")
 	var ee *ExitError
 	if !errors.As(err, &ee) || ee.Code != 2 || !strings.Contains(ee.Msg, "an older fyr") || !strings.Contains(ee.Msg, "fyr auto off") {
 		t.Errorf("an older unit: %v", err)
@@ -230,10 +247,10 @@ func TestInstallTimerOlderUnitNamed(t *testing.T) {
 	if read(t, path) != older {
 		t.Error("the older unit was overwritten")
 	}
-	if _, err := RemoveTimer(home, "linux"); err != nil {
+	if _, err := tm.Remove(home, "linux"); err != nil {
 		t.Fatal(err)
 	}
-	if err := installTimer(home, "/p", "linux"); err != nil || !strings.Contains(read(t, path), "TimeoutStartSec=2h") {
+	if err := tm.Install(home, "/p", "linux"); err != nil || !strings.Contains(read(t, path), "TimeoutStartSec=2h") {
 		t.Errorf("reinstall: %v\n%s", err, read(t, path))
 	}
 }

@@ -17,12 +17,13 @@ import (
 )
 
 // timerPlan is what InstallTimer writes and runs: the unit files by path,
-// the service manager and its start commands.
+// the service manager, its resolved binary path, and its start commands.
 type timerPlan struct {
-	files   map[string]string
-	manager string
-	start   [][]string
-	paths   []string
+	files       map[string]string
+	manager     string
+	managerPath string
+	start       [][]string
+	paths       []string
 }
 
 // Check runs every refusal Install makes and changes nothing, so `--dry-run`
@@ -46,18 +47,19 @@ func (t Timer) Install(home, path, goos string) error {
 			return &ExitError{2, t.InstallVerb + ": " + err.Error()}
 		}
 	}
+	limit := t.managerLimit()
 	for _, args := range p.start {
-		if err := runInstallStep(t.InstallVerb, p.manager, args, p.paths); err != nil {
+		if err := runInstallStep(t.InstallVerb, p.manager, p.managerPath, args, p.paths, limit); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func runInstallStep(verb, manager string, args, paths []string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), managerLimit)
+func runInstallStep(verb, manager, managerPath string, args, paths []string, limit time.Duration) error {
+	ctx, cancel := context.WithTimeout(context.Background(), limit)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, manager, args...)
+	cmd := exec.CommandContext(ctx, managerPath, args...)
 	cmd.WaitDelay = time.Second
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return &ExitError{2, fmt.Sprintf("%s: %s %s: %v %s; the unit files are left in place: %s",
@@ -66,8 +68,16 @@ func runInstallStep(verb, manager string, args, paths []string) error {
 	return nil
 }
 
-// planTimer is every check of an install, and the files and commands it
+// plan runs every check of an install, and returns the files and commands it
 // would write and run; it writes and runs nothing.
+//
+// A quote, a backslash or a line break would end the unit's quoted value and
+// let the rest of the path become unit text (security review 2026-09-30), and
+// any other control character is one the unit or the plist's XML cannot carry
+// as written (project review 2026-10-09, row 21); such a home or PATH is
+// refused, never escaped by guess. The home is checked as given, not only
+// through bin: Join cleans bin, so a quote in a component `..` cancels was
+// gone from bin and still in --home (release gate v2.6.2..13c5bde).
 func (t Timer) plan(home, path, goos string) (timerPlan, error) {
 	var p timerPlan
 	bin := filepath.Join(home, harness.BinPath)
@@ -75,14 +85,6 @@ func (t Timer) plan(home, path, goos string) (timerPlan, error) {
 		return p, &ExitError{2, fmt.Sprintf("%s: no binary at %s: run fyr install first", t.InstallVerb, bin)}
 	}
 	path = absolutePath(path)
-	// A quote, a backslash or a line break would end the unit's quoted value
-	// and let the rest of the path become unit text (security review
-	// 2026-09-30), and any other control character is one the unit or the
-	// plist's XML cannot carry as written (project review 2026-10-09, row
-	// 21); such a home or PATH is refused, never escaped by guess. The home
-	// is checked as given, not only through bin: Join cleans bin, so a quote
-	// in a component `..` cancels was gone from bin and still in --home
-	// (the release gate's security review of v2.6.2..13c5bde).
 	if raw := bin + home + path; strings.ContainsAny(raw, "\"\\") || strings.ContainsFunc(raw, unicode.IsControl) {
 		return p, &ExitError{2, t.InstallVerb + ": the binary path or PATH holds a quote, a backslash or a control character; the timer's unit cannot carry it safely: run it from a shell whose PATH, and for a --home whose path, holds none of them"}
 	}
@@ -100,9 +102,11 @@ func (t Timer) plan(home, path, goos string) (timerPlan, error) {
 	default:
 		return p, &ExitError{2, t.InstallVerb + ": no user timer on " + goos + " (systemd on Linux, launchd on macOS)"}
 	}
-	if _, err := exec.LookPath(p.manager); err != nil {
+	mgrPath, err := t.lookPath(p.manager)
+	if err != nil {
 		return p, &ExitError{2, fmt.Sprintf("%s: no %s on PATH: the timer needs the user service manager", t.InstallVerb, p.manager)}
 	}
+	p.managerPath = mgrPath
 	// A unit on disk with other text is the operator's or an older install's:
 	// kept and named, never overwritten.
 	for f, text := range p.files {

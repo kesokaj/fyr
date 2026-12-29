@@ -54,6 +54,7 @@ func TestProposalDedupeClosedAndMemory(t *testing.T) {
 	setDedupeClock(t, refNow)
 
 	t.Run("active-retired-and-low-validity-memories", func(t *testing.T) {
+		t.Parallel()
 		home := t.TempDir()
 		proj := t.TempDir()
 		otherProj := t.TempDir()
@@ -133,6 +134,7 @@ func TestProposalDedupeClosedAndMemory(t *testing.T) {
 	})
 
 	t.Run("cross-prefix-rejected-and-applied-cooldowns", func(t *testing.T) {
+		t.Parallel()
 		home, proj := t.TempDir(), "/proj-a"
 
 		// Open "Auto, harness — ..." suppresses fuzzy-similar "Dream, harness — ..."
@@ -266,6 +268,7 @@ func TestTodoLogSyncCleanVsDirtyGitBehavior(t *testing.T) {
 	refNow := time.Date(2026, 11, 30, 10, 5, 0, 0, time.UTC)
 
 	t.Run("clean-main-syncs-and-commits-only-dream-and-todo-with-zero-trailers", func(t *testing.T) {
+		t.Parallel()
 		home := t.TempDir()
 		repo := initDreamSyncRepo(t, true)
 		propID := seedDreamProposal(t, home, repo,
@@ -350,6 +353,7 @@ func TestTodoLogSyncCleanVsDirtyGitBehavior(t *testing.T) {
 	})
 
 	t.Run("dirty-tree-persists-activity-log-and-skips-git", func(t *testing.T) {
+		t.Parallel()
 		home := t.TempDir()
 		repo := initDreamSyncRepo(t, true)
 		seedDreamProposal(t, home, repo, "Dream, project — Dirty test", "Target: project\n\n    Test.\n", "queued", refNow)
@@ -388,6 +392,7 @@ func TestTodoLogSyncCleanVsDirtyGitBehavior(t *testing.T) {
 	})
 
 	t.Run("non-main-branch-and-merge-in-progress-persist-activity-log-and-skip-git", func(t *testing.T) {
+		t.Parallel()
 		home := t.TempDir()
 		repo := initDreamSyncRepo(t, true)
 		seedDreamProposal(t, home, repo, "Dream, project — Branch test", "Target: project\n\n    Test.\n", "queued", refNow)
@@ -424,6 +429,7 @@ func TestTodoLogSyncCleanVsDirtyGitBehavior(t *testing.T) {
 	})
 
 	t.Run("symlink-refuses-fail-closed", func(t *testing.T) {
+		t.Parallel()
 		home := t.TempDir()
 		repo := initDreamSyncRepo(t, false)
 		target := filepath.Join(t.TempDir(), "secret.md")
@@ -482,6 +488,7 @@ func TestTodoLogSyncCleanVsDirtyGitBehavior(t *testing.T) {
 	})
 
 	t.Run("no-checkout-and-missing-todo-skip-cleanly", func(t *testing.T) {
+		t.Parallel()
 		home := t.TempDir()
 		plainDir := t.TempDir()
 		entryPlain := &trail.LogEntry{Date: "2026-11-30", Time: "10:05", Tag: "dream", Summary: "plain dir", ID: "PROPOSAL-PLAIN"}
@@ -517,6 +524,7 @@ func TestTodoLogSyncCleanVsDirtyGitBehavior(t *testing.T) {
 	})
 
 	t.Run("writeCounts-wires-clean-sync-and-isolates-symlink-errors", func(t *testing.T) {
+		t.Parallel()
 		home := t.TempDir()
 		conf := filepath.Join(home, harness.StateDir)
 		repo := initDreamSyncRepo(t, true)
@@ -560,6 +568,7 @@ func TestTodoLogSyncCleanVsDirtyGitBehavior(t *testing.T) {
 	})
 
 	t.Run("git-clean-filter-not-executed-and-commit-error-rolls-back", func(t *testing.T) {
+		t.Parallel()
 		home := t.TempDir()
 		repo := initDreamSyncRepo(t, true)
 		pwned := filepath.Join(repo, "PWNED")

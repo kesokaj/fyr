@@ -100,6 +100,7 @@ func TestTodoLogSyncSkipsOnPreflightLockAndActiveSession(t *testing.T) {
 	}
 
 	t.Run("active-preflight-lock-skips", func(t *testing.T) {
+		t.Parallel()
 		home := t.TempDir()
 		repo := initAgedDreamSyncRepo(t, aged)
 		propID := seedDreamProposal(t, home, repo, "Dream, project — Active lock test", "Target: project\n\n    Verify.\n", "queued", aged)
@@ -145,6 +146,7 @@ func TestTodoLogSyncSkipsOnPreflightLockAndActiveSession(t *testing.T) {
 	})
 
 	t.Run("expired-preflight-lock-commits", func(t *testing.T) {
+		t.Parallel()
 		home := t.TempDir()
 		repo := initAgedDreamSyncRepo(t, aged)
 		propID := seedDreamProposal(t, home, repo, "Dream, project — Expired lock test", "Target: project\n\n    Verify.\n", "queued", aged)
@@ -172,6 +174,7 @@ func TestTodoLogSyncSkipsOnPreflightLockAndActiveSession(t *testing.T) {
 	})
 
 	t.Run("absent-preflight-lock-commits", func(t *testing.T) {
+		t.Parallel()
 		home := t.TempDir()
 		repo := initAgedDreamSyncRepo(t, aged)
 		propID := seedDreamProposal(t, home, repo, "Dream, project — Absent lock test", "Target: project\n\n    Verify.\n", "queued", aged)
@@ -188,6 +191,7 @@ func TestTodoLogSyncSkipsOnPreflightLockAndActiveSession(t *testing.T) {
 	})
 
 	t.Run("symlink-and-fifo-preflight-lock-refused-fail-closed", func(t *testing.T) {
+		t.Parallel()
 		// 1. Symlink lock file.
 		home := t.TempDir()
 		repo := initAgedDreamSyncRepo(t, aged)
@@ -248,6 +252,7 @@ func TestTodoLogSyncSkipsOnPreflightLockAndActiveSession(t *testing.T) {
 	})
 
 	t.Run("recent-15m-activity-skips-and-older-commits", func(t *testing.T) {
+		t.Parallel()
 		// 1. Recent git commit (5m ago) skips both DB and Git.
 		home := t.TempDir()
 		repoCommit := initAgedDreamSyncRepo(t, refNow.Add(-5*time.Minute))
@@ -347,6 +352,7 @@ func TestTodoLogSyncSkipsOnPreflightLockAndActiveSession(t *testing.T) {
 	})
 
 	t.Run("dream-inUse-blocks-on-preflight-lock-even-with-ConversationIdle", func(t *testing.T) {
+		t.Parallel()
 		home := t.TempDir()
 		repo := initAgedDreamSyncRepo(t, aged)
 		lockPath := filepath.Join(repo, ".agents", "scratch", "preflight.lock")
@@ -396,6 +402,7 @@ func TestTodoLogSyncSkipsOnPreflightLockAndActiveSession(t *testing.T) {
 	})
 
 	t.Run("dual-read-release-lock-active-expired-symlink-fifo-and-both", func(t *testing.T) {
+		t.Parallel()
 		writeLock := func(t *testing.T, repo, name string, at time.Time) string {
 			t.Helper()
 			lp := filepath.Join(repo, ".agents", "scratch", name)

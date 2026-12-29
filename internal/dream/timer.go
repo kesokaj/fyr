@@ -13,15 +13,18 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"os/user"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 )
 
 const (
-	unitName  = "fyr-dream"
-	plistName = "com.fyr.dream"
+	unitName            = "fyr-dream"
+	plistName           = "com.fyr.dream"
+	defaultManagerLimit = 30 * time.Second
 )
 
 // Timer is one hourly job of `fyr`: what its unit runs and how it is told
@@ -42,6 +45,13 @@ type Timer struct {
 	RemoveVerb       string   // the verb a failed removal names
 	RemoveHint       string   // what to run when a unit on disk has other text
 	StrictStop       bool     // systemd: a failed stop call is an error, after the files go
+
+	// Optional test seams; zero values preserve real account-DB isolation
+	// (BUG-149), exec.LookPath, and defaultManagerLimit.
+	HomeDir       func() (string, error)
+	LookupAccount func() (*user.User, error)
+	LookPath      func(string) (string, error)
+	ManagerLimit  time.Duration
 }
 
 // dreamTimer is the legacy standalone dream timer, kept only for unit naming,
@@ -58,10 +68,6 @@ var dreamTimer = Timer{
 	RemoveHint:       "fyr auto off",
 }
 
-// userHomeDir is the real home; a test seam, since the tests' homes are
-// temporary directories that must count as the real one.
-var userHomeDir = accountHome
-
 // accountHome is the home of the account the process runs as, from the
 // account database and never from HOME: the user service manager belongs to
 // the account, and a sandbox run overrides HOME (the testing guide's kits
@@ -72,20 +78,47 @@ var userHomeDir = accountHome
 // without cgo reads only /etc/passwd on Linux, so LDAP, SSSD and
 // systemd-homed accounts and a container's bare uid are not listed; on
 // macOS it asks the system's own resolver, with or without cgo).
-func accountHome() (string, error) {
-	u, err := lookupAccount()
+func (t Timer) accountHome() (string, error) {
+	lookup := t.LookupAccount
+	if lookup == nil {
+		lookup = defaultLookupAccount
+	}
+	u, err := lookup()
 	if err != nil {
 		return "", err
 	}
-	if u.HomeDir == "" {
+	if u == nil || u.HomeDir == "" {
 		return "", errors.New("the account has no home directory")
 	}
 	return u.HomeDir, nil
 }
 
-// lookupAccount is the account database lookup by uid; a test seam.
+// defaultLookupAccount queries the account database by uid.
 // LookupId, not Current: Current falls back to HOME when the lookup fails.
-var lookupAccount = func() (*user.User, error) { return user.LookupId(strconv.Itoa(os.Getuid())) }
+func defaultLookupAccount() (*user.User, error) {
+	return user.LookupId(strconv.Itoa(os.Getuid()))
+}
+
+func (t Timer) realHomeDir() (string, error) {
+	if t.HomeDir != nil {
+		return t.HomeDir()
+	}
+	return t.accountHome()
+}
+
+func (t Timer) lookPath(file string) (string, error) {
+	if t.LookPath != nil {
+		return t.LookPath(file)
+	}
+	return exec.LookPath(file)
+}
+
+func (t Timer) managerLimit() time.Duration {
+	if t.ManagerLimit > 0 {
+		return t.ManagerLimit
+	}
+	return defaultManagerLimit
+}
 
 // UnitFor names the systemd unit and the launchd label for a home. The real
 // home gets the bare names; any other home gets them suffixed with a short
@@ -95,23 +128,21 @@ var lookupAccount = func() (*user.User, error) { return user.LookupId(strconv.It
 func UnitFor(home string) (unit, plist string) { return dreamTimer.Names(home) }
 
 // Names is the timer's unit and label for a home, by UnitFor's rule.
-func (t Timer) Names(home string) (unit, plist string) { return namesFor(home, t.Unit, t.Plist) }
-
-func namesFor(home, unit, plist string) (string, string) {
-	if real, err := userHomeDir(); err == nil {
+func (t Timer) Names(home string) (unit, plist string) {
+	if real, err := t.realHomeDir(); err == nil {
 		if filepath.Clean(real) == filepath.Clean(home) {
-			return unit, plist
+			return t.Unit, t.Plist
 		}
 		// A symlinked spelling of the real home is the real home (review 2026-10-01).
 		if ri, err := os.Stat(real); err == nil {
 			if hi, err := os.Stat(home); err == nil && os.SameFile(ri, hi) {
-				return unit, plist
+				return t.Unit, t.Plist
 			}
 		}
 	}
 	sum := sha256.Sum256([]byte(filepath.Clean(home)))
 	suffix := "-" + hex.EncodeToString(sum[:4])
-	return unit + suffix, plist + suffix
+	return t.Unit + suffix, t.Plist + suffix
 }
 
 func (t Timer) servicePath(home string) string {
@@ -224,13 +255,15 @@ func absolutePath(path string) string {
 }
 
 // StatusLine is `fyr status`'s dream line.
-func StatusLine(home string) string {
+func StatusLine(home string) string { return dreamTimer.statusLine(home) }
+
+func (t Timer) statusLine(home string) string {
 	timer := "merged into fyr auto"
-	if TimerInstalled(home) {
+	if t.installed(home) {
 		// Named with --home under a home that is not the real one: the bare
 		// commands act on the home they default to (BUG-149's class).
 		flag := ""
-		if unit, _ := UnitFor(home); unit != unitName {
+		if unit, _ := t.Names(home); unit != t.Unit {
 			flag = " --home " + shellQuote(home)
 		}
 		timer = "legacy dream timer installed: run fyr auto on" + flag + " or fyr auto off" + flag
@@ -250,8 +283,10 @@ func StatusLine(home string) string {
 }
 
 // TimerInstalled reports whether a dream timer unit is on disk in home.
-func TimerInstalled(home string) bool {
-	for _, p := range []string{linuxTimerPath(home), macPlistPath(home)} {
+func TimerInstalled(home string) bool { return dreamTimer.installed(home) }
+
+func (t Timer) installed(home string) bool {
+	for _, p := range []string{t.timerPath(home), t.plistPath(home)} {
 		if _, err := os.Lstat(p); err == nil {
 			return true
 		}

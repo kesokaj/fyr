@@ -9,15 +9,20 @@ import (
 
 func installed(t *testing.T, home, goos string) map[string]string {
 	t.Helper()
+	return installedFor(t, dreamTimer, home, goos)
+}
+
+func installedFor(t *testing.T, tm Timer, home, goos string) map[string]string {
+	t.Helper()
 	files := map[string]string{}
 	switch goos {
 	case "linux":
-		svc, tmr := renderSystemd("/p/fyr", home, "/p")
-		files[linuxServicePath(home)] = svc
-		files[linuxTimerPath(home)] = tmr
+		svc, tmr := tm.renderSystemd("/p/fyr", home, "/p")
+		files[tm.servicePath(home)] = svc
+		files[tm.timerPath(home)] = tmr
 	case "darwin":
-		_, plist := UnitFor(home)
-		files[macPlistPath(home)] = renderLaunchd(plist, "/p/fyr", home, "/p")
+		_, plist := tm.Names(home)
+		files[tm.plistPath(home)] = tm.renderLaunchd(plist, "/p/fyr", home, "/p")
 	}
 	for p, text := range files {
 		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
@@ -31,6 +36,7 @@ func installed(t *testing.T, home, goos string) map[string]string {
 }
 
 func TestStatusLineLegacyDreamTimer(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	if got := StatusLine(home); got != "never run; merged into fyr auto" {
 		t.Fatalf("without unit: %q", got)
@@ -43,16 +49,15 @@ func TestStatusLineLegacyDreamTimer(t *testing.T) {
 	}
 
 	real := t.TempDir()
-	old := userHomeDir
-	userHomeDir = func() (string, error) { return real, nil }
-	t.Cleanup(func() { userHomeDir = old })
+	tm := dreamTimer
+	tm.HomeDir = func() (string, error) { return real, nil }
 
-	if got := StatusLine(real); got != "never run; merged into fyr auto" {
+	if got := tm.statusLine(real); got != "never run; merged into fyr auto" {
 		t.Fatalf("real without unit: %q", got)
 	}
-	installed(t, real, runtime.GOOS)
+	installedFor(t, tm, real, runtime.GOOS)
 	wantReal := "never run; legacy dream timer installed: run fyr auto on or fyr auto off"
-	if got := StatusLine(real); got != wantReal {
+	if got := tm.statusLine(real); got != wantReal {
 		t.Errorf("real unit:\ngot  %q\nwant %q", got, wantReal)
 	}
 }
