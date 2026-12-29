@@ -1,7 +1,7 @@
 # TDD — fyr
 
 Maps each component in [SDD.md](SDD.md) to its technical contract, data stores, and verification tests.
-Status: current · Last updated: 2026-12-27 · Requirements: [PRD.md](PRD.md) · Design: [SDD.md](SDD.md) · CLI: [docs/cli-reference.md](docs/cli-reference.md) · Terms: [docs/glossary.md](docs/glossary.md)
+Status: current · Last updated: 2026-12-29 · Requirements: [PRD.md](PRD.md) · Design: [SDD.md](SDD.md) · CLI: [docs/cli-reference.md](docs/cli-reference.md) · Terms: [docs/glossary.md](docs/glossary.md)
 
 ```mermaid
 flowchart LR
@@ -80,7 +80,7 @@ Implements: M8 · Spec: `SPEC-fyr-ast-retrieval`, `SPEC-fyr-pre-hook-coordinator
 
 - **AST, boundaries & co-change:** `fyr search` ranks records above files; `fyr ast` serves `--slice`, `--contracts`, `--skeleton`, `--symbol`, `--path`, `--affected`, `--impact`, `--impact-diff`, and `--map`. `internal/symgraph` and stdlib `internal/cochange` extract multi-language spans, route/env/SQL/doc refs, and incremental `git_cochange`.
 - **Vetter, hooks & ledger:** `internal/vet` classifies 9 intents (explicit `/fyr-release`, advisory `>= 3`-slice hints; `ADR-546`). `internal/hooks` runs five events under `< 250 ms` fail-open deadlines (`<= 15 ms` Antigravity RO / `<= 30 ms` RO / `<= 40 ms` RW), detached GC/retention/index spawns, policy checks, `[IMPACT]`/`[IMPACT_GAP]`, and `Stop` drift/stamp gates.
-- **Read ledger & compaction:** `internal/readledger` clamps unranged `>= 600` lines / `32 KiB` (binary-exempt; bounded `<= 800`-line spilled/scratch reads allowed), advises on `<= 250` lines / `12 KiB`, and enforces `[GREP_GUARD]` (`ADR-544`). `CompactDB` runs `auto_vacuum=INCREMENTAL` and WAL truncation (`ADR-005`, `ADR-030`).
+- **Read ledger & compaction:** `internal/readledger` clamps unranged `>= 600` lines / `32 KiB` (binary-exempt; bounded `<= 800`-line spilled/scratch reads allowed), advises on `<= 250` lines / `12 KiB`, and enforces `[GREP_GUARD]` (`ADR-544`; chained identical-retry pass and `grep`/`git grep` `-F` fixed-string Rule 2 pass). `CompactDB` runs `auto_vacuum=INCREMENTAL` and WAL truncation (`ADR-005`, `ADR-030`).
 
 ## T9 — Retired (merged into T7 internal/brain)
 
@@ -153,7 +153,7 @@ Implements verification stamps, compact checkpoints, lease checks, diff judging,
 
 Implements: M20 · Spec: `SPEC-fyr-delivery`
 
-- **Verify, gate & close:** `gate.Verify` handles `go.mod`, `go.work`, safe `--test`, and tree digests. `gate.Gate` checks leases, secrets, trailers, and `--judge`/`--judge-panel` (refusing `> 96 KiB` diffs at preflight); `close` checks `/fyr-release`, syncs `DREAM.md`/`activity_log`, and refreshes index.
+- **Verify, gate & close:** `gate.Verify` handles `go.mod`, `go.work`, safe `--test`, `--if-fresh` fresh-stamp skip, concurrent vet/`-race`, and tree digests. `gate.Land` reuses persistent `.agents/scratch/land-wt` for Go test cache hits. `gate.Gate` checks leases, secrets, trailers, and `--judge`/`--judge-panel` (refusing `> 96 KiB` diffs at preflight); `close` checks `/fyr-release`, syncs `DREAM.md`/`activity_log`, and refreshes index.
 - **Checkpoints, intent & spawn:** Manages `0600` compact ledgers, `check-intent` stamps, and guarded `fyr continue spawn` (`ADR-004`). Maps `ErrRefused` (`2`), `ErrFailed` (`1`), and `SpawnError` (`2`/`3`/`4`) without SQLite.
 
 ## T21 — Models catalog and quota picker

@@ -11,11 +11,11 @@
 Phase 11 — Closeout of `PLAN-2026-12-28-1512-plan-speed-audit-follow-through-faster-verify-la`: measure, review, eval, docs, handoff (coordinator-only, S3 session on `main`).
 
 - [ ] Coordinator-only: `fyr verify --if-fresh` on `main` after Wave 2
-- [ ] Measure `go test -race -count=1 ./...` on the idle machine (`.agents/scratch/audit-speed/gotest-race-after.txt`; target wall <= 400 s, `cmd/fyr` <= 330 s)
-- [ ] Record Wave 2 land cache evidence (20/32 `internal/*` `(cached)` in `.agents/scratch/audit-speed/land-phase-10-cache.log`; `internal/harness` root cause in D21)
+- [x] Measure `go test -race -count=1 ./...` on the idle machine (`.agents/scratch/audit-speed/gotest-race-after.txt`: `467 s` wall / `452.2 s` `cmd/fyr`, D22)
+- [x] Record Wave 2 land cache evidence (20/32 `internal/*` `(cached)` in `.agents/scratch/audit-speed/land-phase-10-cache.log`; `internal/harness` root cause in D21)
 - [ ] `reviewer` (diff since plan commit, `--code --docs`) and `security` (Phase 4 guard parsing)
 - [ ] `fyr eval review reviewer reviewer-cold feature feature-recon` in sequence vs `.agents/scratch/audit-speed/evals-before.json`
-- [ ] Docs: `SPEC-fyr-pre-hook-coordinator` grep-guard rule, `TDD.md` test notes if tiers changed, and `BUG` record for Phase 1 flake
+- [x] Docs: `SPEC-fyr-pre-hook-coordinator` grep-guard rule, `TDD.md` T8/T20 notes, and `BUG-013` for Phase 1 flake
 - [ ] Close plan, sync `TODO.md` Backlog (always-on routing dedupe, `internal/dream`/`internal/auto` next floor, judge-panel early cancel after `BUG-012`, `internal/harness` scratch-dir cache-buster), then `/fyr-handoff`
 
 ## Next
@@ -35,5 +35,9 @@ Phase 11 — Closeout of `PLAN-2026-12-28-1512-plan-speed-audit-follow-through-f
 - 2026-12-28 · Honor `skills/VENDORED.md` verbatim-fork doc exclusions in `preflight_scan.py` (for `skills/frontend-slate-ui/references/README.md` -> deleted `CONTRIBUTING.md`) and remove pre-existing `Path.home()` fallback in `resolve_fyr_bin` (`REVIEW-2026-12-28-1252-release-v11-18-0`)
 - 2026-12-28 · Sync advisory docs parity: add `bug-trail` (`internal/check/bug_trail.go`) to `TDD.md` § T14 & `SPEC-fyr-docs-harness` § Interfaces, note `SD8` non-fyr ADR conflict scoping in `SPEC-fyr-pre-hook-coordinator`, and refresh `TDD.md` date (`REVIEW-2026-12-28-1252-release-v11-18-0`)
 - 2026-12-28 · Review `vet-question-and-bypass` `namedGrants` ergonomics (model-chosen `rm`/`command`/`true` auto-denials) and reinforce `python3 -B` in reviewer/security prompts so shards never write `__pycache__/*.pyc` into tracked `skills/` (`REVIEW-2026-12-28-1252-release-v11-18-0`)
+- 2026-12-29 · Deduplicate always-on feature routing between `context/AGENTS.md` and `rules/fyr-features.md` (`PLAN-2026-12-28-1512-plan-speed-audit-follow-through-faster-verify-la` Phase 11)
+- 2026-12-29 · Speed audit next floor: parallelize remaining serial `cmd/fyr` tests (`452.2 s`) and `internal/dream` (`250.0 s`) / `internal/auto` (`229.7 s`) / `internal/gate` (`215.8 s`), plus harden `TestSuiteChecks/impact-api-doc-sync` against 16-way `-race` hook-deadline CPU contention (`PLAN-2026-12-28-1512-plan-speed-audit-follow-through-faster-verify-la` D20, D22)
+- 2026-12-29 · Fix `internal/harness` test cache-buster by building temporary test binaries outside `<repo>/.agents/scratch/` (`t.TempDir()`) so `fyr land` Go test cache hits on `internal/harness` (`PLAN-2026-12-28-1512-plan-speed-audit-follow-through-faster-verify-la` D21)
+- 2026-12-29 · Evaluate judge-panel 2/3 early cancel once `BUG-012` post-`v17` verdict baseline stabilizes (`PLAN-2026-12-28-1512-plan-speed-audit-follow-through-faster-verify-la` Phase 11)
 
 
