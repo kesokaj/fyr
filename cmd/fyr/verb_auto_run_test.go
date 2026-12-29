@@ -40,6 +40,7 @@ func (quietEnv) LastConversation(string, string, time.Time) (time.Time, error) {
 // TestAutoDryRunNamesG5 is E2E (a) with a process list that holds a stand-in:
 // a copy of sleep called agy, which the real /proc check reads as a session.
 func TestAutoDryRunNamesG5(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS != "linux" {
 		t.Skip("reads /proc")
 	}
@@ -55,13 +56,10 @@ func TestAutoDryRunNamesG5(t *testing.T) {
 	if err := os.WriteFile(agy, data, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	home, _ := autoHome(t)
+	home := t.TempDir()
+	writeAutoEnabledConfig(t, home, "1h")
 	var out bytes.Buffer
-	if err := run([]string{"auto", "on", "--home", home}, &out); err != nil {
-		t.Fatalf("%v, %s", err, out.String())
-	}
-	autoEnv = quietEnv{}
-	t.Cleanup(func() { autoEnv = nil })
+	withAutoTestOverride(t, home, autoTestOverride{env: quietEnv{}})
 
 	dry := func() string {
 		out.Reset()
@@ -141,7 +139,8 @@ func TestChecksMetricsFindingsEmptyStore(t *testing.T) {
 }
 
 func TestAutoBareDryRun(t *testing.T) {
-	home, _ := autoHome(t)
+	t.Parallel()
+	home := t.TempDir()
 	var out bytes.Buffer
 	if err := run([]string{"auto", "--dry-run", "--home", home}, &out); err != nil {
 		t.Fatalf("auto --dry-run (off): %v\n%s", err, out.String())
@@ -150,11 +149,8 @@ func TestAutoBareDryRun(t *testing.T) {
 		t.Errorf("auto --dry-run (off) output:\n%s", out.String())
 	}
 
-	if err := run([]string{"auto", "on", "--home", home}, &bytes.Buffer{}); err != nil {
-		t.Fatal(err)
-	}
-	autoEnv = quietEnv{}
-	t.Cleanup(func() { autoEnv = nil })
+	writeAutoEnabledConfig(t, home, "1h")
+	withAutoTestOverride(t, home, autoTestOverride{env: quietEnv{}})
 
 	out.Reset()
 	if err := run([]string{"auto", "--dry-run", "--home", home}, &out); err != nil {
@@ -255,13 +251,11 @@ func setupAutoDreamE2ERig(t *testing.T, emitTool bool) (home, proj, recDir strin
 	os.Chmod(filepath.Join(bin, "agy"), 0o755)
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	fyrMust(t, "", "auto", "on", "--home", home)
+	withAutoTestOverride(t, home, autoTestOverride{env: quietEnv{}})
 	return home, proj, recDir
 }
 
 func TestAutoRunEndToEndIngestFirstAndPlanModeDream(t *testing.T) {
-	autoEnv = quietEnv{}
-	t.Cleanup(func() { autoEnv = nil })
-
 	t.Run("ingests metrics before plan-mode no-tool dream", func(t *testing.T) {
 		home, _, recDir := setupAutoDreamE2ERig(t, false)
 		out := fyrMust(t, "", "auto", "run", "--home", home)
@@ -326,9 +320,6 @@ func TestAutoRunEndToEndIngestFirstAndPlanModeDream(t *testing.T) {
 }
 
 func TestAutoDailyReportAndDryRun(t *testing.T) {
-	autoEnv = quietEnv{}
-	t.Cleanup(func() { autoEnv = nil })
-
 	home, proj, _ := setupAutoDreamE2ERig(t, false)
 	hooksPath := filepath.Join(home, ".gemini", "config", "hooks.json")
 	if err := os.MkdirAll(filepath.Dir(hooksPath), 0o700); err != nil {

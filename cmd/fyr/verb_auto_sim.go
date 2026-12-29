@@ -4,9 +4,12 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"os"
 	"strings"
+	"sync"
 	"time"
 
+	"github.com/kesokaj/fyr/internal/auto"
 	"github.com/kesokaj/fyr/internal/brain"
 )
 
@@ -255,7 +258,7 @@ func parseAutoSIMRecordFlags(c *runtimeCtx, rest []string) (brain.SIMRecordInput
 	if !jsonIn {
 		return brain.SIMRecordInput{}, false, true, autoSIMUsageErr(c.out, "fyr auto sim record requires --json-in")
 	}
-	doc, err := decodeAutoSIMRecordJSON(stdin)
+	doc, err := decodeAutoSIMRecordJSON(cliStdin(c.home))
 	if err != nil {
 		return brain.SIMRecordInput{}, false, true, autoSIMUsageErr(c.out, "fyr auto sim record: "+err.Error())
 	}
@@ -288,4 +291,47 @@ func runAutoSIMMerge(c *runtimeCtx, rest []string) error {
 	}
 	fmt.Fprintf(c.out, "%s -> %s\n", res.OldID, res.TargetID)
 	return nil
+}
+
+// autoEnv is the machine a run reads; a test replaces it, and nil is the real
+// one.
+var autoEnv auto.Env
+
+// autoTestOverride holds per-home test seams stored in autoTestHomes
+// (keyed by cliHomeKey(home)) so parallel auto tests stay isolated without
+// mutating package globals.
+type autoTestOverride struct {
+	env auto.Env
+}
+
+var autoTestHomes sync.Map // cliHomeKey(home) -> autoTestOverride
+
+func autoEnvFor(home string) auto.Env {
+	if key := cliHomeKey(home); key != "" {
+		if v, ok := autoTestHomes.Load(key); ok {
+			if ov := v.(autoTestOverride); ov.env != nil {
+				return ov.env
+			}
+		}
+	}
+	return autoEnv
+}
+
+func autoUserHomeDir(home string) (string, error) {
+	if ov, ok := cliTestOverrideFor(home); ok && ov.env != nil {
+		if v, set := ov.env["HOME"]; set {
+			if v == "" {
+				return "", errors.New("$HOME is not defined")
+			}
+			return v, nil
+		}
+	}
+	return os.UserHomeDir()
+}
+
+func autoExplicitRepo(repoFlag, home string) string {
+	if repoFlag != "" {
+		return repoFlag
+	}
+	return cliEnv(home, "FYR_REPO")
 }

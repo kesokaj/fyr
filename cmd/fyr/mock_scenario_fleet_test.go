@@ -117,9 +117,11 @@ func newFleetRig(t *testing.T) *fleetRig {
 			t.Fatal(err)
 		}
 	}
-	oldAuto := autoEnv
-	autoEnv = fleetEnv{home: r.home}
-	t.Cleanup(func() { autoEnv = oldAuto })
+	withAutoTestOverride(t, r.home, autoTestOverride{env: fleetEnv{home: r.home}})
+	restoreCLI := withCLITestOverride(r.home, func(ov *cliTestOverride) {
+		ov.env = map[string]string{"FYR_REPO": "", "HOME": r.real}
+	})
+	t.Cleanup(restoreCLI)
 	env := [][2]string{{"PATH", binDir + string(os.PathListSeparator) + os.Getenv("PATH")}, {"HOME", r.real}, {"TZ", "UTC"}, {"FYR_REPO", ""}}
 	if goCache != "" {
 		env = append(env, [2]string{"GOCACHE", goCache})
@@ -330,8 +332,12 @@ func verifyFleetAutoAndCheck(t *testing.T, r *fleetRig, dbPath string) {
 	t.Helper()
 	fyrMust(t, "", "auto", "on", "--conversation-idle", "1h", "--home", r.home)
 	remote, old, headLog := filepath.Join(r.tmp, "origin.git"), time.Now().UTC().Add(-3*time.Hour), filepath.Join(r.proj, ".git", "logs", "HEAD")
-	t.Setenv("GIT_COMMITTER_DATE", old.Format(time.RFC3339))
-	runCmd(t, r.proj, "git", "commit", "--amend", "--no-edit", "--date", old.Format(time.RFC3339))
+	amend := exec.Command("git", "commit", "--amend", "--no-edit", "--date", old.Format(time.RFC3339))
+	amend.Dir = r.proj
+	amend.Env = append(os.Environ(), "GIT_COMMITTER_DATE="+old.Format(time.RFC3339))
+	if out, err := amend.CombinedOutput(); err != nil {
+		t.Fatalf("git commit --amend: %v\n%s", err, out)
+	}
 	writeMockFile(t, headLog, strings.Join(strings.Fields(readFile(t, headLog))[:4], " ")+" "+strconv.FormatInt(old.Unix(), 10)+" +0000\tcloned\n")
 	for _, rel := range strings.Split(runCmd(t, r.proj, "git", "ls-files"), "\n") {
 		if err := os.Chtimes(filepath.Join(r.proj, rel), old, old); err != nil {

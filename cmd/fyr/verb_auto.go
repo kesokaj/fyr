@@ -72,10 +72,6 @@ func registerAutoFlags(c *runtimeCtx) {
 	c.fs.BoolVar(&o.jsonOut, "json", false, "print the result as JSON")
 }
 
-// autoEnv is the machine a run reads; a test replaces it, and nil is the real
-// one.
-var autoEnv auto.Env
-
 // autoSubverbs are `fyr auto`'s subcommands, each with the flags it reads:
 // a flag another one owns is a usage error, never one parsed and dropped.
 var autoSubverbs = []string{"on", "off", "pause", "resume", "status", "run", "log", "check-drafts", "sim"}
@@ -114,7 +110,7 @@ func runAuto(c *runtimeCtx) error {
 	if ao.jsonOut {
 		out = &buf
 	}
-	err = c.dispatchAutoSub(sub, subArg, auto.Options{Home: c.home, Out: out, DryRun: ao.dryRun, Force: ao.force})
+	err = c.dispatchAutoSub(sub, subArg, auto.Options{Home: c.home, Out: out, DryRun: ao.dryRun, Force: ao.force, Path: cliEnv(c.home, "PATH")})
 	return finishAutoRun(c, ao, sub, &buf, err)
 }
 
@@ -357,12 +353,12 @@ func autoIngest(home string) (string, error) {
 
 func (c *runtimeCtx) autoRunOptions(o auto.Options) auto.Options {
 	home := c.home
-	o.Repo, o.Env, o.Ports = c.resolveAutoRepo(), autoEnv, autoPorts(vocabulary())
+	o.Repo, o.Env, o.Ports = c.resolveAutoRepo(), autoEnvFor(home), autoPorts(vocabulary())
 	o.Ports.IndexRefresh = func(ctx context.Context) error { return search.RefreshRegisteredProjects(ctx, home, o.Repo) }
 	if self, err := os.Executable(); err == nil {
 		o.Self = self
 	}
-	if real, err := os.UserHomeDir(); err == nil {
+	if real, err := autoUserHomeDir(home); err == nil {
 		o.RealHome = real
 	}
 	recordBg := func(row metrics.BackgroundRunRow) error {
@@ -489,15 +485,16 @@ func (c *runtimeCtx) autoRequestError() string {
 }
 
 func (c *runtimeCtx) resolveAutoRepo() string {
-	explicit := c.repoFlag
-	if explicit == "" && os.Getenv("FYR_REPO") == "" && !harness.IsReleaseVersion(buildVersion()) {
+	ver := cliVersion(c.home)
+	explicit := autoExplicitRepo(c.repoFlag, c.home)
+	if explicit == "" && !harness.IsReleaseVersion(ver) {
 		st, found, err := harness.LoadState(c.home)
 		if err != nil || !found || st.Origin().Kind != harness.OriginPath || st.Repo == "" {
 			return ""
 		}
 		explicit = st.Repo
 	}
-	src, err := harness.ResolveSource(explicit, c.home, buildVersion())
+	src, err := harness.ResolveSource(explicit, c.home, ver)
 	if err != nil {
 		return ""
 	}
@@ -512,7 +509,7 @@ func autoDreamHarnessRepo(repoFlag, home, resolvedRepo string) string {
 	if resolvedRepo == "" {
 		return ""
 	}
-	if repoFlag != "" || os.Getenv("FYR_REPO") != "" {
+	if autoExplicitRepo(repoFlag, home) != "" {
 		return resolvedRepo
 	}
 	if st, found, err := harness.LoadState(home); err == nil && found && st.Origin().Kind == harness.OriginPath && st.Repo != "" && trail.SameDir(resolvedRepo, st.Repo) {
@@ -657,7 +654,7 @@ func autoInstallFindings(repoFlag, home string) []auto.Finding {
 	if !auto.TimerInstalledHere(home, runtime.GOOS) {
 		fs = append(fs, autoStatusFinding("timer", "auto is on and its timer is not installed"))
 	}
-	src, err := harness.ResolveSource(repoFlag, home, buildVersion())
+	src, err := harness.ResolveSource(autoExplicitRepo(repoFlag, home), home, cliVersion(home))
 	if err != nil {
 		return append(fs, autoStatusFinding("source", err.Error()))
 	}

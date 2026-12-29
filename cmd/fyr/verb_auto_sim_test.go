@@ -25,9 +25,19 @@ func runSIM(t *testing.T, args ...string) (string, int) {
 	return out.String(), exitOf(err)
 }
 
+func runSIMWithStdin(t *testing.T, home, inText string, args ...string) (string, int) {
+	t.Helper()
+	restore := withCLITestOverride(home, func(ov *cliTestOverride) {
+		ov.stdin = strings.NewReader(inText)
+	})
+	defer restore()
+	return runSIM(t, args...)
+}
+
 func TestAutoRefreshDailyDigestSyncsSIM(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
-	repo := recordRepo(t)
+	repo := recordRepoDir(t)
 	if err := os.WriteFile(filepath.Join(repo, "rule.md"), []byte("v1\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -92,12 +102,13 @@ func TestEvalModelFlag(t *testing.T) {
 		}
 
 		var capturedModel string
-		origRun := evalRun
-		evalRun = func(ctx context.Context, o eval.Options, rows []eval.Row) ([]eval.Result, error) {
-			capturedModel = o.Model
-			return origRun(ctx, o, rows)
-		}
-		defer func() { evalRun = origRun }()
+		origRun := evalRunForHome(r.home)
+		r.setOverride(func(ov *evalTestOverride) {
+			ov.run = func(ctx context.Context, o eval.Options, rows []eval.Row) ([]eval.Result, error) {
+				capturedModel = o.Model
+				return origRun(ctx, o, rows)
+			}
+		})
 
 		out, code := r.eval("--model", "gemini-4-carbon-high", "ok")
 		if code != 0 {
@@ -158,6 +169,7 @@ func TestEvalModelFlag(t *testing.T) {
 }
 
 func TestVerbAutoSIMListShowRecordMerge(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	out, code := runSIM(t, "auto", "sim", "list", "--json", "--home", home)
 	if code != 0 || strings.TrimSpace(out) != "[]" {
@@ -167,10 +179,9 @@ func TestVerbAutoSIMListShowRecordMerge(t *testing.T) {
 		t.Fatalf("empty list text: exit %d out=%q", code, out)
 	}
 
-	defer func() { stdin = os.Stdin }()
-	stdin = strings.NewReader(`{"root_cause":"Hook missed bash read bypass","mechanism_class":"structural","signal_id":"bash_read_bypass","what":"Block cat on tracked Go files in pre-tool hook","files":["internal/search/hook.go","rules/search.md"],"commit_sha":"1234567","proposer_model":"gemini-4-carbon-high","policy_model":"claude-opus-5-5-high","fixed_rows":["row-a","row-b"]}`)
-	out, code = runSIM(t, "auto", "sim", "record", "--json-in", "--json", "--home", home)
-	stdin = os.Stdin
+	out, code = runSIMWithStdin(t, home,
+		`{"root_cause":"Hook missed bash read bypass","mechanism_class":"structural","signal_id":"bash_read_bypass","what":"Block cat on tracked Go files in pre-tool hook","files":["internal/search/hook.go","rules/search.md"],"commit_sha":"1234567","proposer_model":"gemini-4-carbon-high","policy_model":"claude-opus-5-5-high","fixed_rows":["row-a","row-b"]}`,
+		"auto", "sim", "record", "--json-in", "--json", "--home", home)
 	if code != 0 {
 		t.Fatalf("record --json-in #1: exit %d out=%q", code, out)
 	}
@@ -179,9 +190,9 @@ func TestVerbAutoSIMListShowRecordMerge(t *testing.T) {
 		t.Fatalf("record1 json: %+v err=%v", r1, err)
 	}
 
-	stdin = strings.NewReader(`{"root_cause":"Duplicate hook phrasing","what":"Tighten rule wording","signal_id":"bash_read_bypass","files":["rules/search.md"],"policy_model":"gemini-4-carbon-high","eval_verdict":"kept","provenance":"derived"}`)
-	out, code = runSIM(t, "auto", "--home", home, "sim", "record", "--json-in", "--json")
-	stdin = os.Stdin
+	out, code = runSIMWithStdin(t, home,
+		`{"root_cause":"Duplicate hook phrasing","what":"Tighten rule wording","signal_id":"bash_read_bypass","files":["rules/search.md"],"policy_model":"gemini-4-carbon-high","eval_verdict":"kept","provenance":"derived"}`,
+		"auto", "--home", home, "sim", "record", "--json-in", "--json")
 	if code != 0 {
 		t.Fatalf("record --json-in: exit %d out=%q", code, out)
 	}
@@ -237,9 +248,9 @@ func TestVerbAutoSIMListShowRecordMerge(t *testing.T) {
 	if out, code = runSIM(t, "auto", "sim", "merge", "SIM-P001", "SIM-P002", "--provenance", "derived", "--home", home); code != 1 || !strings.Contains(out, "sim: operator-provenance problem SIM-P001") {
 		t.Fatalf("merge operator immutability: exit %d out=%q", code, out)
 	}
-	stdin = strings.NewReader(`{"problem_id":"SIM-P001","status":"resolved","what":"derived edit","provenance":"derived"}`)
-	out, code = runSIM(t, "auto", "sim", "record", "--json-in", "--home", home)
-	stdin = os.Stdin
+	out, code = runSIMWithStdin(t, home,
+		`{"problem_id":"SIM-P001","status":"resolved","what":"derived edit","provenance":"derived"}`,
+		"auto", "sim", "record", "--json-in", "--home", home)
 	if code != 1 || !strings.Contains(out, "sim: operator-provenance problem SIM-P001") {
 		t.Fatalf("record operator immutability: exit %d out=%q", code, out)
 	}
@@ -247,10 +258,9 @@ func TestVerbAutoSIMListShowRecordMerge(t *testing.T) {
 
 func TestVerbAutoSIMUsageGuardAndWritesState(t *testing.T) {
 	home := t.TempDir()
-	defer func() { stdin = os.Stdin }()
-	stdin = strings.NewReader(`{"root_cause":"Flag value edge","what":"Record via json-in","files":["--home/file.go"]}`)
-	out, code := runSIM(t, "auto", "sim", "record", "--json-in", "--home", home)
-	stdin = os.Stdin
+	out, code := runSIMWithStdin(t, home,
+		`{"root_cause":"Flag value edge","what":"Record via json-in","files":["--home/file.go"]}`,
+		"auto", "sim", "record", "--json-in", "--home", home)
 	if code != 0 || !strings.Contains(out, "SIM-P001") {
 		t.Fatalf("record json-in: exit %d out=%q", code, out)
 	}
@@ -291,9 +301,7 @@ func TestVerbAutoSIMUsageGuardAndWritesState(t *testing.T) {
 		"trailing data":      `{"root_cause":"x","what":"y"}{}`,
 	} {
 		t.Run("json_in_"+name, func(t *testing.T) {
-			stdin = strings.NewReader(payload)
-			out, code := runSIM(t, "auto", "sim", "record", "--json-in", "--home", home)
-			stdin = os.Stdin
+			out, code := runSIMWithStdin(t, home, payload, "auto", "sim", "record", "--json-in", "--home", home)
 			if code != 2 || strings.TrimSpace(out) == "" {
 				t.Errorf("record --json-in %s: exit %d out=%q; want exit 2", name, code, out)
 			}
@@ -380,6 +388,7 @@ func TestVerbAutoSIMUsageGuardAndWritesState(t *testing.T) {
 }
 
 func TestVerbAutoSIMRecordRetiredCLIFlags(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	// Must-fail: `fyr auto sim record` without --json-in exits 2.
 	out, code := runSIM(t, "auto", "sim", "record", "--home", home)
@@ -396,6 +405,7 @@ func TestVerbAutoSIMRecordRetiredCLIFlags(t *testing.T) {
 	}
 	for _, flagName := range retiredFlags {
 		t.Run("retired_"+flagName, func(t *testing.T) {
+			t.Parallel()
 			out, code := runSIM(t, "auto", "sim", "record", "--"+flagName, "val", "--home", home)
 			if code != 2 || !strings.Contains(out, "flag provided but not defined: -"+flagName) {
 				t.Errorf("record --%s: exit=%d out=%q; want exit 2 undefined flag", flagName, code, out)
@@ -403,11 +413,9 @@ func TestVerbAutoSIMRecordRetiredCLIFlags(t *testing.T) {
 		})
 	}
 	// Positive check: canonical --json-in + --json succeeds, and sim list/show/merge stay intact.
-	prevStdin := stdin
-	t.Cleanup(func() { stdin = prevStdin })
-	stdin = strings.NewReader(`{"root_cause":"Canonical json-in root cause","what":"Record via json-in","signal_id":"sig_json","files":["cmd/fyr/verb_auto_sim.go"]}`)
-	out, code = runSIM(t, "auto", "sim", "record", "--json-in", "--json", "--home", home)
-	stdin = prevStdin
+	out, code = runSIMWithStdin(t, home,
+		`{"root_cause":"Canonical json-in root cause","what":"Record via json-in","signal_id":"sig_json","files":["cmd/fyr/verb_auto_sim.go"]}`,
+		"auto", "sim", "record", "--json-in", "--json", "--home", home)
 	if code != 0 || !strings.Contains(out, `"problem_id": "SIM-P001"`) {
 		t.Fatalf("record --json-in --json: exit=%d out=%q", code, out)
 	}
@@ -427,20 +435,16 @@ func TestVerbAutoSIMStatus(t *testing.T) {
 		t.Fatalf("empty status text: exit %d out=%q", code, out)
 	}
 
-	prevStdin := stdin
-	t.Cleanup(func() { stdin = prevStdin })
 	for _, payload := range []string{
 		`{"root_cause":"Skill load cue","what":"isolated fix","eval_verdict":"kept","field_status":"recovered","cue":"when editing skills","attribution":"isolated","diff_sig":"+use read_file\n-use cat","provenance":"derived"}`,
 		`{"root_cause":"Confounded edit","what":"two files","eval_verdict":"kept","field_status":"reverted","cue":"avoid multi file","attribution":"confounded","provenance":"derived"}`,
 		`{"root_cause":"Dup short circuit","what":"duplicate diff","eval_verdict":"not_kept","cue":"retry same diff","attribution":"duplicate_diff","provenance":"derived"}`,
 		`{"root_cause":"Unread skill","what":"no observed effect","eval_verdict":"not_kept","attribution":"no_observed_effect","provenance":"derived"}`,
 	} {
-		stdin = strings.NewReader(payload)
-		if out, code = runSIM(t, "auto", "sim", "record", "--json-in", "--home", home); code != 0 {
+		if out, code = runSIMWithStdin(t, home, payload, "auto", "sim", "record", "--json-in", "--home", home); code != 0 {
 			t.Fatalf("record v6 payload failed: exit %d out=%q payload=%s", code, out, payload)
 		}
 	}
-	stdin = prevStdin
 
 	out, code = runSIM(t, "auto", "sim", "status", "--json", "--home", home)
 	if code != 0 {
@@ -491,9 +495,7 @@ func TestVerbAutoSIMStatus(t *testing.T) {
 		"bad attribution": `{"root_cause":"x","what":"y","attribution":"bogus"}`,
 		"oversize cue":    `{"root_cause":"x","what":"y","cue":"` + strings.Repeat("a", 161) + `"}`,
 	} {
-		stdin = strings.NewReader(payload)
-		out, code = runSIM(t, "auto", "sim", "record", "--json-in", "--home", home)
-		stdin = prevStdin
+		out, code = runSIMWithStdin(t, home, payload, "auto", "sim", "record", "--json-in", "--home", home)
 		if code != 2 {
 			t.Errorf("%s: exit %d out=%q, want exit 2", name, code, out)
 		}

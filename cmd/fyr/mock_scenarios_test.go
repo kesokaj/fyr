@@ -20,13 +20,29 @@ import (
 	"github.com/kesokaj/fyr/internal/search"
 )
 
-// fyrCLI runs fyr in-process (serial only: swaps package stdin/stderr).
+// fyrCLI runs fyr in-process, routing stdin/stderr per --home via cliTestHomes
+// whenever --home is given so parallel tests never mutate package globals.
 func fyrCLI(t *testing.T, inText string, args ...string) (string, string, int) {
 	t.Helper()
 	var outBuf, errBuf bytes.Buffer
-	prevIn, prevErr := stdin, stderr
-	stdin, stderr = strings.NewReader(inText), &errBuf
-	defer func() { stdin, stderr = prevIn, prevErr }()
+	home := cliHomeArg(args)
+	cmd, _, _ := splitLeadingVerb(args)
+	if home != "" {
+		restore := withCLITestOverride(home, func(ov *cliTestOverride) {
+			ov.stdin = strings.NewReader(inText)
+			ov.stderr = &errBuf
+		})
+		defer restore()
+	}
+	if home == "" {
+		prevIn, prevErr := stdin, stderr
+		stdin, stderr = strings.NewReader(inText), &errBuf
+		defer func() { stdin, stderr = prevIn, prevErr }()
+	} else if verbUsesLegacyStderr(cmd) {
+		prevErr := stderr
+		stderr = &errBuf
+		defer func() { stderr = prevErr }()
+	}
 	err := run(args, &outBuf)
 	if err != nil && errBuf.Len() == 0 {
 		errBuf.WriteString(err.Error())
@@ -116,7 +132,7 @@ func replaceInFile(t *testing.T, p, oldStr, newStr string) {
 }
 
 func TestMockScenario1LedgerAPIZeroScaffoldLifecycle(t *testing.T) {
-	t.Chdir(t.TempDir())
+	t.Parallel()
 	proj := t.TempDir()
 	home := copyInstallFixture(t)
 	bin := filepath.Join(t.TempDir(), "fyr-fail-fast")
@@ -235,7 +251,7 @@ func verifyLedgerTurn3(t *testing.T, proj, home, dbPath string) {
 }
 
 func TestMockScenario2CloudWorkerGovernanceAndSecurity(t *testing.T) {
-	t.Chdir(t.TempDir())
+	t.Parallel()
 	bin := buildMockFyr(t)
 	verifyExistingGitCloneMocks(t, bin)
 	proj := t.TempDir()

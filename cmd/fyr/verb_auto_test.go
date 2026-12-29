@@ -3,10 +3,12 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/kesokaj/fyr/internal/auto"
@@ -158,9 +160,10 @@ func TestAutoVerbRetiredFlagsAndNoCheckoutGate(t *testing.T) {
 		})
 	}
 	t.Run("release binary", func(t *testing.T) {
-		old := version
-		version = "v9.9.9"
-		defer func() { version = old }()
+		restore := withCLITestOverride(home, func(ov *cliTestOverride) {
+			ov.version = "v9.9.9"
+		})
+		defer restore()
 		out.Reset()
 		if err := run([]string{"auto", "on", "--home", home}, &out); err != nil {
 			t.Fatalf("auto on in release binary: %v\n%s", err, out.String())
@@ -169,7 +172,8 @@ func TestAutoVerbRetiredFlagsAndNoCheckoutGate(t *testing.T) {
 }
 
 func TestAutoVerbCorruptConfig(t *testing.T) {
-	home, _ := autoHome(t)
+	t.Parallel()
+	home := t.TempDir()
 	os.MkdirAll(filepath.Dir(auto.ConfigPath(home)), 0o700)
 	os.WriteFile(auto.ConfigPath(home), []byte("garbage"), 0o600)
 	for _, sub := range []string{"run", "status"} {
@@ -296,6 +300,7 @@ func TestUninstallJoinsTimerAndHarnessErrors(t *testing.T) {
 }
 
 func TestAutoDreamHarnessRepoResolution(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	repo := t.TempDir()
 	if got := autoDreamHarnessRepo("", home, repo); got != "" {
@@ -311,11 +316,17 @@ func TestAutoDreamHarnessRepoResolution(t *testing.T) {
 	if opts := (&runtimeCtx{home: home, repoFlag: checkout}).autoRunOptions(auto.Options{Home: home}); opts.Repo == "" {
 		t.Fatalf("explicit --repo autoRunOptions().Repo is empty")
 	}
-	t.Setenv("FYR_REPO", repo)
+	restoreRepo := withCLITestOverride(home, func(ov *cliTestOverride) {
+		ov.env = map[string]string{"FYR_REPO": repo}
+	})
+	defer restoreRepo()
 	if got := autoDreamHarnessRepo("", home, repo); got != repo {
 		t.Fatalf("FYR_REPO = %q, want %q", got, repo)
 	}
-	t.Setenv("FYR_REPO", checkout)
+	restoreCheckout := withCLITestOverride(home, func(ov *cliTestOverride) {
+		ov.env = map[string]string{"FYR_REPO": checkout}
+	})
+	defer restoreCheckout()
 	if opts := (&runtimeCtx{home: home}).autoRunOptions(auto.Options{Home: home}); opts.Repo == "" {
 		t.Fatalf("FYR_REPO autoRunOptions().Repo is empty")
 	}
@@ -357,7 +368,8 @@ func TestAutoDreamHarnessRepoIgnoresUnrelatedCWDCheckout(t *testing.T) {
 }
 
 func TestAutoLogSubverb(t *testing.T) {
-	home, _ := autoHome(t)
+	t.Parallel()
+	home := t.TempDir()
 	var out bytes.Buffer
 	if err := run([]string{"auto", "log", "--home", home}, &out); err != nil || out.String() != "no auto log yet\n" {
 		t.Fatalf("absent log: err=%v out=%q", err, out.String())
@@ -425,7 +437,8 @@ func TestAutoLogSubverb(t *testing.T) {
 }
 
 func TestAutoRunForceAndHelp(t *testing.T) {
-	home, _ := autoHome(t)
+	t.Parallel()
+	home := t.TempDir()
 	var out bytes.Buffer
 	if err := run([]string{"auto", "run", "--force", "--dry-run", "--home", home}, &out); err != nil {
 		t.Fatalf("auto run --force --dry-run: %v\n%s", err, out.String())
@@ -440,11 +453,10 @@ func TestAutoRunForceAndHelp(t *testing.T) {
 }
 
 func TestVerbAutoStatusInstallPendingBanner(t *testing.T) {
-	home, _ := autoHome(t)
+	t.Parallel()
+	home := t.TempDir()
+	writeAutoEnabledConfig(t, home, "1h")
 	var out bytes.Buffer
-	if err := run([]string{"auto", "on", "--home", home}, &out); err != nil {
-		t.Fatalf("auto on: %v\n%s", err, out.String())
-	}
 	autoDir := filepath.Join(home, harness.StateDir, "auto")
 	if err := os.MkdirAll(autoDir, 0o700); err != nil {
 		t.Fatal(err)
@@ -748,5 +760,156 @@ func TestAutoCheckDraftsCLI(t *testing.T) {
 	c := newCtx("auto", allVerbs()["auto"], &bytes.Buffer{})
 	if stop, err := c.parse(allVerbs()["auto"], []string{"check-drafts", "--file", defaultPath}); stop || err != nil || c.writesState() {
 		t.Fatalf("check-drafts writesState/parse = (stop=%v err=%v writes=%v)", stop, err, c.writesState())
+	}
+}
+
+func withAutoTestOverride(t *testing.T, home string, ov autoTestOverride) {
+	t.Helper()
+	key := cliHomeKey(home)
+	if key == "" {
+		return
+	}
+	prev, hadPrev := autoTestHomes.Load(key)
+	autoTestHomes.Store(key, ov)
+	t.Cleanup(func() {
+		if hadPrev {
+			autoTestHomes.Store(key, prev)
+		} else {
+			autoTestHomes.Delete(key)
+		}
+	})
+}
+
+func writeAutoEnabledConfig(t *testing.T, home, idle string) {
+	t.Helper()
+	if idle == "" {
+		idle = "1h"
+	}
+	cfgPath := auto.ConfigPath(home)
+	if err := os.MkdirAll(filepath.Dir(cfgPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	body := fmt.Sprintf(`{"enabled":true,"conversation_idle":%q}`, idle)
+	if err := os.WriteFile(cfgPath, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+type seamAutoEnv struct {
+	quietEnv
+	tag string
+}
+
+func assertAutoSeamFallback(t *testing.T) {
+	t.Helper()
+	unsetHome := t.TempDir()
+	wantReal, wantRealErr := os.UserHomeDir()
+	for _, h := range []string{"", unsetHome} {
+		if got := autoEnvFor(h); got != autoEnv {
+			t.Errorf("autoEnvFor(%q) = %#v, want package autoEnv", h, got)
+		}
+		if got, err := autoUserHomeDir(h); (err != nil) != (wantRealErr != nil) || got != wantReal {
+			t.Errorf("autoUserHomeDir(%q) = (%q, %v), want (%q, %v)", h, got, err, wantReal, wantRealErr)
+		}
+	}
+	if got := autoDreamHarnessRepo("", unsetHome, t.TempDir()); got != "" {
+		t.Errorf("autoDreamHarnessRepo(unset) = %q, want empty", got)
+	}
+}
+
+func assertAutoSeamNormAndEmptyHome(t *testing.T) {
+	t.Helper()
+	normHome := t.TempDir()
+	wantEnv := seamAutoEnv{tag: "norm"}
+	key := cliHomeKey(normHome + string(filepath.Separator) + ".")
+	autoTestHomes.Store(key, autoTestOverride{env: wantEnv})
+	if got := autoEnvFor(normHome); got != wantEnv {
+		autoTestHomes.Delete(key)
+		t.Fatalf("normalized key lookup failed: got %#v, want %#v", got, wantEnv)
+	}
+	autoTestHomes.Delete(key)
+	if got := autoEnvFor(normHome); got != autoEnv {
+		t.Fatalf("fallback after delete failed: got %#v, want package autoEnv", got)
+	}
+	restoreEmpty := withCLITestOverride(normHome, func(ov *cliTestOverride) {
+		ov.env = map[string]string{"HOME": ""}
+	})
+	defer restoreEmpty()
+	if got, err := autoUserHomeDir(normHome); err == nil || got != "" {
+		t.Fatalf("autoUserHomeDir(empty HOME override) = (%q, %v), want error", got, err)
+	}
+}
+
+func runAutoSeamWorker(id int, home, realHome, checkout string, errCh chan<- string) {
+	wantEnv := seamAutoEnv{tag: fmt.Sprintf("w-%d", id)}
+	wantCause := fmt.Sprintf("seam-worker-root-cause-%d", id)
+	key := cliHomeKey(home)
+	autoTestHomes.Store(key, autoTestOverride{env: wantEnv})
+	defer autoTestHomes.Delete(key)
+
+	wantVer, wantRepo := "", checkout
+	if id%2 == 1 {
+		wantVer, wantRepo = "v9.9.9", ""
+	}
+	payload := fmt.Sprintf(`{"root_cause":%q,"what":"record isolated seam attempt"}`, wantCause)
+	restore := withCLITestOverride(home, func(ov *cliTestOverride) {
+		ov.stdin = strings.NewReader(payload)
+		ov.version = wantVer
+		ov.env = map[string]string{"FYR_REPO": wantRepo, "HOME": realHome}
+	})
+	defer restore()
+
+	if got := autoEnvFor(home); got != wantEnv {
+		errCh <- fmt.Sprintf("worker %d: autoEnvFor=%#v want %#v", id, got, wantEnv)
+	}
+	opts := (&runtimeCtx{home: home}).autoRunOptions(auto.Options{Home: home})
+	if opts.Env != wantEnv || opts.RealHome != realHome {
+		errCh <- fmt.Sprintf("worker %d: opts=(env=%#v real=%q) want (%#v, %q)", id, opts.Env, opts.RealHome, wantEnv, realHome)
+	}
+	if wantRepo != "" && !trail.SameDir(opts.Repo, wantRepo) {
+		errCh <- fmt.Sprintf("worker %d: opts.Repo=%q want %q", id, opts.Repo, wantRepo)
+	}
+	if wantRepo == "" && opts.Repo != "" {
+		errCh <- fmt.Sprintf("worker %d: release opts.Repo=%q want empty", id, opts.Repo)
+	}
+	var simOut, dryOut bytes.Buffer
+	if err := run([]string{"auto", "sim", "record", "--json-in", "--json", "--home", home}, &simOut); err != nil {
+		errCh <- fmt.Sprintf("worker %d: sim record err=%v out=%q", id, err, simOut.String())
+		return
+	}
+	if det, err := brain.GetSIMProblem(home, "SIM-P001"); err != nil || det.Problem.RootCause != wantCause {
+		errCh <- fmt.Sprintf("worker %d: sim root_cause=%q err=%v want %q", id, det.Problem.RootCause, err, wantCause)
+	}
+	if err := run([]string{"auto", "run", "--dry-run", "--home", home}, &dryOut); err != nil || !strings.Contains(dryOut.String(), "G1 switch: on") {
+		errCh <- fmt.Sprintf("worker %d: auto run --dry-run err=%v out=%q", id, err, dryOut.String())
+	}
+}
+
+func TestAutoHomeOverrideParallelSeam(t *testing.T) {
+	t.Parallel()
+	assertAutoSeamFallback(t)
+	assertAutoSeamNormAndEmptyHome(t)
+
+	checkout := repoRoot(t)
+	const workers = 8
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	errCh := make(chan string, workers*4)
+	for i := range workers {
+		home := t.TempDir()
+		realHome := t.TempDir()
+		writeAutoEnabledConfig(t, home, "1h")
+		wg.Add(1)
+		go func(id int, home, realHome string) {
+			defer wg.Done()
+			<-start
+			runAutoSeamWorker(id, home, realHome, checkout, errCh)
+		}(i, home, realHome)
+	}
+	close(start)
+	wg.Wait()
+	close(errCh)
+	for msg := range errCh {
+		t.Error(msg)
 	}
 }
