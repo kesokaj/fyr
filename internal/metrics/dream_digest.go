@@ -9,10 +9,11 @@ import (
 	"github.com/kesokaj/fyr/internal/models"
 )
 
-// RetryPattern summarizes error/retry counts for one tool name.
+// RetryPattern summarizes error/retry and hook-denial counts for one tool name.
 type RetryPattern struct {
-	Tool  string `json:"tool"`
-	Count int    `json:"count"`
+	Tool   string `json:"tool"`
+	Count  int    `json:"count"`
+	Denied int    `json:"denied,omitempty"`
 }
 
 // VerbLoop summarizes a 2-3 verb sequence seen across multiple sessions.
@@ -155,11 +156,15 @@ func (s *Store) readDreamEventCounts(where string, args []any) (dreamEventCounts
 
 func (s *Store) readDreamRetries(where string, args []any, extra map[string]int) ([]RetryPattern, error) {
 	counts := map[string]int{}
+	denied := map[string]int{}
 	for k, v := range extra {
 		counts[k] += v
 	}
-	q := `SELECT COALESCE(st.tool, ''), COUNT(*) FROM steps st JOIN sessions s ON s.id = st.session_id WHERE ` +
-		where + ` AND st.is_error = 1 AND COALESCE(st.denied, 0) = 0 AND COALESCE(st.tool, '') != '' GROUP BY st.tool`
+	q := `SELECT COALESCE(st.tool, ''),
+		SUM(CASE WHEN st.is_error = 1 AND COALESCE(st.denied, 0) = 0 THEN 1 ELSE 0 END),
+		SUM(CASE WHEN COALESCE(st.denied, 0) = 1 THEN 1 ELSE 0 END)
+		FROM steps st JOIN sessions s ON s.id = st.session_id WHERE ` +
+		where + ` AND ((st.is_error = 1 AND COALESCE(st.denied, 0) = 0) OR COALESCE(st.denied, 0) = 1) AND COALESCE(st.tool, '') != '' GROUP BY st.tool`
 	rows, err := s.db.Query(q, args...)
 	if err != nil {
 		return nil, err
@@ -167,30 +172,40 @@ func (s *Store) readDreamRetries(where string, args []any, extra map[string]int)
 	defer rows.Close()
 	for rows.Next() {
 		var tool string
-		var n int
-		if err := rows.Scan(&tool, &n); err != nil {
+		var errN, denN int
+		if err := rows.Scan(&tool, &errN, &denN); err != nil {
 			return nil, err
 		}
 		if t := cleanShapeTool(tool); t != "" {
-			counts[t] += n
+			counts[t] += errN
+			denied[t] += denN
 		}
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	return topRetryPatterns(counts, 5), nil
+	return topRetryPatterns(counts, denied, 5), nil
 }
 
-func topRetryPatterns(counts map[string]int, limit int) []RetryPattern {
+func topRetryPatterns(counts, denied map[string]int, limit int) []RetryPattern {
+	tools := map[string]struct{}{}
+	for tool := range counts {
+		tools[tool] = struct{}{}
+	}
+	for tool := range denied {
+		tools[tool] = struct{}{}
+	}
 	var out []RetryPattern
-	for tool, n := range counts {
-		if n > 0 {
-			out = append(out, RetryPattern{Tool: tool, Count: n})
+	for tool := range tools {
+		c, d := counts[tool], denied[tool]
+		if c+d > 0 {
+			out = append(out, RetryPattern{Tool: tool, Count: c, Denied: d})
 		}
 	}
 	sort.Slice(out, func(i, j int) bool {
-		if out[i].Count != out[j].Count {
-			return out[i].Count > out[j].Count
+		ti, tj := out[i].Count+out[i].Denied, out[j].Count+out[j].Denied
+		if ti != tj {
+			return ti > tj
 		}
 		return out[i].Tool < out[j].Tool
 	})

@@ -442,6 +442,57 @@ func TestJudgeFailRateCauseAnnotation(t *testing.T) {
 	}
 }
 
+func TestJudgeFailRateLegacyUnclassifiedDowngraded(t *testing.T) {
+	t.Parallel()
+	confirmedDeltas := func() *WindowDeltas {
+		m := map[string]MetricDelta{}
+		m["F.judge_passed"] = MetricDelta{Current: 2, Previous: 2}
+		m["F.judge_failed"] = MetricDelta{Current: 8, Previous: 8}
+		return &WindowDeltas{Metrics: m}
+	}
+	cases := []struct {
+		name                            string
+		pass, fail, sem, den, unc, errs int
+		withPrior                       bool
+		wantSev, wantDetailSub          string
+		wantLegacyNote                  bool
+	}{
+		{"all_legacy_high_rate_confirmed", 20, 30, 0, 0, 30, 0, true, "low", "30 of 50 judge verdicts failed (60.0%) [unclassified=30]", true},
+		{"all_legacy_med_rate_with_errors", 3, 2, 0, 0, 2, 1, false, "low", "2 of 5 judge verdicts failed (40.0%) [unclassified=2]; 1 error verdict(s) excluded", true},
+		{"semantic_present_high_confirmed", 2, 8, 1, 0, 7, 0, true, "high", "[semantic=1, unclassified=7]", false},
+		{"semantic_present_medium", 3, 2, 1, 0, 1, 0, false, "medium", "[semantic=1, unclassified=1]", false},
+		{"denied_present_high_confirmed", 2, 8, 0, 1, 7, 0, true, "high", "[denied=1, unclassified=7]", false},
+		{"denied_present_medium", 3, 2, 0, 1, 1, 0, false, "medium", "[denied=1, unclassified=1]", false},
+		{"zero_unclassified_not_downgraded", 2, 3, 0, 0, 0, 0, true, "high", "3 of 5 judge verdicts failed (60.0%)", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			sum := newSummary(time.Unix(0, 0), time.Unix(86400, 0))
+			sum.Health.JudgePassed, sum.Health.JudgeFailed = tc.pass, tc.fail
+			sum.Health.JudgeSemantic, sum.Health.JudgeDenied = tc.sem, tc.den
+			sum.Health.JudgeUnclassified, sum.Health.JudgeError = tc.unc, tc.errs
+			if tc.withPrior {
+				sum.Deltas = confirmedDeltas()
+			}
+			rep := BuildDiagnosticReport(*sum, nil, "global", "")
+			sig, ok := findDiagSignal(rep.Signals, "judge_fail_rate")
+			if !ok {
+				t.Fatalf("expected judge_fail_rate signal, got %+v", rep.Signals)
+			}
+			if sig.Severity != tc.wantSev {
+				t.Errorf("Severity = %q, want %q (summary=%q)", sig.Severity, tc.wantSev, sig.Summary)
+			}
+			if !strings.Contains(sig.Summary, tc.wantDetailSub) {
+				t.Errorf("Summary = %q, want substring %q", sig.Summary, tc.wantDetailSub)
+			}
+			hasNote := strings.Contains(sig.Summary, "legacy pre-v17 unclassified only")
+			if hasNote != tc.wantLegacyNote {
+				t.Errorf("Summary legacy note present=%v, want %v (summary=%q)", hasNote, tc.wantLegacyNote, sig.Summary)
+			}
+		})
+	}
+}
+
 func TestStructuralRegressionStaticThresholdsAndDeltaRule(t *testing.T) {
 	t.Parallel()
 	// Static coupling + large files with zero cycles and zero worsening delta must NOT fire structural_regression.

@@ -258,21 +258,7 @@ func appendStructuralSignals(out []DiagnosticSignal, sum Summary, pfx string) []
 }
 
 func appendRunAndEvalSignals(out []DiagnosticSignal, sum Summary, evals []EvalRow, normScope, pfx string) []DiagnosticSignal {
-	if jTotal := sum.Health.JudgePassed + sum.Health.JudgeFailed; jTotal >= minDiagnosticRuns {
-		failRate := round4(float64(sum.Health.JudgeFailed) / float64(jTotal))
-		if failRate >= 0.33 {
-			sev := pickSev(failRate >= 0.50, "high", "medium")
-			detail := fmt.Sprintf("%d of %d judge verdicts failed (%.1f%%)", sum.Health.JudgeFailed, jTotal, failRate*100)
-			if causes := formatJudgeFailCauseDetail(sum.Health); causes != "" {
-				detail += " [" + causes + "]"
-			}
-			if sum.Health.JudgeError > 0 {
-				detail += fmt.Sprintf("; %d error verdict(s) excluded", sum.Health.JudgeError)
-			}
-			out = append(out, makeSignal(pfx, "judge_fail_rate", sev, "F.judge_failed",
-				failRate, priorJudgeFailRate(sum), jTotal, detail))
-		}
-	}
+	out = appendJudgeFailRateSignal(out, sum, pfx)
 	if sum.F.Workers >= minDiagnosticRuns && float64(sum.F.Failed)/float64(sum.F.Workers) >= 0.33 {
 		failRate := round4(float64(sum.F.Failed) / float64(sum.F.Workers))
 		sev := pickSev(failRate >= 0.50, "high", "medium")
@@ -283,6 +269,33 @@ func appendRunAndEvalSignals(out []DiagnosticSignal, sum Summary, evals []EvalRo
 		out = appendBackgroundRunSignals(out, sum, pfx)
 	}
 	return appendEvalSignals(out, sum, evals, pfx)
+}
+
+func appendJudgeFailRateSignal(out []DiagnosticSignal, sum Summary, pfx string) []DiagnosticSignal {
+	jTotal := sum.Health.JudgePassed + sum.Health.JudgeFailed
+	if jTotal < minDiagnosticRuns {
+		return out
+	}
+	failRate := round4(float64(sum.Health.JudgeFailed) / float64(jTotal))
+	if failRate < 0.33 {
+		return out
+	}
+	sev := pickSev(failRate >= 0.50, "high", "medium")
+	detail := fmt.Sprintf("%d of %d judge verdicts failed (%.1f%%)", sum.Health.JudgeFailed, jTotal, failRate*100)
+	if causes := formatJudgeFailCauseDetail(sum.Health); causes != "" {
+		detail += " [" + causes + "]"
+	}
+	if sum.Health.JudgeError > 0 {
+		detail += fmt.Sprintf("; %d error verdict(s) excluded", sum.Health.JudgeError)
+	}
+	if sum.Health.JudgeFailed > 0 &&
+		sum.Health.JudgeSemantic+sum.Health.JudgeDenied == 0 &&
+		sum.Health.JudgeUnclassified == sum.Health.JudgeFailed {
+		sev = "low"
+		detail += "; legacy pre-v17 unclassified only"
+	}
+	return append(out, makeSignal(pfx, "judge_fail_rate", sev, "F.judge_failed",
+		failRate, priorJudgeFailRate(sum), jTotal, detail))
 }
 
 func formatJudgeFailCauseDetail(h HealthSignals) string {
