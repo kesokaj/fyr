@@ -165,6 +165,7 @@ func TestAutoPauseAndResume(t *testing.T) {
 	})
 
 	t.Run("corrupt-paused-until-fails-closed", func(t *testing.T) {
+		t.Parallel()
 		badCases := map[string]string{
 			"garbage":      `{"enabled": true, "conversation_idle": "1h", "paused_until": "not-a-time"}`,
 			"offset":       `{"enabled": true, "conversation_idle": "1h", "paused_until": "2026-11-02T12:00:00+02:00"}`,
@@ -176,6 +177,7 @@ func TestAutoPauseAndResume(t *testing.T) {
 		}
 		for name, raw := range badCases {
 			t.Run(name, func(t *testing.T) {
+				t.Parallel()
 				home := t.TempDir()
 				writeConfig(t, home, raw)
 				if c, found, err := Load(home); err == nil || found || c.Enabled {
@@ -221,6 +223,7 @@ func TestAutoPauseAndResume(t *testing.T) {
 	})
 
 	t.Run("pause-refused-when-off", func(t *testing.T) {
+		t.Parallel()
 		if _, err := Pause(t.TempDir(), runAt, time.Hour); exit(err) == 0 {
 			t.Errorf("Pause(missing config) succeeded, want non-zero error")
 		}
@@ -235,6 +238,7 @@ func TestAutoPauseAndResume(t *testing.T) {
 	})
 
 	t.Run("invalid-duration-refused", func(t *testing.T) {
+		t.Parallel()
 		for _, good := range []string{"", "15m", "2h", "24h", "1d", "30d"} {
 			if _, err := ParsePauseDuration(good); err != nil {
 				t.Errorf("ParsePauseDuration(%q) failed: %v", good, err)
@@ -301,6 +305,7 @@ func TestAutoPauseAndResume(t *testing.T) {
 	})
 
 	t.Run("g9-daily-cap-skips-dream-in-pre-sweep", func(t *testing.T) {
+		t.Parallel()
 		home := t.TempDir()
 		writeConfig(t, home, validConfig)
 		if err := ensureDir(home); err != nil {
@@ -521,6 +526,7 @@ func TestAutoPauseAndResumeDuringWorker(t *testing.T) {
 	})
 
 	t.Run("finish-worker-refreshes-cfg-and-apply-branch-halts-paused", func(t *testing.T) {
+		t.Parallel()
 		home := t.TempDir()
 		root := idleProject(t)
 		writeConfig(t, home, validConfig)
@@ -565,6 +571,7 @@ func TestAutoPauseAndResumeDuringWorker(t *testing.T) {
 	})
 
 	t.Run("pause-then-resume-during-worker-and-both-missing-fails-closed", func(t *testing.T) {
+		t.Parallel()
 		home := t.TempDir()
 		writeConfig(t, home, validConfig) // non-canonical spacing
 		before, beforeErr := readBounded(ConfigPath(home), configLimit)

@@ -44,6 +44,7 @@ func TestAutoRunOffIsOneLine(t *testing.T) {
 
 	for name, text := range map[string]string{"missing": "", "disabled": `{"enabled": false, "conversation_idle": "1h"}`} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			home := t.TempDir()
 			if text != "" {
 				writeConfig(t, home, text)
@@ -175,6 +176,7 @@ func TestAutoRunCorruptStateIsKept(t *testing.T) {
 
 	for name, text := range map[string]string{"garbage": "garbage", "negative": `{"model_runs": -1}`} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			home := t.TempDir()
 			writeConfig(t, home, validConfig)
 			if err := ensureDir(home); err != nil {
@@ -197,6 +199,7 @@ func TestAutoRunRefusesLinks(t *testing.T) {
 	t.Parallel()
 
 	t.Run("the directory", func(t *testing.T) {
+		t.Parallel()
 		home, other := t.TempDir(), t.TempDir()
 		writeConfig(t, home, validConfig)
 		if err := os.Symlink(other, dir(home)); err != nil {
@@ -212,6 +215,7 @@ func TestAutoRunRefusesLinks(t *testing.T) {
 	})
 	for _, name := range []string{"auto.lock", "runs.json"} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			home := t.TempDir()
 			writeConfig(t, home, validConfig)
 			if err := ensureDir(home); err != nil {
@@ -232,6 +236,7 @@ func TestAutoRunRefusesLinks(t *testing.T) {
 		})
 	}
 	t.Run("auto.log", func(t *testing.T) {
+		t.Parallel()
 		home := t.TempDir()
 		if err := ensureDir(home); err != nil {
 			t.Fatal(err)
@@ -273,22 +278,23 @@ func treeOf(t *testing.T, home string) string {
 func TestAutoDryRunWritesNothing(t *testing.T) {
 	t.Parallel()
 
-	for name, prep := range map[string]func(string){
-		"no state dir": func(string) {},
-		"on":           func(h string) { writeConfig(t, h, validConfig) },
-		"off": func(h string) {
+	for name, prep := range map[string]func(*testing.T, string){
+		"no state dir": func(*testing.T, string) {},
+		"on":           func(t *testing.T, h string) { writeConfig(t, h, validConfig) },
+		"off": func(t *testing.T, h string) {
 			writeConfig(t, h, `{"enabled": false, "conversation_idle": "1h"}`)
 		},
-		"corrupt": func(h string) { writeConfig(t, h, "garbage") },
-		"ran before": func(h string) {
+		"corrupt": func(t *testing.T, h string) { writeConfig(t, h, "garbage") },
+		"ran before": func(t *testing.T, h string) {
 			writeConfig(t, h, validConfig)
 			var out bytes.Buffer
 			Run(runOpts(h, &out), false)
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			home := t.TempDir()
-			prep(home)
+			prep(t, home)
 			before := treeOf(t, home)
 			var out bytes.Buffer
 			Run(runOpts(home, &out), true)
@@ -479,6 +485,7 @@ func TestAutoStateValidated(t *testing.T) {
 		"ahead":       `{"date":"2026-11-03","model_runs":4}`,
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			home := t.TempDir()
 			writeConfig(t, home, validConfig)
 			ensureDir(home)
@@ -511,6 +518,7 @@ func TestAutoDryRunResolvesTheGuards(t *testing.T) {
 	t.Parallel()
 
 	t.Run("corrupt state", func(t *testing.T) {
+		t.Parallel()
 		home := t.TempDir()
 		writeConfig(t, home, validConfig)
 		ensureDir(home)
@@ -525,6 +533,7 @@ func TestAutoDryRunResolvesTheGuards(t *testing.T) {
 		}
 	})
 	t.Run("state ahead", func(t *testing.T) {
+		t.Parallel()
 		home := t.TempDir()
 		writeConfig(t, home, validConfig)
 		ensureDir(home)
@@ -539,6 +548,7 @@ func TestAutoDryRunResolvesTheGuards(t *testing.T) {
 		}
 	})
 	t.Run("auto/ a link", func(t *testing.T) {
+		t.Parallel()
 		home := t.TempDir()
 		writeConfig(t, home, validConfig)
 		if err := os.Symlink(t.TempDir(), dir(home)); err != nil {
@@ -557,6 +567,7 @@ func TestAutoRunFifoRefused(t *testing.T) {
 
 	for _, name := range []string{"auto.log", "auto.lock"} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			home := t.TempDir()
 			writeConfig(t, home, validConfig)
 			ensureDir(home)
@@ -1152,4 +1163,87 @@ func TestAutoG9UnreadableShortCircuitsSelectModelTaskAndRecordsBlocked(t *testin
 			}
 		}
 	})
+}
+
+func TestAutoSubtestsParallelSeam(t *testing.T) {
+	t.Parallel()
+
+	t.Run("readable-true-and-index-refresh", func(t *testing.T) {
+		t.Parallel()
+		runSubtestParallelReadableCase(t, true, "/seam/a:/usr/bin", "1 of 1 projects checked")
+	})
+
+	t.Run("readable-false-skips-partial-clone", func(t *testing.T) {
+		t.Parallel()
+		runSubtestParallelReadableCase(t, false, "/seam/b:/usr/bin", "partial clone")
+	})
+
+	t.Run("paused-isolated-home-halts-g1", func(t *testing.T) {
+		t.Parallel()
+		runSubtestParallelPausedCase(t)
+	})
+
+	t.Run("quoted-options-path-refused-dry-run", func(t *testing.T) {
+		t.Parallel()
+		home := homeWithBinary(t)
+		var out bytes.Buffer
+		o := Options{Home: home, Out: &out, GOOS: "linux", Path: `/bad"seam`, DryRun: true}
+		if err := On(o, Request{}); exit(err) != 2 {
+			t.Fatalf("On dry-run with quoted Path = %v (exit %d), want exit 2", err, exit(err))
+		}
+	})
+}
+
+func runSubtestParallelReadableCase(t *testing.T, allow bool, customPath, wantSubstr string) {
+	t.Helper()
+	home := t.TempDir()
+	writeConfig(t, home, validConfig)
+	proj := idleProject(t)
+	env := &fakeEnv{targets: targetsOf(proj), usage: usageText("90%", "90%")}
+	if !allow {
+		env.onUsage = func() { t.Error("usage ran for skipped partial clone") }
+	}
+	var out bytes.Buffer
+	o := runOpts(home, &out)
+	o.Path = customPath
+	o.Env = env
+	var seenRoot string
+	var refreshed int
+	o.Ports.Readable = func(root string) bool {
+		seenRoot = root
+		return allow
+	}
+	o.Ports.IndexRefresh = func(context.Context) error {
+		refreshed++
+		return nil
+	}
+	if err := Run(o, false); err != nil {
+		t.Fatalf("Run: %v\n%s", err, out.String())
+	}
+	if seenRoot != proj || refreshed != 1 || o.path() != customPath {
+		t.Errorf("isolation mismatch: seenRoot=%q want=%q refreshed=%d path=%q", seenRoot, proj, refreshed, o.path())
+	}
+	if !strings.Contains(out.String(), wantSubstr) {
+		t.Errorf("output missing %q:\n%s", wantSubstr, out.String())
+	}
+}
+
+func runSubtestParallelPausedCase(t *testing.T) {
+	t.Helper()
+	home := t.TempDir()
+	writeConfig(t, home, validConfig)
+	if _, err := Pause(home, runAt, 2*time.Hour); err != nil {
+		t.Fatalf("Pause: %v", err)
+	}
+	var out bytes.Buffer
+	o := runOpts(home, &out)
+	o.Path = "/seam/paused:/usr/bin"
+	o.Dream = func() error { t.Error("Dream ran while paused"); return nil }
+	o.Ports.IndexRefresh = func(context.Context) error { t.Error("IndexRefresh ran while paused"); return nil }
+	if err := Run(o, false); err != nil {
+		t.Fatalf("Run(paused): %v\n%s", err, out.String())
+	}
+	if !strings.Contains(out.String(), "G1 paused: until ") {
+		t.Errorf("paused output missing G1 paused:\n%s", out.String())
+	}
 }

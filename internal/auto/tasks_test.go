@@ -65,6 +65,7 @@ func TestTasksTriggers(t *testing.T) {
 	now := time.Date(2026, 11, 1, 10, 0, 0, 0, time.UTC)
 
 	t.Run("memory-consolidation", func(t *testing.T) {
+		t.Parallel()
 		home := t.TempDir()
 		root := initGitRepo(t)
 		bo := brain.Options{Home: home, Dir: root, Now: func() time.Time { return now }}
@@ -84,6 +85,7 @@ func TestTasksTriggers(t *testing.T) {
 	})
 
 	t.Run("retro-lite-then-memory-candidates", func(t *testing.T) {
+		t.Parallel()
 		home := t.TempDir()
 		root := initGitRepo(t)
 		convDir := filepath.Join(home, ".gemini", "antigravity-cli", "brain", "session-1", ".system_generated", "logs")
@@ -119,6 +121,7 @@ func TestTasksTriggers(t *testing.T) {
 	})
 
 	t.Run("missing-skill", func(t *testing.T) {
+		t.Parallel()
 		home := t.TempDir()
 		root := initGitRepo(t)
 		g := brain.Options{Home: home, Global: true, Now: func() time.Time { return now }}
@@ -140,6 +143,7 @@ func TestTasksTriggers(t *testing.T) {
 	})
 
 	t.Run("distill", func(t *testing.T) {
+		t.Parallel()
 		home := t.TempDir()
 		root := initGitRepo(t)
 		writeFakeMetricsDB(t, home, root, []string{"search,record", "search,record", "search,record"}, []int{0, 0, 0})
@@ -333,6 +337,7 @@ func TestDistillRouting(t *testing.T) {
 	now := time.Date(2026, 11, 1, 10, 0, 0, 0, time.UTC)
 
 	t.Run("harness-checkout-eval-gate", func(t *testing.T) {
+		t.Parallel()
 		home := t.TempDir()
 		root := initGitRepo(t)
 		writeFakeMetricsDB(t, home, root, []string{"search,record", "search,record", "search,record"}, []int{0, 0, 0})
@@ -345,6 +350,7 @@ func TestDistillRouting(t *testing.T) {
 	})
 
 	t.Run("consumer-project-proposal", func(t *testing.T) {
+		t.Parallel()
 		home := t.TempDir()
 		root := initGitRepo(t)
 		other := initGitRepo(t)
@@ -362,6 +368,7 @@ func TestLearningInputHardeningAndCutoff(t *testing.T) {
 	t.Parallel()
 
 	t.Run("non-gitignored-skips-context-and-symlink-fails-closed", func(t *testing.T) {
+		t.Parallel()
 		home := t.TempDir()
 		root := initGitRepo(t)
 		r := &run{o: Options{Home: home, RealHome: home, Now: func() time.Time { return runAt }}, cfg: Config{}}
@@ -385,6 +392,7 @@ func TestLearningInputHardeningAndCutoff(t *testing.T) {
 	})
 
 	t.Run("redact-jsonl-utf8-longest-prefix-and-conv-reserve", func(t *testing.T) {
+		t.Parallel()
 		tok := "gh" + "p_" + strings.Repeat("Q", 36)
 		escaped := marshalRedactedJSON(func() (any, error) {
 			return map[string]string{"v": "x\u003d\"y\" " + tok}, nil
@@ -446,6 +454,7 @@ func TestLearningInputHardeningAndCutoff(t *testing.T) {
 	})
 
 	t.Run("sibling-prefix-rejected-and-cutoff-captured-at-start", func(t *testing.T) {
+		t.Parallel()
 		home := t.TempDir()
 		root := initGitRepo(t)
 		sibling := root + "-sibling"
@@ -1088,6 +1097,7 @@ func TestTranscriptMatchesRootHomeRemoteControl(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			for _, root := range tc.wantMatch {
 				if !transcriptMatchesRootForHome(tc.text, root, realHome) {
 					t.Errorf("transcriptMatchesRootForHome(..., %q, %q) = false, want true", root, realHome)
@@ -1102,6 +1112,7 @@ func TestTranscriptMatchesRootHomeRemoteControl(t *testing.T) {
 	}
 
 	t.Run("home_symlink_and_trailing_slash", func(t *testing.T) {
+		t.Parallel()
 		linkDir := t.TempDir()
 		homeLink := filepath.Join(linkDir, "home-link")
 		if err := os.Symlink(realHome, homeLink); err != nil {
@@ -1118,6 +1129,7 @@ func TestTranscriptMatchesRootHomeRemoteControl(t *testing.T) {
 	})
 
 	t.Run("empty_home_fails_closed_safely", func(t *testing.T) {
+		t.Parallel()
 		tildeCasual := fmt.Sprintf("{\"workspace_paths\":[\"~\"],\"content\":\"mentions %s\"}\n", fyrRoot)
 		if transcriptMatchesRootForHome(tildeCasual, fyrRoot, "") {
 			t.Errorf("empty home with tilde workspace leaked casual mention of %q", fyrRoot)

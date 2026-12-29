@@ -255,6 +255,7 @@ func runEvalGateTargetRowScoreFalls(t *testing.T) {
 func runEvalGateRegressionOrHoldoutFailure(t *testing.T) {
 	for _, failRow := range []string{"smoke", "secret-holdout"} {
 		t.Run(failRow, func(t *testing.T) {
+			t.Parallel()
 			home := t.TempDir()
 			realHome := t.TempDir()
 			root, _, propID := initHarnessEvalGateFixture(t, home, realHome, "")
@@ -379,6 +380,7 @@ func TestEnsureHoldoutSuiteRefusesSymlinks(t *testing.T) {
 	t.Parallel()
 
 	t.Run("symlinked .agents/eval starter dir", func(t *testing.T) {
+		t.Parallel()
 		root := t.TempDir()
 		ext := t.TempDir()
 		if err := os.WriteFile(filepath.Join(ext, "holdout-starter.md"), []byte("starter"), 0o600); err != nil {
@@ -398,6 +400,7 @@ func TestEnsureHoldoutSuiteRefusesSymlinks(t *testing.T) {
 	})
 
 	t.Run("symlinked target parent outside home", func(t *testing.T) {
+		t.Parallel()
 		root := t.TempDir()
 		evalDir := filepath.Join(root, ".agents", "eval")
 		if err := os.MkdirAll(evalDir, 0o755); err != nil {
@@ -444,6 +447,7 @@ func TestAutoEvalGateRejectsUnloadedSkillTie(t *testing.T) {
 	t.Parallel()
 
 	t.Run("tie-unloaded-rejected-as-no-observed-effect", func(t *testing.T) {
+		t.Parallel()
 		home, realHome := t.TempDir(), t.TempDir()
 		root, _, propID := initHarnessEvalGateFixture(t, home, realHome, "")
 		parentSHA := git(t, root, "rev-parse", "HEAD")
@@ -480,6 +484,7 @@ func TestAutoEvalGateRejectsUnloadedSkillTie(t *testing.T) {
 	})
 
 	t.Run("tie-loaded-2-of-3-kept", func(t *testing.T) {
+		t.Parallel()
 		home, realHome := t.TempDir(), t.TempDir()
 		root, _, propID := initHarnessEvalGateFixture(t, home, realHome, "")
 		parentSHA := git(t, root, "rev-parse", "HEAD")
@@ -521,6 +526,7 @@ func TestAutoEvalGateRejectsUnloadedSkillTie(t *testing.T) {
 	})
 
 	t.Run("holdout-and-regression-exempt", func(t *testing.T) {
+		t.Parallel()
 		tieZeroLoad := EvalOutcome{Row: "r", Passed: 3, Graded: 3, SkillLoaded: 0, SkillChecked: 3}
 		tieParent := EvalOutcome{Row: "r", Passed: 3, Graded: 3}
 		if why := rowKeepError(gateRow{ID: "secret-holdout", IsHoldout: true}, tieParent, tieZeroLoad); why != "" {
@@ -535,6 +541,7 @@ func TestAutoEvalGateRejectsUnloadedSkillTie(t *testing.T) {
 	})
 
 	t.Run("subprocess-expect-skill-csv-and-summary-parse", func(t *testing.T) {
+		t.Parallel()
 		home, realHome := t.TempDir(), t.TempDir()
 		root, _, _ := initHarnessEvalGateFixture(t, home, realHome, "")
 		fakeSelf := filepath.Join(t.TempDir(), "fake-fyr")

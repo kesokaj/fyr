@@ -253,7 +253,7 @@ func TestProposalDedupeClosedAndMemory(t *testing.T) {
 	t.Parallel()
 
 	refNow := time.Date(2026, 11, 30, 10, 5, 0, 0, time.UTC)
-	seedProposal := func(home, proj, title, body, status string, when time.Time) string {
+	seedProposal := func(t *testing.T, home, proj, title, body, status string, when time.Time) string {
 		t.Helper()
 		addStatus := status
 		if strings.HasPrefix(status, "applied:") {
@@ -272,6 +272,7 @@ func TestProposalDedupeClosedAndMemory(t *testing.T) {
 	}
 
 	t.Run("active-memory-suppresses-1005-churn-while-retired-and-low-validity-do-not", func(t *testing.T) {
+		t.Parallel()
 		home := t.TempDir()
 		root := initGitRepo(t)
 		memID, err := brain.MemoryAdd(
@@ -359,12 +360,13 @@ func TestProposalDedupeClosedAndMemory(t *testing.T) {
 	})
 
 	t.Run("rejected-applied-sim-and-open-dream-dedup", func(t *testing.T) {
+		t.Parallel()
 		home := t.TempDir()
 		root := initGitRepo(t)
 		r := &run{o: Options{Home: home, Now: func() time.Time { return refNow }}}
 
 		// 1. Rejected within 14d suppresses without inserting; >= 14d unlocks.
-		rejRecent := seedProposal(home, root,
+		rejRecent := seedProposal(t, home, root,
 			"Dream, project — Auto-shard preflight gate review and security subagents by directory for large diffs",
 			"Target: project\n\n    Auto shard.\n", "rejected", refNow.Add(-13*24*time.Hour),
 		)
@@ -378,7 +380,7 @@ func TestProposalDedupeClosedAndMemory(t *testing.T) {
 			t.Fatalf("recent rejected did not suppress: id=%q want=%q created=%v err=%v", id1, rejRecent, created, err)
 		}
 
-		seedProposal(home, root,
+		seedProposal(t, home, root,
 			"Dream, project — Configure cloud run concurrency flags for staging",
 			"Target: project\n\n    Set concurrency.\n", "rejected", refNow.Add(-14*24*time.Hour),
 		)
@@ -392,7 +394,7 @@ func TestProposalDedupeClosedAndMemory(t *testing.T) {
 		}
 
 		// 2. Project applied:<sha> suppresses for 14d and unlocks at >= 14d.
-		appProj := seedProposal(home, root,
+		appProj := seedProposal(t, home, root,
 			"Dream, project — Preflight gate documentation for directory auto-sharding over 20 files",
 			"Target: project\n\n    Doc sharding.\n", "applied:3b263323", refNow.Add(-10*24*time.Hour),
 		)
@@ -405,7 +407,7 @@ func TestProposalDedupeClosedAndMemory(t *testing.T) {
 		if err != nil || created || id2 != appProj {
 			t.Fatalf("recent applied project did not suppress: id=%q want=%q created=%v err=%v", id2, appProj, created, err)
 		}
-		seedProposal(home, root,
+		seedProposal(t, home, root,
 			"Dream, project — Prune expired local artifact directories weekly",
 			"Target: project\n\n    Prune.\n", "applied:deadbeef", refNow.Add(-14*24*time.Hour),
 		)
@@ -419,7 +421,7 @@ func TestProposalDedupeClosedAndMemory(t *testing.T) {
 		}
 
 		// 3. Harness applied:<sha> suppresses under 7d, unlocks at >= 7d or on SIM still_regressing.
-		appHarn := seedProposal(home, root,
+		appHarn := seedProposal(t, home, root,
 			"Dream, harness — Cap parallel builder slice size to prevent budget exhaust",
 			"Target: harness\n\n    Cap slice.\n", "applied:3b263323", refNow.Add(-6*24*time.Hour),
 		)
@@ -432,7 +434,7 @@ func TestProposalDedupeClosedAndMemory(t *testing.T) {
 		if err != nil || created || id3 != appHarn {
 			t.Fatalf("recent applied harness did not suppress: id=%q want=%q created=%v err=%v", id3, appHarn, created, err)
 		}
-		appHarnSim := seedProposal(home, root,
+		appHarnSim := seedProposal(t, home, root,
 			"Dream, harness — Tighten watchdog timeout recovery guidance",
 			"Target: harness\nSignal: sig:global:wd_timeout\n\n    Watchdog.\n", "applied:1122334", refNow.Add(-24*time.Hour),
 		)
@@ -454,7 +456,7 @@ func TestProposalDedupeClosedAndMemory(t *testing.T) {
 
 		// 4. Existing open "Dream, ..." proposal suppresses WITHOUT mutating Dream proposal body.
 		dreamOrigBody := "Dream of ~/repo, 2026-11-30.\n\nTarget: harness   Kind: rule   File: rules/git.md\n\n    Original dream body."
-		dreamID := seedProposal(home, root,
+		dreamID := seedProposal(t, home, root,
 			"Dream, harness — Enforce ranged reads and honor read-ledger hints",
 			dreamOrigBody, "queued", refNow.Add(-time.Hour),
 		)
@@ -474,7 +476,7 @@ func TestProposalDedupeClosedAndMemory(t *testing.T) {
 		}
 
 		// 5. Distinct ActionScope stays separate (must not over-dedupe).
-		seedProposal(home, root,
+		seedProposal(t, home, root,
 			"Auto, harness — Fix structural regression in code files",
 			"Target: harness\nActionScope: propose_only\n\n    Propose only.\n", "rejected", refNow.Add(-24*time.Hour),
 		)
@@ -493,6 +495,7 @@ func TestTodoLogSyncCleanVsDirtyGitBehavior(t *testing.T) {
 	t.Parallel()
 
 	t.Run("clean-main-syncs-and-commits-auto-log-while-dirty-and-non-main-skip", func(t *testing.T) {
+		t.Parallel()
 		home := t.TempDir()
 		writeConfig(t, home, validConfig)
 
@@ -596,6 +599,7 @@ func TestTodoLogSyncCleanVsDirtyGitBehavior(t *testing.T) {
 	})
 
 	t.Run("symlink-refusal-isolated-per-workspace", func(t *testing.T) {
+		t.Parallel()
 		home := t.TempDir()
 		writeConfig(t, home, validConfig)
 
@@ -653,6 +657,7 @@ func TestUpsertProposalRedactsTitleAndFailsClosedOnListError(t *testing.T) {
 	refNow := time.Date(2026, 11, 30, 10, 5, 0, 0, time.UTC)
 
 	t.Run("redacts secret in proposal title and auto log entry", func(t *testing.T) {
+		t.Parallel()
 		home := t.TempDir()
 		root := initGitRepo(t)
 		tok := strings.Join([]string{"gh", "p_FAKEPROPOSALTITLE12345"}, "")
@@ -679,6 +684,7 @@ func TestUpsertProposalRedactsTitleAndFailsClosedOnListError(t *testing.T) {
 	})
 
 	t.Run("corrupt brain.db fails closed instead of inserting duplicate", func(t *testing.T) {
+		t.Parallel()
 		home := t.TempDir()
 		root := initGitRepo(t)
 		dbPath := brain.Path(home)
@@ -709,6 +715,7 @@ func TestConsolidateProposalsGeneralTTLAndRetiredTargets(t *testing.T) {
 	t.Parallel()
 
 	t.Run("general-TTL-operator-isolation-unified-dream-auto-and-R7", func(t *testing.T) {
+		t.Parallel()
 		home := t.TempDir()
 		writeConfig(t, home, validConfig)
 		harnessRepo := idleProject(t)
@@ -826,6 +833,7 @@ func TestConsolidateProposalsGeneralTTLAndRetiredTargets(t *testing.T) {
 	})
 
 	t.Run("retired-targets-always-expire-even-without-harnessRoot", func(t *testing.T) {
+		t.Parallel()
 		home := t.TempDir()
 		proj := idleProject(t)
 		now := runAt
@@ -1273,6 +1281,7 @@ func TestNoteAutoProposalLogCountsPerRoot(t *testing.T) {
 	t.Parallel()
 
 	t.Run("single-proposal-uses-queued-short", func(t *testing.T) {
+		t.Parallel()
 		home := t.TempDir()
 		repo := idleProject(t)
 		now := time.Date(2026, 11, 30, 10, 5, 0, 0, time.UTC)
@@ -1297,6 +1306,7 @@ func TestNoteAutoProposalLogCountsPerRoot(t *testing.T) {
 	})
 
 	t.Run("multiple-proposals-same-root-and-samedir-preserve-first-and-count", func(t *testing.T) {
+		t.Parallel()
 		home := t.TempDir()
 		writeConfig(t, home, validConfig)
 		repoA := idleProject(t)
@@ -1414,6 +1424,7 @@ func TestNoteAutoProposalLogCountsPerRoot(t *testing.T) {
 	})
 
 	t.Run("does-not-overwrite-existing-applied-entry", func(t *testing.T) {
+		t.Parallel()
 		home := t.TempDir()
 		repo := idleProject(t)
 		link := filepath.Join(t.TempDir(), "repo-link")
