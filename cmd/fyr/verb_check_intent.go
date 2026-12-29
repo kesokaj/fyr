@@ -10,6 +10,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/kesokaj/fyr/internal/brain"
 	"github.com/kesokaj/fyr/internal/gate"
@@ -66,7 +68,7 @@ func runCheckIntent(c *runtimeCtx) error {
 		return err
 	}
 	if strings.TrimSpace(o.tier) != "" {
-		fmt.Fprintf(stderr, "fyr check-intent: warning: --tier %q is deprecated and ignored (routing is role-only)\n", o.tier)
+		fmt.Fprintf(cliStderr(c.home), "fyr check-intent: warning: --tier %q is deprecated and ignored (routing is role-only)\n", o.tier)
 	}
 	wd, err := c.projectDir()
 	if err != nil {
@@ -75,7 +77,9 @@ func runCheckIntent(c *runtimeCtx) error {
 	rep, err := gate.CheckIntent(context.Background(), gate.CheckIntentOptions{
 		Dir:             wd,
 		Home:            c.home,
-		RealHome:        realUserHome(),
+		RealHome:        realUserHomeFor(c.home),
+		AgyPath:         cliAgyPath(c.home),
+		Env:             cliEnvFunc(c.home),
 		Intent:          o.intent,
 		IntentFile:      o.intentFile,
 		PlanID:          o.plan,
@@ -129,13 +133,13 @@ func readTurnIntentForCLI(home string) func(root, convID, planID string) (gate.T
 				return gate.TurnIntentLookup{}, err
 			}
 			if cid := strings.TrimSpace(convID); cid != "" {
-				if v, vErr := readVetIntentFromSearch(root, cid); vErr == nil {
+				if v, vErr := readVetIntentFromSearch(home, root, cid); vErr == nil {
 					res.ConversationID, res.TurnNum, res.PivotFiles = v.ConversationID, v.TurnNum, v.PivotFiles
 				}
 			}
 			return res, nil
 		}
-		return readVetIntentFromSearch(root, convID)
+		return readVetIntentFromSearch(home, root, convID)
 	}
 }
 
@@ -196,7 +200,7 @@ func turnIntentFromRecord(r brain.Record) gate.TurnIntentLookup {
 	return gate.TurnIntentLookup{RawPrompt: title}
 }
 
-func readVetIntentFromSearch(root, convID string) (gate.TurnIntentLookup, error) {
+func readVetIntentFromSearch(home, root, convID string) (gate.TurnIntentLookup, error) {
 	if err := trail.CheckScratchNoSymlinks(root); err != nil {
 		return gate.TurnIntentLookup{}, fmt.Errorf("%w: %v", gate.ErrRefused, err)
 	}
@@ -225,7 +229,7 @@ func readVetIntentFromSearch(root, convID string) (gate.TurnIntentLookup, error)
 		return gate.TurnIntentLookup{}, err
 	}
 	defer db.Close()
-	row, err := selectActionableVetRow(db, convID)
+	row, err := selectActionableVetRow(db, home, convID)
 	if err != nil || row == nil {
 		return gate.TurnIntentLookup{}, err
 	}
@@ -235,8 +239,8 @@ func readVetIntentFromSearch(root, convID string) (gate.TurnIntentLookup, error)
 	}, nil
 }
 
-func selectActionableVetRow(db *sql.DB, convID string) (*vet.HistoryRow, error) {
-	targetConv := resolveCheckIntentConvID(db, convID)
+func selectActionableVetRow(db *sql.DB, home, convID string) (*vet.HistoryRow, error) {
+	targetConv := resolveCheckIntentConvID(db, home, convID)
 	if targetConv == "" {
 		return nil, nil
 	}
@@ -260,12 +264,12 @@ func selectActionableVetRow(db *sql.DB, convID string) (*vet.HistoryRow, error) 
 	return &last, nil
 }
 
-func resolveCheckIntentConvID(db *sql.DB, explicit string) string {
+func resolveCheckIntentConvID(db *sql.DB, home, explicit string) string {
 	if id := strings.TrimSpace(explicit); id != "" {
 		return id
 	}
 	for _, env := range []string{"CONVERSATION_ID", "ANTIGRAVITY_CONVERSATION_ID"} {
-		if id := strings.TrimSpace(os.Getenv(env)); id != "" {
+		if id := strings.TrimSpace(cliEnv(home, env)); id != "" {
 			if row, err := vet.LastHistoryCtx(context.Background(), db, id, 0); err == nil && row != nil {
 				return id
 			}
@@ -294,7 +298,7 @@ func isSkipIntentForAnchor(intent vet.IntentMode) bool {
 
 func emitCheckIntentOutcome(c *runtimeCtx, rep gate.CheckIntentReport, err error) error {
 	if err != nil {
-		return gateErrCode(c.cmd, err)
+		return gateErrCode(c, err)
 	}
 	if checkIntentOptsOf(c).jsonOut {
 		if jerr := writeVerbJSON(c.out, rep); jerr != nil {
@@ -339,4 +343,111 @@ func printCheckIntentText(w io.Writer, rep gate.CheckIntentReport) {
 	if rep.StampPath != "" {
 		fmt.Fprintf(w, "stamp: %s\n", search.Printable(rep.StampPath))
 	}
+}
+
+func realUserHome() string {
+	h, _ := os.UserHomeDir()
+	return strings.TrimSpace(h)
+}
+
+func cliEnvFunc(home string) func(string) string {
+	return func(key string) string { return cliEnv(home, key) }
+}
+
+func realUserHomeFor(home string) string {
+	if ov, ok := cliTestOverrideFor(home); ok && ov.env != nil {
+		if h, exists := ov.env["HOME"]; exists {
+			return strings.TrimSpace(h)
+		}
+	}
+	return realUserHome()
+}
+
+func cliAgyPath(home string) string {
+	ov, ok := cliTestOverrideFor(home)
+	if !ok || ov.env == nil {
+		return ""
+	}
+	pathEnv, exists := ov.env["PATH"]
+	if !exists {
+		return ""
+	}
+	for _, dir := range filepath.SplitList(pathEnv) {
+		if dir == "" {
+			continue
+		}
+		cand := filepath.Join(dir, "agy")
+		if fi, err := os.Stat(cand); err == nil && !fi.IsDir() && fi.Mode()&0o111 != 0 {
+			return cand
+		}
+	}
+	return ""
+}
+
+func gateErrCode(c *runtimeCtx, err error) error {
+	fmt.Fprintln(cliStderr(c.home), search.Printable("fyr "+c.cmd+": "+err.Error()))
+	if errors.Is(err, gate.ErrRefused) {
+		return exitCode(2)
+	}
+	return exitCode(1)
+}
+
+func shortHash(s string, n int) string {
+	if n <= 0 {
+		return ""
+	}
+	return s[:min(len(s), n)]
+}
+
+var (
+	gcNow           = func() time.Time { return time.Now().UTC() }
+	gcEnv           = os.Getenv
+	gcSpawnDetached = cliGCDefaultSpawnDetached
+)
+
+// gcTestHomes holds per-home test overrides keyed by cliHomeKey(home) so
+// parallel GC CLI tests stay isolated without mutating package globals.
+var gcTestHomes sync.Map // cliHomeKey(home) -> gcTestOverride
+
+type gcTestOverride struct {
+	now           func() time.Time
+	env           func(string) string
+	spawnDetached func(home, root string) error
+}
+
+func gcTestOverrideFor(home string) (gcTestOverride, bool) {
+	key := cliHomeKey(home)
+	if key == "" {
+		return gcTestOverride{}, false
+	}
+	if v, ok := gcTestHomes.Load(key); ok {
+		return v.(gcTestOverride), true
+	}
+	return gcTestOverride{}, false
+}
+
+func gcNowFor(home string) func() time.Time {
+	if ov, ok := gcTestOverrideFor(home); ok && ov.now != nil {
+		return ov.now
+	}
+	return gcNow
+}
+
+func gcEnvFor(home, key string) string {
+	if ov, ok := gcTestOverrideFor(home); ok && ov.env != nil {
+		return ov.env(key)
+	}
+	if ov, ok := cliTestOverrideFor(home); ok && ov.env != nil {
+		if val, exists := ov.env[key]; exists {
+			return val
+		}
+	}
+	return gcEnv(key)
+}
+
+func gcSpawnDetachedFor(home, root string) error {
+	if ov, ok := gcTestOverrideFor(home); ok && ov.spawnDetached != nil {
+		return ov.spawnDetached(home, root)
+	}
+	return gcSpawnDetached(home, root)
 }

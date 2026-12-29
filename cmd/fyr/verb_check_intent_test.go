@@ -37,11 +37,11 @@ func writeIntentJudgeStub(t *testing.T, binDir, body string) {
 }
 
 func TestVerbCheckIntentExitsJSONTextCacheAndGuards(t *testing.T) {
+	t.Parallel()
 	repo := initCLITestRepo(t)
 	home := t.TempDir()
 	binDir := t.TempDir()
-	setTestHomeWithAuth(t, home, true)
-	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	stageParallelAuthHome(t, home, true, binDir)
 
 	writeCLITestFile(t, filepath.Join(repo, "main.go"), "package main\n\nfunc Sub(a, b int) int { return a - b }\n\nfunc main() {}\n")
 
@@ -157,7 +157,7 @@ func TestVerbCheckIntentExitsJSONTextCacheAndGuards(t *testing.T) {
 	}
 
 	noAuthHome := t.TempDir()
-	setTestHomeWithAuth(t, noAuthHome, false)
+	stageParallelAuthHome(t, noAuthHome, false, binDir)
 	if o, e, c := runCLIWithErr("check-intent", "--home", noAuthHome, "--dir", repo, "--intent", "Implement Sub", "--force"); c != 2 || !strings.Contains(e, "OAuth") {
 		t.Errorf("missing OAuth: exit=%d, want 2; out=%q err=%q", c, o, e)
 	}
@@ -172,11 +172,11 @@ func TestVerbCheckIntentRealHomeGuard(t *testing.T) {
 }
 
 func TestVerbCheckIntentSearchAndBrainLookups(t *testing.T) {
+	t.Parallel()
 	repo := initCLITestRepo(t)
 	home := t.TempDir()
 	binDir := t.TempDir()
-	setTestHomeWithAuth(t, home, true)
-	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	stageParallelAuthHome(t, home, true, binDir)
 
 	if err := search.Index(search.Options{Dir: repo, Home: home}, io.Discard); err != nil {
 		t.Fatalf("search.Index: %v", err)
@@ -252,11 +252,11 @@ printf '{"verdict":"BLOCKED","confidence":"low","summary":"unexpected prompt anc
 }
 
 func TestVerbCheckIntentDeprecatedTierAndPolicyRefusal(t *testing.T) {
+	t.Parallel()
 	repo := initCLITestRepo(t)
 	home := t.TempDir()
 	binDir := t.TempDir()
-	setTestHomeWithAuth(t, home, true)
-	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	stageParallelAuthHome(t, home, true, binDir)
 
 	writeCLITestFile(t, filepath.Join(repo, "main.go"), "package main\n\nfunc Sub(a, b int) int { return a - b }\n\nfunc main() {}\n")
 	writeIntentJudgeStub(t, binDir, `printf '{"verdict":"ALIGNED","confidence":"high","summary":"ok","drifts":[],"course_correction":""}\n'; exit 0`)

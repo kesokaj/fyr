@@ -366,9 +366,10 @@ func cliContRunSpawn(c *runtimeCtx, co *continueOpts) error {
 		AllowDirty:    co.allowDirty,
 		ArchiveParent: co.archiveParent,
 		DryRun:        co.dryRun,
+		Getenv:        cliEnvFunc(c.home),
 	}
 	if strings.TrimSpace(co.handoff) == "" && strings.TrimSpace(co.promptFile) == "" {
-		prompt, failExit, failCode, rerr := cliContReadStdin()
+		prompt, failExit, failCode, rerr := cliContReadStdin(c.home)
 		if rerr != nil {
 			failRes := gate.SpawnResult{OK: false, ExitCode: failExit, Code: failCode, Message: rerr.Error()}
 			return cliContFinishSpawn(c, co, failRes, rerr)
@@ -379,8 +380,8 @@ func cliContRunSpawn(c *runtimeCtx, co *continueOpts) error {
 	return cliContFinishSpawn(c, co, res, err)
 }
 
-func cliContReadStdin() (string, int, string, error) {
-	r, ok := peekCloseStdin(stdin)
+func cliContReadStdin(home string) (string, int, string, error) {
+	r, ok := peekCloseStdin(cliStdin(home))
 	if !ok {
 		return "", 0, "", nil
 	}
@@ -406,7 +407,7 @@ func cliContSpawnExit(res gate.SpawnResult, err error) int {
 
 func cliContFinishSpawn(c *runtimeCtx, co *continueOpts, res gate.SpawnResult, err error) error {
 	if res.Redacted {
-		fmt.Fprintln(stderr, "fyr continue spawn: redacted sensitive pattern(s) before creating conversation")
+		fmt.Fprintln(cliStderr(c.home), "fyr continue spawn: redacted sensitive pattern(s) before creating conversation")
 	}
 	if co.jsonOut {
 		if jerr := writeVerbJSON(c.out, res); jerr != nil {

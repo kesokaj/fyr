@@ -78,10 +78,34 @@ func seedRecentWorkerSessionT(t *testing.T, home, repo, model, sessID string) {
 	}
 }
 
+func stageParallelAuthHome(t *testing.T, home string, stageAuth bool, binDir string) {
+	t.Helper()
+	if stageAuth {
+		p := filepath.Join(home, filepath.FromSlash(iso.TokenRel))
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatalf("mkdir auth dir: %v", err)
+		}
+		if err := os.WriteFile(p, []byte("cli-test-auth\n"), 0o600); err != nil {
+			t.Fatalf("write auth file: %v", err)
+		}
+	}
+	restore := withCLITestOverride(home, func(ov *cliTestOverride) {
+		env := make(map[string]string, len(ov.env)+2)
+		for k, v := range ov.env {
+			env[k] = v
+		}
+		env["HOME"] = home
+		if binDir != "" {
+			env["PATH"] = binDir + string(os.PathListSeparator) + os.Getenv("PATH")
+		}
+		ov.env = env
+	})
+	t.Cleanup(restore)
+}
+
 func TestJudgePanelCLIInvalidFlags(t *testing.T) {
+	t.Parallel()
 	repo := initCLITestRepo(t)
-	home := t.TempDir()
-	setTestHomeWithAuth(t, home, true)
 	commitBranchFilesT(t, repo, "feat-flags", map[string]string{
 		"f.go": "package main\n\nfunc fVal() int { return 1 }\n",
 	})
@@ -108,8 +132,13 @@ func TestJudgePanelCLIInvalidFlags(t *testing.T) {
 	}
 
 	for _, verb := range []string{"gate", "land"} {
+		verb := verb
 		for _, tc := range cases {
+			tc := tc
 			t.Run(verb+"/"+tc.name, func(t *testing.T) {
+				t.Parallel()
+				home := t.TempDir()
+				stageParallelAuthHome(t, home, true, "")
 				full := append([]string{verb, "feat-flags", "--home", home, "--dir", repo}, tc.args...)
 				outStr, errStr, code := runCLIWithErr(full...)
 				if code != 2 || !strings.Contains(outStr, tc.wantSub) {
@@ -121,10 +150,10 @@ func TestJudgePanelCLIInvalidFlags(t *testing.T) {
 }
 
 func TestJudgePanelCLIGoldenPathAndMetricsAttribution(t *testing.T) {
+	t.Parallel()
 	repo := initCLITestRepo(t)
 	home, binDir := t.TempDir(), t.TempDir()
-	setTestHomeWithAuth(t, home, true)
-	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	stageParallelAuthHome(t, home, true, binDir)
 	seedRecentWorkerSessionT(t, home, repo, "inferred-worker-model", "inferred-sess-1")
 
 	commitBranchFilesT(t, repo, "feat-panel", map[string]string{
@@ -210,8 +239,7 @@ func TestJudgePanelCLIGoldenPathAndMetricsAttribution(t *testing.T) {
 func TestJudgePanelCLIDisagreementEscalation(t *testing.T) {
 	repo := initCLITestRepo(t)
 	home, binDir := t.TempDir(), t.TempDir()
-	setTestHomeWithAuth(t, home, true)
-	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	stageParallelAuthHome(t, home, true, binDir)
 
 	commitBranchFilesT(t, repo, "feat-escalate", map[string]string{
 		"esc.go": "package main\n\nfunc escVal() int { return 42 }\n",
@@ -374,6 +402,7 @@ func TestJudgePanelPrintGateText(t *testing.T) {
 }
 
 func TestJudgePanelRecordVerdictAttributionGuard(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	repo := initCLITestRepo(t)
 	seedRecentWorkerSessionT(t, home, repo, "inferred-worker", "inferred-sess")

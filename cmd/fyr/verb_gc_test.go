@@ -21,9 +21,121 @@ func runGCCmd(t *testing.T, args ...string) (string, int) {
 	return out.String(), exitOf(err)
 }
 
+func withGCTestOverride(t *testing.T, home string, mutate func(*gcTestOverride)) {
+	t.Helper()
+	key := cliHomeKey(home)
+	if key == "" {
+		return
+	}
+	prev, hadPrev := gcTestHomes.Load(key)
+	var ov gcTestOverride
+	if hadPrev {
+		ov = prev.(gcTestOverride)
+	}
+	mutate(&ov)
+	gcTestHomes.Store(key, ov)
+	t.Cleanup(func() {
+		if hadPrev {
+			gcTestHomes.Store(key, prev)
+		} else {
+			gcTestHomes.Delete(key)
+		}
+	})
+}
+
+func TestGCHomeOverrideParallelSeam(t *testing.T) {
+	t.Parallel()
+
+	t.Run("unset home falls back cleanly", func(t *testing.T) {
+		t.Parallel()
+		home := t.TempDir()
+		if _, ok := gcTestOverrideFor(home); ok {
+			t.Fatalf("unexpected override for fresh home %s", home)
+		}
+		if _, ok := gcTestOverrideFor(""); ok {
+			t.Fatal("unexpected override for empty home")
+		}
+		if got := gcNowFor(home)(); got.IsZero() {
+			t.Error("gcNowFor(unset)() returned zero time")
+		}
+		if got := gcEnvFor(home, "PATH"); got != os.Getenv("PATH") {
+			t.Errorf("gcEnvFor(unset, PATH) = %q, want os.Getenv(PATH)", got)
+		}
+		if got := gcEnvFor("", "PATH"); got != os.Getenv("PATH") {
+			t.Errorf("gcEnvFor(empty, PATH) = %q, want os.Getenv(PATH)", got)
+		}
+		// Unset home falls back to global gcSpawnDetached (no-op in TestMain).
+		if err := gcSpawnDetachedFor(home, ""); err != nil {
+			t.Errorf("gcSpawnDetachedFor(unset) err = %v", err)
+		}
+	})
+
+	t.Run("concurrent isolated overrides do not leak across homes", func(t *testing.T) {
+		t.Parallel()
+		for i := range 8 {
+			i := i
+			t.Run(strings.Repeat("g", i+1), func(t *testing.T) {
+				t.Parallel()
+				assertIsolatedGCOverride(t, i)
+			})
+		}
+	})
+}
+
+func assertIsolatedGCOverride(t *testing.T, idx int) {
+	t.Helper()
+	home := t.TempDir()
+	sibling := t.TempDir()
+	wantNow := time.Date(2026, 12, 1+idx, 10, idx, 0, 0, time.UTC)
+	wantConv := "conv-gc-seam-" + filepath.Base(home)
+	var gotSpawnHome, gotSpawnRoot string
+
+	withGCTestOverride(t, home, func(ov *gcTestOverride) {
+		ov.now = func() time.Time { return wantNow }
+		ov.env = func(k string) string {
+			switch k {
+			case convEnvConvID:
+				return wantConv
+			case "PATH":
+				return ""
+			default:
+				return ""
+			}
+		}
+		ov.spawnDetached = func(h, r string) error {
+			gotSpawnHome, gotSpawnRoot = h, r
+			return nil
+		}
+	})
+
+	alias := filepath.Join(home, ".", filepath.Base(home), "..")
+	if got := gcNowFor(alias)(); !got.Equal(wantNow) {
+		t.Fatalf("gcNowFor(alias) = %v, want %v", got, wantNow)
+	}
+	if got := gcEnvFor(alias, convEnvConvID); got != wantConv {
+		t.Fatalf("gcEnvFor(alias, convID) = %q, want %q", got, wantConv)
+	}
+	if got := gcEnvFor(alias, "PATH"); got != "" {
+		t.Fatalf("gcEnvFor(alias, PATH) = %q, want empty override", got)
+	}
+	if err := gcSpawnDetachedFor(alias, "/repo/x"); err != nil {
+		t.Fatalf("gcSpawnDetachedFor(alias) err = %v", err)
+	}
+	if gotSpawnHome != alias || gotSpawnRoot != "/repo/x" {
+		t.Fatalf("spawn args = (%q, %q), want (%q, /repo/x)", gotSpawnHome, gotSpawnRoot, alias)
+	}
+	// Sibling home without override must not observe this home's override.
+	if _, ok := gcTestOverrideFor(sibling); ok {
+		t.Fatalf("override leaked to sibling home %s", sibling)
+	}
+	if got := gcEnvFor(sibling, convEnvConvID); got == wantConv {
+		t.Fatalf("env override leaked to sibling home: %q", got)
+	}
+}
+
 func makeGCScratchRepo(t *testing.T) (string, string) {
 	t.Helper()
-	repo := recordRepo(t)
+	repo := recordRepoDir(t)
 	home := t.TempDir()
 	scratch := filepath.Join(repo, ".agents", "scratch")
 	if err := os.MkdirAll(scratch, 0o755); err != nil {
@@ -50,6 +162,7 @@ func backdateTree(t *testing.T, root string, ts time.Time) {
 }
 
 func TestGCOnOffConfigAndCorruptRecovery(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 
 	// Dry-run writes nothing.
@@ -102,6 +215,7 @@ func TestGCOnOffConfigAndCorruptRecovery(t *testing.T) {
 }
 
 func TestGCMarkKeepRunAndJSON(t *testing.T) {
+	t.Parallel()
 	repo, home := makeGCScratchRepo(t)
 	scratch := filepath.Join(repo, ".agents", "scratch")
 	oldTS := time.Now().UTC().Add(-48 * time.Hour)
@@ -244,6 +358,7 @@ func TestGCMarkKeepRunAndJSON(t *testing.T) {
 }
 
 func TestGCFromHookSafetyAndFailOpen(t *testing.T) {
+	t.Parallel()
 	repo, home := makeGCScratchRepo(t)
 
 	// Unsafe combinations exit 2.
@@ -276,7 +391,14 @@ func TestGCFromHookSafetyAndFailOpen(t *testing.T) {
 	if err := gc.SaveConfig(home, gc.DefaultConfig()); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv(gc.EnvNoAutoGC, "1")
+	withGCTestOverride(t, home, func(ov *gcTestOverride) {
+		ov.env = func(k string) string {
+			if k == gc.EnvNoAutoGC {
+				return "1"
+			}
+			return os.Getenv(k)
+		}
+	})
 	out, c := runGCCmd(t, "gc", "run", "--from-hook", "--scope", "project", "--home", home, "--dir", repo)
 	if c != 0 || !strings.Contains(out, "skipped") {
 		t.Errorf("--from-hook with kill switch: exit %d\n%s", c, out)
@@ -284,6 +406,7 @@ func TestGCFromHookSafetyAndFailOpen(t *testing.T) {
 }
 
 func TestGCAdoptAndLogSubcommands(t *testing.T) {
+	t.Parallel()
 	repo, home := makeGCScratchRepo(t)
 	scratch := filepath.Join(repo, ".agents", "scratch")
 	relDir := filepath.Join(scratch, "release-v1.0.0")
@@ -367,6 +490,7 @@ func TestGCAdoptAndLogSubcommands(t *testing.T) {
 }
 
 func TestGCDBScopeCompactAndWAL(t *testing.T) {
+	t.Parallel()
 	repo, home := makeGCScratchRepo(t)
 	if out, c := runGCCmd(t, "index", "--home", home, "--dir", repo); c != 0 {
 		t.Fatalf("index exit %d:\n%s", c, out)
@@ -460,16 +584,24 @@ func TestGCStatusAndUninstallPreservation(t *testing.T) {
 }
 
 func TestSessionStartGCSpawner(t *testing.T) {
+	t.Parallel()
 	repo, home := makeGCScratchRepo(t)
 	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
 
 	var spawns [][2]string
-	origSpawn := gcSpawnDetached
-	gcSpawnDetached = func(h, r string) error {
-		spawns = append(spawns, [2]string{h, r})
-		return nil
-	}
-	t.Cleanup(func() { gcSpawnDetached = origSpawn })
+	noAutoGC := ""
+	withGCTestOverride(t, home, func(ov *gcTestOverride) {
+		ov.spawnDetached = func(h, r string) error {
+			spawns = append(spawns, [2]string{h, r})
+			return nil
+		}
+		ov.env = func(k string) string {
+			if k == gc.EnvNoAutoGC {
+				return noAutoGC
+			}
+			return os.Getenv(k)
+		}
+	})
 
 	// First call spawns detached child and stamps LastAttempt.
 	if got := sessionStartGC(context.Background(), home, repo, now); got != "" {
@@ -496,14 +628,14 @@ func TestSessionStartGCSpawner(t *testing.T) {
 	if len(spawns) != 1 {
 		t.Fatalf("cancelled ctx spawned: %d", len(spawns))
 	}
-	t.Setenv(gc.EnvNoAutoGC, "1")
+	noAutoGC = "1"
 	_ = sessionStartGC(context.Background(), home, repo, now.Add(25*time.Hour))
 	if len(spawns) != 1 {
 		t.Fatalf("kill switch spawned: %d", len(spawns))
 	}
 
 	// With kill switch cleared but gc.lock held -> no spawn.
-	t.Setenv(gc.EnvNoAutoGC, "")
+	noAutoGC = ""
 	unlock, held, err := gc.AcquireLock(home)
 	if err != nil || held {
 		t.Fatalf("AcquireLock: held=%v err=%v", held, err)
@@ -522,6 +654,7 @@ func TestSessionStartGCSpawner(t *testing.T) {
 }
 
 func TestGCMarkProtectionDryRunParityAndJSONContracts(t *testing.T) {
+	t.Parallel()
 	repo, home := makeGCScratchRepo(t)
 	scratch := filepath.Join(repo, ".agents", "scratch")
 	autoSub := filepath.Join(home, harness.StateDir, "auto", "sub")
@@ -592,13 +725,13 @@ func TestGCMarkProtectionDryRunParityAndJSONContracts(t *testing.T) {
 }
 
 func TestGCMarkRefusesRealHomeProtectedWhenScratchHomePassed(t *testing.T) {
+	t.Parallel()
 	fakeRealHome := t.TempDir()
-	t.Setenv("HOME", fakeRealHome)
-	origAccountHome := accountHomeDir
-	accountHomeDir = func() (string, error) { return fakeRealHome, nil }
-	t.Cleanup(func() { accountHomeDir = origAccountHome })
-
 	repo, scratchHome := makeGCScratchRepo(t)
+	setEvalTestOverride(t, scratchHome, evalTestOverride{
+		accountHomeDir: func() (string, error) { return fakeRealHome, nil },
+		env:            map[string]string{"HOME": fakeRealHome},
+	})
 	realAutoSub := filepath.Join(fakeRealHome, harness.StateDir, "auto")
 	realCfg := filepath.Dir(filepath.Join(fakeRealHome, harness.StateDir))
 	if err := os.MkdirAll(realAutoSub, 0o700); err != nil {

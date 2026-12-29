@@ -22,6 +22,7 @@ func initCLINonGoRepo(t *testing.T) string {
 }
 
 func TestCLIVerifyMultiStackAndTestFlag(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	repo := initCLINonGoRepo(t)
 
@@ -71,6 +72,7 @@ func TestCLIVerifyMultiStackAndTestFlag(t *testing.T) {
 }
 
 func TestCLIVerifyIfFresh(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	repo := initCLINonGoRepo(t)
 

@@ -135,7 +135,8 @@ func runGate(c *runtimeCtx) error {
 		return err
 	}
 	rep, err := gate.Gate(context.Background(), gate.GateOptions{
-		Dir: wd, Target: c.fs.Arg(0), Base: o.base, Home: c.home, RealHome: realUserHome(),
+		Dir: wd, Target: c.fs.Arg(0), Base: o.base, Home: c.home, RealHome: realUserHomeFor(c.home),
+		AgyPath: cliAgyPath(c.home), Env: cliEnvFunc(c.home),
 		Lease: o.lease, LeaseFile: o.leaseFile, MaxFiles: o.maxFiles, MaxLines: o.maxLines,
 		Judge: o.judge, JudgeModel: o.judgeModel, JudgePanel: o.judgePanel,
 		PanelConsensus: strings.TrimSpace(o.panelConsensus), JudgeModels: judgeModels,
@@ -151,7 +152,7 @@ func runLand(c *runtimeCtx) error {
 		return err
 	}
 	rep, err := gate.Land(context.Background(), gate.LandOptions{
-		Dir: wd, Branch: c.fs.Arg(0), Message: o.landMessage, Home: c.home, RealHome: realUserHome(),
+		Dir: wd, Branch: c.fs.Arg(0), Message: o.landMessage, Home: c.home, RealHome: realUserHomeFor(c.home),
 		Vocab: vocabulary(), Timeout: o.timeout, Lease: o.lease, LeaseFile: o.leaseFile,
 		MaxFiles: o.maxFiles, MaxLines: o.maxLines, Judge: o.judge, JudgeModel: o.judgeModel,
 		JudgePanel: o.judgePanel, PanelConsensus: strings.TrimSpace(o.panelConsensus), JudgeModels: judgeModels,
@@ -159,11 +160,6 @@ func runLand(c *runtimeCtx) error {
 		RecordVerdict: recordGateJudgeVerdict(c.home),
 	})
 	return emitGateOutcome(c, rep, rep.MainRoot != "", err, printLandText)
-}
-
-func realUserHome() string {
-	h, _ := os.UserHomeDir()
-	return strings.TrimSpace(h)
 }
 
 func validateGatePanelFlags(out io.Writer, verb string, o *gateOpts) ([]string, error) {
@@ -244,18 +240,18 @@ func runClose(c *runtimeCtx) error {
 	}
 	bodyText, err := readCloseBody(c)
 	if err != nil {
-		return gateErrCode(c.cmd, err)
+		return gateErrCode(c, err)
 	}
 	if err := brain.PreflightSyncRepoTodoAndLog(wd); err != nil {
-		return gateErrCode(c.cmd, err)
+		return gateErrCode(c, err)
 	}
-	rep, err := gate.Close(context.Background(), gate.CloseOptions{Dir: wd, Home: c.home, ID: o.closeID, Title: o.closeTitle, Body: bodyText, ConvID: strings.TrimSpace(os.Getenv(convEnvConvID))})
+	rep, err := gate.Close(context.Background(), gate.CloseOptions{Dir: wd, Home: c.home, ID: o.closeID, Title: o.closeTitle, Body: bodyText, ConvID: strings.TrimSpace(cliEnv(c.home, convEnvConvID))})
 	if err != nil {
-		return gateErrCode(c.cmd, err)
+		return gateErrCode(c, err)
 	}
-	warnRedactable(o.closeID, o.closeTitle, bodyText)
+	warnRedactableTo(cliStderr(c.home), o.closeID, o.closeTitle, bodyText)
 	if err := cliTodoSyncAfterClose(c, wd, rep); err != nil {
-		fmt.Fprintln(stderr, search.Printable("fyr "+c.cmd+": warning: "+err.Error()))
+		fmt.Fprintln(cliStderr(c.home), search.Printable("fyr "+c.cmd+": warning: "+err.Error()))
 	}
 	search.RefreshIndexCleanTree(wd, c.home)
 	if o.jsonOut {
@@ -272,12 +268,12 @@ func readCloseBody(c *runtimeCtx) (string, error) {
 	cleanup, err := func() {}, error(nil)
 	if !bodySet {
 		var ok bool
-		r, ok = peekCloseStdin(stdin)
+		r, ok = peekCloseStdin(cliStdin(c.home))
 		if !ok {
 			return "", fmt.Errorf("%w: no body on stdin; pass --body-file <file> or pipe a handoff body on stdin", gate.ErrRefused)
 		}
 	} else {
-		r, cleanup, err = openBodyReader(gateOptsOf(c).closeBodyFile, true)
+		r, cleanup, err = openBodyReaderFor(c.home, gateOptsOf(c).closeBodyFile, true)
 		if err != nil {
 			if brain.IsRefusal(err) || brain.IsUsage(err) {
 				return "", fmt.Errorf("%w: %v", gate.ErrRefused, err)
@@ -384,28 +380,13 @@ func emitGateOutcome[T any](c *runtimeCtx, rep T, hasReport bool, err error, pri
 		}
 		return nil
 	}
-	return gateErrCode(c.cmd, err)
-}
-
-func gateErrCode(verb string, err error) error {
-	fmt.Fprintln(stderr, search.Printable("fyr "+verb+": "+err.Error()))
-	if errors.Is(err, gate.ErrRefused) {
-		return exitCode(2)
-	}
-	return exitCode(1)
+	return gateErrCode(c, err)
 }
 
 func writeJSONLine(w io.Writer, v any) error {
 	enc := json.NewEncoder(w)
 	enc.SetIndent("", "  ")
 	return enc.Encode(v)
-}
-
-func shortHash(s string, n int) string {
-	if n <= 0 {
-		return ""
-	}
-	return s[:min(len(s), n)]
 }
 
 func printVerifyText(w io.Writer, rep gate.VerifyReport) {
@@ -566,7 +547,7 @@ func checkpointValidateSubFlags(c *runtimeCtx, co *checkpointOpts, given map[str
 
 func emitCheckpointOutcome(c *runtimeCtx, jsonOut bool, rep gate.CheckpointResult, err error) error {
 	if err != nil {
-		return gateErrCode(c.cmd, err)
+		return gateErrCode(c, err)
 	}
 	if jsonOut {
 		return writeVerbJSON(c.out, rep)

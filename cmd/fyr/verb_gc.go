@@ -18,12 +18,6 @@ import (
 	"github.com/kesokaj/fyr/internal/trail"
 )
 
-var (
-	gcNow           = func() time.Time { return time.Now().UTC() }
-	gcEnv           = os.Getenv
-	gcSpawnDetached = cliGCDefaultSpawnDetached
-)
-
 type gcStringSlice []string
 
 func (s *gcStringSlice) String() string     { return strings.Join(*s, ",") }
@@ -286,6 +280,10 @@ func cliGCRun(c *runtimeCtx, o *gcOpts, given map[string]bool) error {
 	if err != nil {
 		return cliGCScopeArgErr(c, o, "run", o.fromHook, err)
 	}
+	if o.fromHook && gcEnvFor(c.home, gc.EnvNoAutoGC) == "1" {
+		rep := gc.Report{DryRun: o.dryRun, Skipped: true, SkipReason: gc.EnvNoAutoGC + "=1"}
+		return cliGCFinishReport(c, o, "run", rep, gc.FormatReport(rep), true, true, nil)
+	}
 	ctx := context.Background()
 	if o.fromHook {
 		var cancel context.CancelFunc
@@ -295,8 +293,8 @@ func cliGCRun(c *runtimeCtx, o *gcOpts, given map[string]bool) error {
 	rep, err := gc.Run(ctx, gc.Options{
 		Home: c.home, RepoRoot: repoRoot, Scopes: scopes, EvalHomes: evalHomes,
 		DryRun: o.dryRun, Force: o.force, FromHook: o.fromHook, Vacuum: o.vacuum,
-		KeepEvalRuns: keepPtr, MaxAge: maxAgePtr, ActiveConvID: strings.TrimSpace(gcEnv(convEnvConvID)),
-		Now: gcNow, CompactDB: cliGCCompactDB, CheckpointWAL: cliGCCheckpointWAL,
+		KeepEvalRuns: keepPtr, MaxAge: maxAgePtr, ActiveConvID: strings.TrimSpace(gcEnvFor(c.home, convEnvConvID)),
+		Now: gcNowFor(c.home), CompactDB: cliGCCompactDB, CheckpointWAL: cliGCCheckpointWAL,
 	})
 	return cliGCFinishReport(c, o, "run", rep, gc.FormatReport(rep), len(rep.Errors) == 0, o.fromHook, err)
 }
@@ -352,7 +350,7 @@ func cliGCStatus(c *runtimeCtx, o *gcOpts) error {
 	if err != nil {
 		return cliGCScopeArgErr(c, o, "status", false, err)
 	}
-	rep := gc.Status(c.home, repoRoot, evalHomes, gcNow())
+	rep := gc.Status(c.home, repoRoot, evalHomes, gcNowFor(c.home)())
 	if jerr := cliGCOutput(c, o.jsonOut, gc.FormatStatus(rep), rep); jerr != nil {
 		return jerr
 	}
@@ -441,7 +439,7 @@ func cliGCMark(c *runtimeCtx, o *gcOpts, targets []string, given map[string]bool
 	if err != nil {
 		return err
 	}
-	nowStr, items := gcNow().UTC().Format(time.RFC3339), make([]gcMarkItem, 0, len(plan))
+	nowStr, items := gcNowFor(c.home)().UTC().Format(time.RFC3339), make([]gcMarkItem, 0, len(plan))
 	var errs, lines []string
 	for _, t := range plan {
 		item, merr := cliGCExecuteMarkTarget(o, t, repoRoot, ttl, producer, mode, nowStr)
@@ -515,7 +513,7 @@ func cliGCCheckMarkDirHomes(abs, repoRoot, home string) error {
 	if err := gc.CheckMarkDirTarget(abs, repoRoot, home); err != nil {
 		return err
 	}
-	for _, rh := range realHomes() {
+	for _, rh := range realHomesFor(home) {
 		if rh == "" || trail.SameDir(rh, home) {
 			continue
 		}
@@ -587,7 +585,7 @@ func cliGCAdopt(c *runtimeCtx, o *gcOpts) error {
 	}
 	rep, err := gc.Adopt(context.Background(), gc.AdoptOptions{
 		Home: c.home, RepoRoot: repoRoot, Scopes: scopes, EvalHomes: evalHomes,
-		DryRun: o.dryRun, ActiveConvID: strings.TrimSpace(gcEnv(convEnvConvID)), Now: gcNow,
+		DryRun: o.dryRun, ActiveConvID: strings.TrimSpace(gcEnvFor(c.home, convEnvConvID)), Now: gcNowFor(c.home),
 	})
 	return cliGCFinishReport(c, o, "adopt", rep, gc.FormatAdopt(rep), len(rep.Errors) == 0, false, err)
 }
@@ -644,7 +642,7 @@ func cliGCDefaultSpawnDetached(home, root string) error {
 }
 
 func sessionStartGC(ctx context.Context, home, root string, now time.Time) string {
-	if (ctx != nil && ctx.Err() != nil) || strings.TrimSpace(home) == "" {
+	if (ctx != nil && ctx.Err() != nil) || strings.TrimSpace(home) == "" || gcEnvFor(home, gc.EnvNoAutoGC) == "1" {
 		return ""
 	}
 	if _, ok := gc.ShouldRunFromHook(home, root, now); !ok || gc.AutoLockHeld(home) {
@@ -660,6 +658,6 @@ func sessionStartGC(ctx context.Context, home, root string, now time.Time) strin
 	}
 	unlock()
 	// Fail-open: hook startup must never fail or block the session if detached GC spawn fails.
-	_ = gcSpawnDetached(home, root)
+	_ = gcSpawnDetachedFor(home, root)
 	return ""
 }

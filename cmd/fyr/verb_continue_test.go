@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -131,32 +132,55 @@ func seedContinueHandoff(t *testing.T, home, repo, title, kickoff string) string
 
 func runContinueCmd(t *testing.T, args ...string) (string, string, int) {
 	t.Helper()
-	var out, errBuf bytes.Buffer
-	origStderr := stderr
-	stderr = &errBuf
-	defer func() { stderr = origStderr }()
-	err := run(args, &out)
-	return out.String(), errBuf.String(), exitOf(err)
+	return runCLIWithErr(args...)
 }
 
-func clearContinueWorkerEnv(t *testing.T) {
+func withContinueEnv(t *testing.T, home string, kv map[string]string) {
 	t.Helper()
-	t.Setenv(harness.ChildEnv, "")
-	t.Setenv("FYR_EVAL_MODEL", "")
+	restore := withCLITestOverride(home, func(ov *cliTestOverride) {
+		env := make(map[string]string, len(ov.env)+len(kv))
+		for k, v := range ov.env {
+			env[k] = v
+		}
+		for k, v := range kv {
+			env[k] = v
+		}
+		ov.env = env
+	})
+	t.Cleanup(restore)
 }
 
-func setContinueLSEnv(t *testing.T, addr, csrfMarker, projectID, convID string) {
+func setContinueStdin(t *testing.T, home string, r io.Reader) {
 	t.Helper()
-	t.Setenv(contTestEnvLSAddr, addr)
-	t.Setenv(contTestEnvCSRFName, csrfMarker)
-	t.Setenv(contTestEnvProjectID, projectID)
-	t.Setenv(contTestEnvConvID, convID)
-	t.Setenv(contTestEnvEnvID, "")
+	restore := withCLITestOverride(home, func(ov *cliTestOverride) {
+		ov.stdin = r
+	})
+	t.Cleanup(restore)
+}
+
+func clearContinueWorkerEnvForHome(t *testing.T, home string) {
+	t.Helper()
+	withContinueEnv(t, home, map[string]string{
+		harness.ChildEnv: "",
+		"FYR_EVAL_MODEL": "",
+	})
+}
+
+func setContinueLSEnvForHome(t *testing.T, home, addr, csrfMarker, projectID, convID string) {
+	t.Helper()
+	withContinueEnv(t, home, map[string]string{
+		contTestEnvLSAddr:    addr,
+		contTestEnvCSRFName:  csrfMarker,
+		contTestEnvProjectID: projectID,
+		contTestEnvConvID:    convID,
+		contTestEnvEnvID:     "",
+	})
 }
 
 func TestContinueOnOffStatusLifecycleAndFlags(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
-	repo := checkRepo(t, map[string]string{"README.md": "# demo\n"})
+	repo := checkRepoDir(t, map[string]string{"README.md": "# demo\n"})
 
 	// Initial status is off (default).
 	out, _, code := runContinueCmd(t, "continue", "status", "--dir", repo, "--home", home)
@@ -266,9 +290,10 @@ func TestContinueOnOffStatusLifecycleAndFlags(t *testing.T) {
 }
 
 func TestContinueSpawnExitCodesAndMockLS(t *testing.T) {
-	clearContinueWorkerEnv(t)
+	t.Parallel()
 	home := t.TempDir()
-	repo := checkRepo(t, map[string]string{"README.md": "# demo\n"})
+	clearContinueWorkerEnvForHome(t, home)
+	repo := checkRepoDir(t, map[string]string{"README.md": "# demo\n"})
 	seedContinueCatalog(t, home)
 
 	csrfMarker := "csrf-cli-val-123"
@@ -276,15 +301,14 @@ func TestContinueSpawnExitCodesAndMockLS(t *testing.T) {
 	lsAddr := strings.TrimPrefix(srv.URL, "http://")
 
 	// Empty stdin helper so bare spawn doesn't read test runner stdin.
-	origIn := stdin
-	stdin = strings.NewReader("")
-	t.Cleanup(func() { stdin = origIn })
+	setContinueStdin(t, home, strings.NewReader(""))
 
 	// Exit 2: bare spawn with no input (text & JSON).
 	out, _, code := runContinueCmd(t, "continue", "spawn", "--dir", repo, "--home", home)
 	if code != 2 || !strings.Contains(out, "spawn requires one input") {
 		t.Fatalf("bare spawn text: exit=%d want 2\nout=%s", code, out)
 	}
+	setContinueStdin(t, home, strings.NewReader(""))
 	out, _, code = runContinueCmd(t, "continue", "spawn", "--json", "--dir", repo, "--home", home)
 	var res gate.SpawnResult
 	if code != 2 || json.Unmarshal([]byte(out), &res) != nil || res.Code != gate.SpawnCodeUsage || res.ExitCode != 2 {
@@ -294,7 +318,7 @@ func TestContinueSpawnExitCodesAndMockLS(t *testing.T) {
 	handoffID := seedContinueHandoff(t, home, repo, "Phase 2 Kickoff", "Continue Phase 2 of PLAN-2026-12-14-1525-demo.")
 
 	// Exit 3 (disabled): toggle is off.
-	setContinueLSEnv(t, lsAddr, csrfMarker, "proj-cli-1", "conv-parent-0001")
+	setContinueLSEnvForHome(t, home, lsAddr, csrfMarker, "proj-cli-1", "conv-parent-0001")
 	out, _, code = runContinueCmd(t, "continue", "spawn", "--handoff", handoffID, "--json", "--dir", repo, "--home", home)
 	if code != 3 || json.Unmarshal([]byte(out), &res) != nil || res.Code != gate.SpawnCodeDisabled || !res.FallbackManual {
 		t.Fatalf("disabled spawn: exit=%d res=%+v\nout=%s", code, res, out)
@@ -306,21 +330,21 @@ func TestContinueSpawnExitCodesAndMockLS(t *testing.T) {
 	}
 
 	// Exit 3 (missing_env): unset LS address.
-	t.Setenv(contTestEnvLSAddr, "")
+	withContinueEnv(t, home, map[string]string{contTestEnvLSAddr: ""})
 	out, _, code = runContinueCmd(t, "continue", "spawn", "--handoff", handoffID, "--json", "--dir", repo, "--home", home)
 	if code != 3 || json.Unmarshal([]byte(out), &res) != nil || res.Code != gate.SpawnCodeMissingEnv || !res.FallbackManual {
 		t.Fatalf("missing_env spawn: exit=%d res=%+v\nout=%s", code, res, out)
 	}
 
 	// Exit 2 (usage): non-loopback LS address.
-	setContinueLSEnv(t, "192.0.2.10:8080", csrfMarker, "proj-cli-1", "conv-parent-0001")
+	setContinueLSEnvForHome(t, home, "192.0.2.10:8080", csrfMarker, "proj-cli-1", "conv-parent-0001")
 	out, _, code = runContinueCmd(t, "continue", "spawn", "--handoff", handoffID, "--json", "--dir", repo, "--home", home)
 	if code != 2 || json.Unmarshal([]byte(out), &res) != nil || res.Code != gate.SpawnCodeUsage {
 		t.Fatalf("non-loopback spawn: exit=%d res=%+v\nout=%s", code, res, out)
 	}
 
 	// Exit 4 (missing_handoff): unknown record ID.
-	setContinueLSEnv(t, lsAddr, csrfMarker, "proj-cli-1", "conv-parent-0001")
+	setContinueLSEnvForHome(t, home, lsAddr, csrfMarker, "proj-cli-1", "conv-parent-0001")
 	out, _, code = runContinueCmd(t, "continue", "spawn", "--handoff", "HANDOFF-does-not-exist", "--json", "--dir", repo, "--home", home)
 	if code != 4 || json.Unmarshal([]byte(out), &res) != nil || res.Code != gate.SpawnCodeMissingHandoff {
 		t.Fatalf("missing_handoff spawn: exit=%d res=%+v\nout=%s", code, res, out)
@@ -338,7 +362,7 @@ func TestContinueSpawnExitCodesAndMockLS(t *testing.T) {
 	_ = os.Remove(dirtyFile)
 
 	// Exit 0 (--dry-run): zero HTTP calls, prints preview, creates ZERO continuation dir/lock on disk.
-	setContinueLSEnv(t, lsAddr, csrfMarker, "proj-cli-1", "conv-parent-0001")
+	setContinueLSEnvForHome(t, home, lsAddr, csrfMarker, "proj-cli-1", "conv-parent-0001")
 	out, _, code = runContinueCmd(t, "continue", "spawn", "--handoff", handoffID, "--dry-run", "--json", "--dir", repo, "--home", home)
 	if code != 0 || json.Unmarshal([]byte(out), &res) != nil || !res.OK || !res.DryRun || res.Hop != 1 {
 		t.Fatalf("dry-run spawn: exit=%d res=%+v\nout=%s", code, res, out)
@@ -425,9 +449,10 @@ func TestContinueSpawnExitCodesAndMockLS(t *testing.T) {
 }
 
 func TestContinueSpawnPromptFileStdinRedactionAndGuards(t *testing.T) {
-	clearContinueWorkerEnv(t)
+	t.Parallel()
 	home := t.TempDir()
-	repo := checkRepo(t, map[string]string{"README.md": "# demo\n"})
+	clearContinueWorkerEnvForHome(t, home)
+	repo := checkRepoDir(t, map[string]string{"README.md": "# demo\n"})
 	seedContinueCatalog(t, home)
 	if out, _, c := runContinueCmd(t, "continue", "on", "--dir", repo, "--home", home); c != 0 {
 		t.Fatalf("enable continue: exit=%d out=%s", c, out)
@@ -439,11 +464,9 @@ func TestContinueSpawnPromptFileStdinRedactionAndGuards(t *testing.T) {
 
 	// Piped stdin with redactable credential triggers redaction + stderr notice.
 	probe := strings.Join([]string{"gh", "p_"}, "") + strings.Repeat("A", 36)
-	origIn := stdin
-	stdin = strings.NewReader("Continue Phase 3 using " + probe + "\n")
-	t.Cleanup(func() { stdin = origIn })
+	setContinueStdin(t, home, strings.NewReader("Continue Phase 3 using "+probe+"\n"))
 
-	setContinueLSEnv(t, lsAddr, csrfMarker, "proj-cli-2", "conv-parent-stdin-1")
+	setContinueLSEnvForHome(t, home, lsAddr, csrfMarker, "proj-cli-2", "conv-parent-stdin-1")
 	out, errOut, code := runContinueCmd(t, "continue", "spawn", "--dir", repo, "--home", home)
 	if code != 0 {
 		t.Fatalf("stdin spawn: exit=%d stderr=%q\nout=%s", code, errOut, out)
@@ -473,7 +496,7 @@ func TestContinueSpawnPromptFileStdinRedactionAndGuards(t *testing.T) {
 	if err := os.WriteFile(envFile, []byte("hello\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	setContinueLSEnv(t, lsAddr, csrfMarker, "proj-cli-2", "conv-parent-pf-2")
+	setContinueLSEnvForHome(t, home, lsAddr, csrfMarker, "proj-cli-2", "conv-parent-pf-2")
 	out, _, code = runContinueCmd(t, "continue", "spawn", "--prompt-file", envFile, "--json", "--dir", repo, "--home", home)
 	var res gate.SpawnResult
 	if code != 4 || json.Unmarshal([]byte(out), &res) != nil || res.Code != gate.SpawnCodeSecretPath {
@@ -495,7 +518,7 @@ func TestContinueSpawnPromptFileStdinRedactionAndGuards(t *testing.T) {
 
 	// Stdout-printed res.Message and res.Warning sanitize ANSI/control chars via search.Printable.
 	var outBuf bytes.Buffer
-	ctxPrint := &runtimeCtx{out: &outBuf}
+	ctxPrint := &runtimeCtx{out: &outBuf, home: home}
 	_ = cliContFinishSpawn(ctxPrint, &continueOpts{}, gate.SpawnResult{
 		OK: false, ExitCode: gate.SpawnExitError, Code: gate.SpawnCodeAPIError, Message: "err \x1b[31mred\x1b[0m\x07",
 	}, gate.ErrRefused)
@@ -527,9 +550,9 @@ func TestContinueRealHomeGuardStatusAndUninstallPreservation(t *testing.T) {
 	}
 
 	// 2. fyr status (text & JSON) includes the continue line reflecting repo policy.
-	clearContinueWorkerEnv(t)
 	harnessRepo, home := statusHome(t)
-	proj := checkRepo(t, map[string]string{"README.md": "# demo\n"})
+	clearContinueWorkerEnvForHome(t, home)
+	proj := checkRepoDir(t, map[string]string{"README.md": "# demo\n"})
 
 	out, _, code := runContinueCmd(t, "status", "--repo", harnessRepo, "--dir", proj, "--home", home)
 	if code != 0 || !strings.Contains(out, "continue   off") {
@@ -552,7 +575,7 @@ func TestContinueRealHomeGuardStatusAndUninstallPreservation(t *testing.T) {
 	seedContinueCatalog(t, home)
 	csrfMarker := "csrf-cli-val-789"
 	_, srv := newMockContinueLS(t, csrfMarker)
-	setContinueLSEnv(t, strings.TrimPrefix(srv.URL, "http://"), csrfMarker, "proj-uninst", "conv-parent-uninst")
+	setContinueLSEnvForHome(t, home, strings.TrimPrefix(srv.URL, "http://"), csrfMarker, "proj-uninst", "conv-parent-uninst")
 	promptPath := filepath.Join(t.TempDir(), "next.txt")
 	if err := os.WriteFile(promptPath, []byte("Continue Phase 2.\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -595,13 +618,11 @@ func assertContinueAPIErrorEnvelope(t *testing.T, label, out, errOut string, cod
 }
 
 func TestVerbContinueProjectDirJSONErrors(t *testing.T) {
-	clearContinueWorkerEnv(t)
 	home := t.TempDir()
+	clearContinueWorkerEnvForHome(t, home)
 	missing := filepath.Join(t.TempDir(), "missing-dir")
 
-	origIn := stdin
-	stdin = strings.NewReader("")
-	t.Cleanup(func() { stdin = origIn })
+	setContinueStdin(t, home, strings.NewReader(""))
 
 	cases := []struct {
 		name string
@@ -686,8 +707,9 @@ func TestVerbContinueProjectDirJSONErrors(t *testing.T) {
 }
 
 func TestVerbContinueStatusMultilineAndSanitization(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
-	repo := checkRepo(t, map[string]string{"README.md": "# demo\n"})
+	repo := checkRepoDir(t, map[string]string{"README.md": "# demo\n"})
 	if out, _, code := runContinueCmd(t, "continue", "on", "--max-hops", "4", "--dir", repo, "--home", home); code != 0 {
 		t.Fatalf("continue on: exit=%d out=%s", code, out)
 	}

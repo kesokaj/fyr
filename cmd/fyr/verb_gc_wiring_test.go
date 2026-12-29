@@ -14,7 +14,8 @@ import (
 )
 
 func TestCloseClearsConversationCompactLedger(t *testing.T) {
-	repo := recordRepo(t)
+	t.Parallel()
+	repo := recordRepoDir(t)
 	home := t.TempDir()
 	// Create a valid fresh verify.stamp for the clean repo.
 	if _, err := gate.Verify(t.Context(), gate.VerifyOptions{Dir: repo, TestCmd: "true"}); err != nil {
@@ -39,7 +40,15 @@ func TestCloseClearsConversationCompactLedger(t *testing.T) {
 	if err := os.WriteFile(bodyFile, []byte("# Handoff\n\nDone.\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv(convEnvConvID, convA)
+	restoreEnv := withCLITestOverride(home, func(ov *cliTestOverride) {
+		env := make(map[string]string, len(ov.env)+1)
+		for k, v := range ov.env {
+			env[k] = v
+		}
+		env[convEnvConvID] = convA
+		ov.env = env
+	})
+	t.Cleanup(restoreEnv)
 	var out bytes.Buffer
 	if err := run([]string{"close", "--title", "Close with convID", "--body-file", bodyFile, "--home", home, "--dir", repo}, &out); err != nil {
 		t.Fatalf("fyr close: %v\n%s", err, out.String())
@@ -53,11 +62,13 @@ func TestCloseClearsConversationCompactLedger(t *testing.T) {
 }
 
 func TestSessionStartGC(t *testing.T) {
+	t.Parallel()
 	runSessionStartHook := func(t *testing.T, home, repo string) {
 		t.Helper()
-		origStdin := stdin
-		stdin = strings.NewReader(`{"hook_event_name":"SessionStart","session_id":"sess-gc-1","cwd":` + `"` + repo + `"}`)
-		defer func() { stdin = origStdin }()
+		restoreIn := withCLITestOverride(home, func(ov *cliTestOverride) {
+			ov.stdin = strings.NewReader(`{"hook_event_name":"SessionStart","session_id":"sess-gc-1","cwd":` + `"` + repo + `"}`)
+		})
+		defer restoreIn()
 		var out bytes.Buffer
 		if err := run([]string{"hook", "session-start", "--home", home, "--dir", repo}, &out); err != nil {
 			t.Fatalf("hook session-start: %v\n%s", err, out.String())
@@ -65,14 +76,15 @@ func TestSessionStartGC(t *testing.T) {
 	}
 
 	t.Run("spawns once and throttles within hook_interval", func(t *testing.T) {
+		t.Parallel()
 		repo, home := makeGCScratchRepo(t)
 		var spawns [][2]string
-		origSpawn := gcSpawnDetached
-		gcSpawnDetached = func(h, r string) error {
-			spawns = append(spawns, [2]string{h, r})
-			return nil
-		}
-		t.Cleanup(func() { gcSpawnDetached = origSpawn })
+		withGCTestOverride(t, home, func(ov *gcTestOverride) {
+			ov.spawnDetached = func(h, r string) error {
+				spawns = append(spawns, [2]string{h, r})
+				return nil
+			}
+		})
 
 		runSessionStartHook(t, home, repo)
 		if len(spawns) != 1 || spawns[0][0] != home || spawns[0][1] != repo {
@@ -91,11 +103,21 @@ func TestSessionStartGC(t *testing.T) {
 	})
 
 	t.Run("suppresses under FYR_NO_AUTO_GC, kill switches, and gc off", func(t *testing.T) {
+		t.Parallel()
 		cases := []struct {
 			name  string
 			setup func(t *testing.T, home, repo string)
 		}{
-			{"env", func(t *testing.T, _, _ string) { t.Setenv(gc.EnvNoAutoGC, "1") }},
+			{"env", func(t *testing.T, home, _ string) {
+				withGCTestOverride(t, home, func(ov *gcTestOverride) {
+					ov.env = func(k string) string {
+						if k == gc.EnvNoAutoGC {
+							return "1"
+						}
+						return os.Getenv(k)
+					}
+				})
+			}},
 			{"global_no_gc", func(t *testing.T, home, _ string) {
 				p := gc.GlobalKillSwitchPath(home)
 				_ = os.MkdirAll(filepath.Dir(p), 0o755)
@@ -113,13 +135,15 @@ func TestSessionStartGC(t *testing.T) {
 			}},
 		}
 		for _, tc := range cases {
+			tc := tc
 			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
 				repo, home := makeGCScratchRepo(t)
 				tc.setup(t, home, repo)
 				spawned := 0
-				origSpawn := gcSpawnDetached
-				gcSpawnDetached = func(string, string) error { spawned++; return nil }
-				t.Cleanup(func() { gcSpawnDetached = origSpawn })
+				withGCTestOverride(t, home, func(ov *gcTestOverride) {
+					ov.spawnDetached = func(string, string) error { spawned++; return nil }
+				})
 
 				runSessionStartHook(t, home, repo)
 				if spawned != 0 {
