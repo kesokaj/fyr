@@ -152,11 +152,11 @@ func (c *runtimeCtx) serveGraphWeb(p *graph.Payload) error {
 	}
 	sigCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	return serveWebPreview(sigCtx, assets, webpreview.Options{
+	return reportServeWebPreview(c.home)(sigCtx, assets, webpreview.Options{
 		Listen:     graphOptsOf(c).listen,
 		DefaultCSP: graph.DefaultHTMLCSP,
 		Out:        c.out,
-		Err:        stderr,
+		Err:        cliStderr(c.home),
 	})
 }
 

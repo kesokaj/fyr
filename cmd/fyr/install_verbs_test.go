@@ -111,13 +111,15 @@ func TestInstallLeavesClaudeCodeAlone(t *testing.T) {
 }
 
 func TestSyncVerbRetired(t *testing.T) {
-	t.Setenv(harness.ChildEnv, "1")
-	t.Setenv("HOME", t.TempDir())
+	t.Parallel()
 	repo, err := filepath.Abs("../..")
 	if err != nil {
 		t.Fatal(err)
 	}
 	home := t.TempDir()
+	t.Cleanup(withCLITestOverride(home, func(ov *cliTestOverride) {
+		ov.env = map[string]string{harness.ChildEnv: "1"}
+	}))
 	for _, args := range [][]string{
 		{"sync"},
 		{"sync", "--repo", repo, "--home", home},
@@ -144,12 +146,15 @@ func TestSyncVerbRetired(t *testing.T) {
 }
 
 func TestDiffVerbShowsDrift(t *testing.T) {
-	t.Setenv(harness.ChildEnv, "1")
+	t.Parallel()
 	repo, err := filepath.Abs("../..")
 	if err != nil {
 		t.Fatal(err)
 	}
 	home := t.TempDir()
+	t.Cleanup(withCLITestOverride(home, func(ov *cliTestOverride) {
+		ov.env = map[string]string{harness.ChildEnv: "1"}
+	}))
 	var out bytes.Buffer
 	if err := run([]string{"install", "--repo", repo, "--home", home}, &out); err != nil {
 		t.Fatalf("install: %v\n%s", err, out.String())

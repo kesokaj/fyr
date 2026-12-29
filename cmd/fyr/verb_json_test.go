@@ -42,14 +42,38 @@ func runCLI(t *testing.T, args ...string) (string, int) {
 	return out.String(), exitOf(err)
 }
 
+func autoHomeParallelJSON(t *testing.T) string {
+	t.Helper()
+	home := t.TempDir()
+	bin := t.TempDir()
+	calls := filepath.Join(t.TempDir(), "calls")
+	for _, m := range []string{"systemctl", "launchctl"} {
+		if err := os.WriteFile(filepath.Join(bin, m), []byte("#!/bin/sh\necho \"$*\" >> \""+calls+"\"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	binPath := filepath.Join(home, harness.BinPath)
+	if err := os.MkdirAll(filepath.Dir(binPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(binPath, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(withCLITestOverride(home, func(ov *cliTestOverride) {
+		ov.env = map[string]string{"PATH": bin + string(os.PathListSeparator) + os.Getenv("PATH")}
+	}))
+	return home
+}
+
 func TestV910All30VerbsJSON(t *testing.T) {
-	t.Setenv(harness.ChildEnv, "1")
+	t.Parallel()
 	repo, err := filepath.Abs("../..")
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	t.Run("all_37_verbs_declare_json_and_help_fits", func(t *testing.T) {
+		t.Parallel()
 		if len(allVerbs()) != 37 {
 			t.Fatalf("len(verbs) = %d, want 37", len(allVerbs()))
 		}
@@ -83,6 +107,7 @@ func TestV910All30VerbsJSON(t *testing.T) {
 	})
 
 	t.Run("version", func(t *testing.T) {
+		t.Parallel()
 		home := t.TempDir()
 		out, code := runCLI(t, "version", "--json", "--home", home)
 		if code != 0 {
@@ -100,6 +125,7 @@ func TestV910All30VerbsJSON(t *testing.T) {
 	})
 
 	t.Run("list_and_render", func(t *testing.T) {
+		t.Parallel()
 		home := t.TempDir()
 		out, code := runCLI(t, "list", "--json", "--repo", repo, "--home", home)
 		if code != 0 {
@@ -132,7 +158,11 @@ func TestV910All30VerbsJSON(t *testing.T) {
 	})
 
 	t.Run("install_diff_uninstall", func(t *testing.T) {
+		t.Parallel()
 		home := t.TempDir()
+		t.Cleanup(withCLITestOverride(home, func(ov *cliTestOverride) {
+			ov.env = map[string]string{harness.ChildEnv: "1"}
+		}))
 		out, code := runCLI(t, "install", "--dry-run", "--json", "--repo", repo, "--home", home)
 		if code != 0 {
 			t.Fatalf("install --dry-run --json exit %d:\n%s", code, out)
@@ -193,6 +223,7 @@ func TestV910All30VerbsJSON(t *testing.T) {
 	})
 
 	t.Run("update_checkout", func(t *testing.T) {
+		t.Parallel()
 		home := t.TempDir()
 		fixture := makeUpdateGitFixture(t, repo)
 		out, code := runCLI(t, "update", "--check", "--json", "--repo", fixture, "--home", home)
@@ -242,6 +273,7 @@ func TestV910All30VerbsJSON(t *testing.T) {
 	})
 
 	t.Run("adopt", func(t *testing.T) {
+		t.Parallel()
 		home := t.TempDir()
 		out, code := runCLI(t, "adopt", "--json", "--repo", repo, "--home", home)
 		if code != 2 {
@@ -268,8 +300,9 @@ func TestV910All30VerbsJSON(t *testing.T) {
 	})
 
 	t.Run("check_gitcheck_resume_index", func(t *testing.T) {
+		t.Parallel()
 		home := t.TempDir()
-		cleanRoot := checkRepo(t, map[string]string{
+		cleanRoot := checkRepoDir(t, map[string]string{
 			"AGENTS.md":     "# AGENTS\n",
 			"README.md":     "run `fyr check --json`\n",
 			"internal/a.go": "package a\n",
@@ -288,7 +321,7 @@ func TestV910All30VerbsJSON(t *testing.T) {
 			t.Errorf("check --json clean counts: %v", obj["counts"])
 		}
 
-		dirtyRoot := checkRepo(t, map[string]string{
+		dirtyRoot := checkRepoDir(t, map[string]string{
 			"README.md":     "`fyr frobnicate` `internal/gone.go`\n",
 			"internal/a.go": "package a\n",
 		})
@@ -353,7 +386,8 @@ func TestV910All30VerbsJSON(t *testing.T) {
 	})
 
 	t.Run("dream_and_auto", func(t *testing.T) {
-		home, _ := autoHome(t)
+		t.Parallel()
+		home := autoHomeParallelJSON(t)
 		out, code := runCLI(t, "dream", "--all", "--dry-run", "--json", "--home", home)
 		if code != 0 {
 			t.Fatalf("dream --all --dry-run --json exit %d:\n%s", code, out)
@@ -417,7 +451,6 @@ func TestV910All30VerbsJSON(t *testing.T) {
 		}
 
 		noAgyHome := t.TempDir()
-		t.Setenv("PATH", t.TempDir())
 		dErrOut, dErrCode := runCLI(t, "dream", "--project", filepath.Join(noAgyHome, "missing-proj"), "--json", "--home", noAgyHome)
 		if dErrCode == 0 {
 			t.Fatalf("dream missing project --json unexpectedly succeeded:\n%s", dErrOut)
@@ -429,6 +462,7 @@ func TestV910All30VerbsJSON(t *testing.T) {
 	})
 
 	t.Run("eval_list_and_trial_json", func(t *testing.T) {
+		t.Parallel()
 		home := t.TempDir()
 		out, code := runCLI(t, "eval", "--list", "--json", "--dir", repo, "--home", home)
 		if code != 0 {
@@ -449,8 +483,9 @@ func TestV910All30VerbsJSON(t *testing.T) {
 	})
 
 	t.Run("ast_vet_hook", func(t *testing.T) {
+		t.Parallel()
 		home := t.TempDir()
-		proj := checkRepo(t, map[string]string{
+		proj := checkRepoDir(t, map[string]string{
 			".gitignore": ".agents/scratch/*\n",
 			"svc.go":     "package main\n\nfunc CheckFlags() error { return nil }\n",
 		})
@@ -483,10 +518,11 @@ func TestV910All30VerbsJSON(t *testing.T) {
 		}
 		assertNotJSON(t, "vet text", txt)
 
-		origStdin := stdin
-		t.Cleanup(func() { stdin = origStdin })
-		stdin = strings.NewReader("")
+		restore := withCLITestOverride(home, func(ov *cliTestOverride) {
+			ov.stdin = strings.NewReader("")
+		})
 		out, code = runCLI(t, "hook", "session-start", "--json", "--dir", proj, "--home", home)
+		restore()
 		if code != 0 {
 			t.Fatalf("hook session-start --json exit %d:\n%s", code, out)
 		}
@@ -494,8 +530,11 @@ func TestV910All30VerbsJSON(t *testing.T) {
 		if obj["injectSteps"] == nil && obj["ok"] != true {
 			t.Errorf("hook session-start --json unexpected: %v", obj)
 		}
-		stdin = strings.NewReader("")
+		restore = withCLITestOverride(home, func(ov *cliTestOverride) {
+			ov.stdin = strings.NewReader("")
+		})
 		txt, code = runCLI(t, "hook", "session-start", "--dir", proj, "--home", home)
+		restore()
 		if code != 0 || !strings.Contains(txt, "SESSION_START") {
 			t.Fatalf("hook session-start text exit %d:\n%s", code, txt)
 		}
@@ -504,15 +543,16 @@ func TestV910All30VerbsJSON(t *testing.T) {
 
 func testEvalTrialJSON(t *testing.T, repo string) {
 	t.Helper()
-	rig := newEvalRig(t, evalSuite, true)
-	origRun := evalRun
-	defer func() { evalRun = origRun }()
-	evalRun = func(_ context.Context, o eval.Options, rows []eval.Row) ([]eval.Result, error) {
+	rig := newParallelEvalRig(t, evalSuite, true)
+	setEvalRun := func(fn func(context.Context, eval.Options, []eval.Row) ([]eval.Result, error)) {
+		rig.setOverride(func(ov *evalTestOverride) { ov.run = fn })
+	}
+	setEvalRun(func(_ context.Context, o eval.Options, rows []eval.Row) ([]eval.Result, error) {
 		return []eval.Result{{
 			Row: rows[0].ID, Trial: 1, Run: "r1", Status: eval.StatusPass, Started: time.Now().UTC(), Seconds: 1,
 			Dir: filepath.Join(o.Home, "sb1"),
 		}}, nil
-	}
+	})
 	out, code := runCLI(t, "eval", "--json", "--repo", repo, "--dir", rig.project, "--home", rig.home, "ok")
 	if code != 0 {
 		t.Fatalf("eval trial --json exit %d:\n%s", code, out)
@@ -523,12 +563,12 @@ func testEvalTrialJSON(t *testing.T, repo string) {
 		t.Errorf("eval trial --json unexpected: %v", obj)
 	}
 
-	evalRun = func(_ context.Context, o eval.Options, rows []eval.Row) ([]eval.Result, error) {
+	setEvalRun(func(_ context.Context, o eval.Options, rows []eval.Row) ([]eval.Result, error) {
 		return []eval.Result{{
 			Row: rows[0].ID, Trial: 1, Run: "r2", Status: eval.StatusFail, Cause: "check failed", Started: time.Now().UTC(), Seconds: 1,
 			Dir: filepath.Join(o.Home, "sb2"),
 		}}, nil
-	}
+	})
 	out, code = runCLI(t, "eval", "--json", "--repo", repo, "--dir", rig.project, "--home", rig.home, "ok")
 	if code != 1 {
 		t.Fatalf("eval trial fail --json exit %d, want 1:\n%s", code, out)
@@ -545,7 +585,7 @@ func testEvalTrialJSON(t *testing.T, repo string) {
 	}
 
 	// Checked --expect-skill emits top-level and per-trial skill_loaded fields (including 0/false).
-	evalRun = func(_ context.Context, o eval.Options, rows []eval.Row) ([]eval.Result, error) {
+	setEvalRun(func(_ context.Context, o eval.Options, rows []eval.Row) ([]eval.Result, error) {
 		now := time.Now().UTC()
 		return []eval.Result{
 			{
@@ -557,7 +597,7 @@ func testEvalTrialJSON(t *testing.T, repo string) {
 				Dir: filepath.Join(o.Home, "sb4"), SkillChecked: true, SkillLoaded: false,
 			},
 		}, nil
-	}
+	})
 	out, code = runCLI(t, "eval", "--expect-skill", "golang, fyr-swarm, golang", "--json", "--repo", repo, "--dir", rig.project, "--home", rig.home, "ok", "two")
 	if code != 0 {
 		t.Fatalf("eval --expect-skill --json exit %d:\n%s", code, out)
@@ -590,12 +630,12 @@ func testEvalTrialJSON(t *testing.T, repo string) {
 	}
 
 	// Zero loaded trials still emits skill_loaded=0 and skill_checked=1 when checked.
-	evalRun = func(_ context.Context, o eval.Options, rows []eval.Row) ([]eval.Result, error) {
+	setEvalRun(func(_ context.Context, o eval.Options, rows []eval.Row) ([]eval.Result, error) {
 		return []eval.Result{{
 			Row: rows[0].ID, Trial: 1, Run: "r5", Status: eval.StatusPass, Started: time.Now().UTC(), Seconds: 1,
 			Dir: filepath.Join(o.Home, "sb5"), SkillChecked: true, SkillLoaded: false,
 		}}, nil
-	}
+	})
 	out, code = runCLI(t, "eval", "--expect-skill", "golang", "--json", "--repo", repo, "--dir", rig.project, "--home", rig.home, "ok")
 	if code != 0 {
 		t.Fatalf("eval --expect-skill 0/1 --json exit %d:\n%s", code, out)
@@ -606,7 +646,7 @@ func testEvalTrialJSON(t *testing.T, repo string) {
 	}
 
 	// Mixed PASS + unchecked ERROR omits per-trial skill_loaded on the ERROR item and excludes it from skill_checked.
-	evalRun = func(_ context.Context, o eval.Options, rows []eval.Row) ([]eval.Result, error) {
+	setEvalRun(func(_ context.Context, o eval.Options, rows []eval.Row) ([]eval.Result, error) {
 		now := time.Now().UTC()
 		return []eval.Result{
 			{
@@ -618,7 +658,7 @@ func testEvalTrialJSON(t *testing.T, repo string) {
 				Dir: filepath.Join(o.Home, "sb7"), SkillChecked: false, SkillLoaded: false,
 			},
 		}, nil
-	}
+	})
 	out, code = runCLI(t, "eval", "--expect-skill", "golang", "--json", "--repo", repo, "--dir", rig.project, "--home", rig.home, "ok", "two")
 	if code != 1 {
 		t.Fatalf("eval mixed --expect-skill --json exit %d, want 1:\n%s", code, out)
@@ -644,12 +684,12 @@ func testEvalTrialJSON(t *testing.T, repo string) {
 	}
 
 	// All-ERROR unchecked run emits top-level 0/0, omits per-trial skill_loaded, and omits summary suffix.
-	evalRun = func(_ context.Context, o eval.Options, rows []eval.Row) ([]eval.Result, error) {
+	setEvalRun(func(_ context.Context, o eval.Options, rows []eval.Row) ([]eval.Result, error) {
 		return []eval.Result{{
 			Row: rows[0].ID, Trial: 1, Run: "r8", Status: eval.StatusError, Cause: eval.ReasonSetup,
 			Started: time.Now().UTC(), Seconds: 1, Dir: filepath.Join(o.Home, "sb8"), SkillChecked: false,
 		}}, nil
-	}
+	})
 	out, code = runCLI(t, "eval", "--expect-skill", "golang", "--json", "--repo", repo, "--dir", rig.project, "--home", rig.home, "ok")
 	if code != 1 {
 		t.Fatalf("eval all-error --expect-skill --json exit %d, want 1:\n%s", code, out)
@@ -672,7 +712,22 @@ func testEvalTrialJSON(t *testing.T, repo string) {
 
 func makeUpdateGitFixture(t *testing.T, realRepo string) string {
 	t.Helper()
-	fixture, _ := gitFixture(t)
+	base := t.TempDir()
+	origin := filepath.Join(base, "origin.git")
+	fixture := filepath.Join(base, "work")
+	runGit := func(dir string, args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		cmd.Env = append(gitCleanEnv(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	runGit(base, "init", "--quiet", "--bare", "-b", "main", origin)
+	runGit(base, "clone", "--quiet", origin, fixture)
+	runGit(fixture, "config", "user.email", "fixture@example.invalid")
+	runGit(fixture, "config", "user.name", "fixture")
 	for _, d := range []string{"context", "rules", "skills", "agents", "commands"} {
 		if err := os.MkdirAll(filepath.Join(fixture, d), 0o755); err != nil {
 			t.Fatal(err)
@@ -685,13 +740,10 @@ func makeUpdateGitFixture(t *testing.T, realRepo string) string {
 	if err := os.WriteFile(filepath.Join(fixture, "context", "AGENTS.md"), data, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	for _, args := range [][]string{{"add", "context/AGENTS.md"}, {"commit", "-q", "-m", "harness"}, {"push", "-q", "origin", "main"}} {
-		cmd := exec.Command("git", append([]string{"-C", fixture}, args...)...)
-		cmd.Env = append(gitCleanEnv(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1")
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("git %v: %v\n%s", args, err, out)
-		}
-	}
+	runGit(fixture, "add", "context/AGENTS.md")
+	runGit(fixture, "commit", "-q", "-m", "harness")
+	runGit(fixture, "push", "-q", "-u", "origin", "HEAD:refs/heads/main")
+	runGit(fixture, "branch", "-q", "--set-upstream-to=origin/main")
 	return fixture
 }
 

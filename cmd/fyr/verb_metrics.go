@@ -477,7 +477,7 @@ func (c *runtimeCtx) metricsRecordRun(args []string) error {
 	if !metricsOptsOf(c).jsonIn {
 		return usageErr(c.out, "metrics", "fyr metrics record-run requires --json-in")
 	}
-	row, err := decodeOrchestrationRunJSON(stdin)
+	row, err := decodeOrchestrationRunJSON(cliStdin(c.home))
 	if err != nil {
 		return usageErr(c.out, "metrics", "fyr metrics record-run: "+err.Error())
 	}

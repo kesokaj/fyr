@@ -54,7 +54,7 @@ func modelsStderr(home string) io.Writer {
 	if ov, ok := modelsTestOverrideFor(home); ok && ov.stderr != nil {
 		return ov.stderr
 	}
-	return stderr
+	return cliStderr(home)
 }
 
 // modelsOpts holds parsed flags for `fyr models`.
@@ -397,7 +397,7 @@ func runModelsBench(ctx context.Context, c *runtimeCtx, cat models.Catalog, agyP
 	}
 	rep, err := models.RunBenchWithOptions(ctx, c.home, agyPath, targets, func(rec models.BenchTrialRecord) error {
 		return metrics.RecordTrial(c.home, metrics.TrialInput{
-			Run: rec.Run, Label: "bench=sanity", Kind: "bench", Harness: buildVersion(),
+			Run: rec.Run, Label: "bench=sanity", Kind: "bench", Harness: cliVersion(c.home),
 			Status: rec.Status, Cause: rec.Cause, StartedAt: rec.StartedAt,
 			Seconds: max(rec.DurationMS/1000, 0), DurationMS: rec.DurationMS,
 			Model: rec.Model, PolicyModel: rec.Model,

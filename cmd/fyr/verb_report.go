@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -25,6 +26,23 @@ const reportWebHTMLCSP = "default-src 'none'; style-src 'unsafe-inline'; img-src
 // serveWebPreview is webpreview.Serve; tests replace it to inspect assets or
 // drive a bounded context.
 var serveWebPreview = webpreview.Serve
+
+type reportTestOverride struct {
+	serveWebPreview func(context.Context, map[string]webpreview.Asset, webpreview.Options) error
+}
+
+var reportTestHomes sync.Map // cliHomeKey(home) -> reportTestOverride
+
+func reportServeWebPreview(home string) func(context.Context, map[string]webpreview.Asset, webpreview.Options) error {
+	if key := cliHomeKey(home); key != "" {
+		if v, ok := reportTestHomes.Load(key); ok {
+			if ov := v.(reportTestOverride); ov.serveWebPreview != nil {
+				return ov.serveWebPreview
+			}
+		}
+	}
+	return serveWebPreview
+}
 
 // reportOpts holds parsed flags for `fyr report` and the report-shared subset
 // of `fyr metrics`.
@@ -140,9 +158,9 @@ func (c *runtimeCtx) renderReport(prefix string) error {
 	if !ro.noIngest {
 		r, ierr := ingestInto(metrics.Options{Home: c.home}, io.Discard)
 		if ierr != nil {
-			fmt.Fprintf(stderr, "%s: warning: auto-ingest failed: %v\n", prefix, ierr)
+			fmt.Fprintf(cliStderr(c.home), "%s: warning: auto-ingest failed: %v\n", prefix, ierr)
 		} else if len(r.Failed) > 0 {
-			fmt.Fprintf(stderr, "%s: warning: auto-ingest had %d failed source(s)\n", prefix, len(r.Failed))
+			fmt.Fprintf(cliStderr(c.home), "%s: warning: auto-ingest had %d failed source(s)\n", prefix, len(r.Failed))
 		}
 	}
 	s, err := c.existingMetricsStore()
@@ -250,11 +268,11 @@ func (c *runtimeCtx) serveReportWeb(sum *metrics.Summary, evals *metrics.EvalRow
 	}
 	sigCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	return serveWebPreview(sigCtx, assets, webpreview.Options{
+	return reportServeWebPreview(c.home)(sigCtx, assets, webpreview.Options{
 		Listen:     reportOptsOf(c).listen,
 		DefaultCSP: reportWebHTMLCSP,
 		Out:        c.out,
-		Err:        stderr,
+		Err:        cliStderr(c.home),
 	})
 }
 

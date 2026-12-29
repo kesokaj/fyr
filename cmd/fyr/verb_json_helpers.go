@@ -5,15 +5,19 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/kesokaj/fyr/internal/auto"
 	"github.com/kesokaj/fyr/internal/check"
 	"github.com/kesokaj/fyr/internal/eval"
 	"github.com/kesokaj/fyr/internal/harness"
 	"github.com/kesokaj/fyr/internal/search"
+	"github.com/kesokaj/fyr/internal/watch"
 )
 
 func writeVerbJSON(w io.Writer, v any) error {
@@ -70,6 +74,10 @@ type checkReportJSON struct {
 }
 
 func writeCheckJSON(w io.Writer, rep check.Report) error {
+	return writeCheckJSONForHome(w, "", rep)
+}
+
+func writeCheckJSONForHome(w io.Writer, home string, rep check.Report) error {
 	findings := make([]checkFindingJSON, 0, len(rep.Findings))
 	for _, f := range rep.Findings {
 		findings = append(findings, checkFindingJSON{
@@ -95,7 +103,7 @@ func writeCheckJSON(w io.Writer, rep check.Report) error {
 			Requirements: r,
 			Traces:       tr,
 		},
-		Version: buildVersion(),
+		Version: cliVersion(home),
 	})
 }
 
@@ -408,4 +416,60 @@ func statusWithoutSourceJSON(st harness.State, home string, out io.Writer) error
 		return jerr
 	}
 	return err
+}
+
+type opsTestOverride struct {
+	watchProcLister    func() ([]watch.ProcInfo, error)
+	rankFeedBaseURL    string
+	rankFeedHTTPClient *http.Client
+	rankFeedNow        func() time.Time
+	rankFeedTTL        time.Duration
+}
+
+var opsTestHomes sync.Map // cliHomeKey(home) -> opsTestOverride
+
+func opsTestOverrideFor(home string) (opsTestOverride, bool) {
+	key := cliHomeKey(home)
+	if key == "" {
+		return opsTestOverride{}, false
+	}
+	if v, ok := opsTestHomes.Load(key); ok {
+		return v.(opsTestOverride), true
+	}
+	return opsTestOverride{}, false
+}
+
+func opsWatchProcLister(home string) func() ([]watch.ProcInfo, error) {
+	if ov, ok := opsTestOverrideFor(home); ok && ov.watchProcLister != nil {
+		return ov.watchProcLister
+	}
+	return watchProcLister
+}
+
+func opsRankFeedBaseURL(home string) string {
+	if ov, ok := opsTestOverrideFor(home); ok && ov.rankFeedBaseURL != "" {
+		return ov.rankFeedBaseURL
+	}
+	return modelsRankFeedBaseURL
+}
+
+func opsRankFeedHTTPClient(home string) *http.Client {
+	if ov, ok := opsTestOverrideFor(home); ok && ov.rankFeedHTTPClient != nil {
+		return ov.rankFeedHTTPClient
+	}
+	return modelsRankFeedHTTPClient
+}
+
+func opsRankFeedNow(home string) func() time.Time {
+	if ov, ok := opsTestOverrideFor(home); ok && ov.rankFeedNow != nil {
+		return ov.rankFeedNow
+	}
+	return modelsRankFeedNow
+}
+
+func opsRankFeedTTL(home string) time.Duration {
+	if ov, ok := opsTestOverrideFor(home); ok && ov.rankFeedTTL > 0 {
+		return ov.rankFeedTTL
+	}
+	return modelsRankFeedTTL
 }

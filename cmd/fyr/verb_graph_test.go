@@ -39,7 +39,7 @@ func addGraphFilesAndCommit(t *testing.T, root string, files map[string]string, 
 
 func graphGitRepo(t *testing.T) string {
 	t.Helper()
-	root := recordRepo(t)
+	root := recordRepoDir(t)
 	addGraphFilesAndCommit(t, root, map[string]string{
 		".gitignore":                 ".agents/scratch/*\n",
 		"go.mod":                     "module example.com/demo\n\ngo 1.24\n",
@@ -52,6 +52,7 @@ func graphGitRepo(t *testing.T) string {
 }
 
 func TestVerbGraph(t *testing.T) {
+	t.Parallel()
 	repo := graphGitRepo(t)
 	emptyHome := t.TempDir()
 
@@ -199,16 +200,15 @@ func TestVerbGraph(t *testing.T) {
 	})
 
 	t.Run("web_preview_assets_csp_and_listen", func(t *testing.T) {
-		origServe := serveWebPreview
-		t.Cleanup(func() { serveWebPreview = origServe })
-
 		var gotAssets map[string]webpreview.Asset
 		var gotOpts webpreview.Options
-		serveWebPreview = func(_ context.Context, assets map[string]webpreview.Asset, opts webpreview.Options) error {
-			gotAssets = assets
-			gotOpts = opts
-			return nil
-		}
+		withReportTestOverride(t, emptyHome, reportTestOverride{
+			serveWebPreview: func(_ context.Context, assets map[string]webpreview.Asset, opts webpreview.Options) error {
+				gotAssets = assets
+				gotOpts = opts
+				return nil
+			},
+		})
 
 		var out bytes.Buffer
 		if err := run([]string{"graph", "-C", repo, "--home", emptyHome, "--web", "--listen", "127.0.0.1:0"}, &out); err != nil {
@@ -253,8 +253,6 @@ func TestVerbGraph(t *testing.T) {
 		}
 
 		// Real-home guard: dev binary without --home must exit 2 before opening anything.
-		fakeRealHome := t.TempDir()
-		t.Setenv("HOME", fakeRealHome)
 		var guardOut bytes.Buffer
 		err := run([]string{"graph", "-C", repo}, &guardOut)
 		if exitOf(err) != 2 || !strings.Contains(guardOut.String(), "BUG-507") {
@@ -264,6 +262,13 @@ func TestVerbGraph(t *testing.T) {
 }
 
 func runWithStdin(in *strings.Reader, out *bytes.Buffer, args ...string) error {
+	if home := cliHomeArg(args); home != "" {
+		restore := withCLITestOverride(home, func(ov *cliTestOverride) {
+			ov.stdin = in
+		})
+		defer restore()
+		return run(args, out)
+	}
 	prev := stdin
 	stdin = in
 	defer func() { stdin = prev }()
@@ -271,6 +276,7 @@ func runWithStdin(in *strings.Reader, out *bytes.Buffer, args ...string) error {
 }
 
 func TestGraphIncludeVendored(t *testing.T) {
+	t.Parallel()
 	repo := graphGitRepo(t)
 	home := t.TempDir()
 	addGraphFilesAndCommit(t, repo, map[string]string{
@@ -355,7 +361,7 @@ func assertZeroVendoredGraphDB(t *testing.T, dbPath string) {
 
 func boundaryAndCoChangeRepo(t *testing.T) (string, string) {
 	t.Helper()
-	repo := recordRepo(t)
+	repo := recordRepoDir(t)
 	addGraphFilesAndCommit(t, repo, map[string]string{
 		".gitignore":        ".agents/scratch/*\n",
 		"go.mod":            "module example.com/e2e\n\ngo 1.24\n",
@@ -381,6 +387,7 @@ func boundaryAndCoChangeRepo(t *testing.T) (string, string) {
 }
 
 func TestGraphMarkdownBoundaryCLI(t *testing.T) {
+	t.Parallel()
 	repo, _ := boundaryAndCoChangeRepo(t)
 	home := t.TempDir()
 
@@ -414,6 +421,7 @@ func TestGraphMarkdownBoundaryCLI(t *testing.T) {
 }
 
 func TestASTImpactCLI(t *testing.T) {
+	t.Parallel()
 	repo, baseSHA := boundaryAndCoChangeRepo(t)
 	home := t.TempDir()
 

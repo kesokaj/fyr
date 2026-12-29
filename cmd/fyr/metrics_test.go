@@ -318,8 +318,9 @@ func TestMetricsTrajectoryCLI(t *testing.T) {
 }
 
 func TestReportVerbCLI(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
-	repo, _ := gitFixture(t)
+	repo := recordRepoDir(t)
 	other := filepath.Join(t.TempDir(), "other-proj")
 	agyHomeIn(t, home, "11111111-1111-1111-1111-111111111111", repo)
 	agyHomeIn(t, home, "22222222-2222-2222-2222-222222222222", other)
@@ -441,10 +442,9 @@ func TestReportVerbCLI(t *testing.T) {
 }
 
 func TestReportV9HealthAndDevEvalCLI(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
-	decoy := t.TempDir()
-	t.Setenv("HOME", decoy)
-	repo, _ := gitFixture(t)
+	repo := recordRepoDir(t)
 	agyHomeModel(t, home, "11111111-1111-1111-1111-111111111111", repo, "gemini-4-argon")
 
 	var out bytes.Buffer
@@ -599,6 +599,7 @@ func TestMetricsSubcommandEmptyAndZeroFlagsRefusedViaUsageErr(t *testing.T) {
 }
 
 func TestVerbReportWebAndFlags(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	agyHomeIn(t, home, "11111111-1111-1111-1111-111111111111", filepath.Join(t.TempDir(), "real-app"))
 	agyHomeIn(t, home, "22222222-2222-2222-2222-222222222222", filepath.Join(t.TempDir(), "fyr-eval", "trial-1"))
@@ -609,11 +610,11 @@ func TestVerbReportWebAndFlags(t *testing.T) {
 	}
 	assertReportJSONAndSandboxes(t, home)
 
-	origServe := serveWebPreview
-	t.Cleanup(func() { serveWebPreview = origServe })
-	serveWebPreview = func(_ context.Context, assets map[string]webpreview.Asset, opts webpreview.Options) error {
-		return exerciseReportWebPreview(t, assets, opts)
-	}
+	withReportTestOverride(t, home, reportTestOverride{
+		serveWebPreview: func(_ context.Context, assets map[string]webpreview.Asset, opts webpreview.Options) error {
+			return exerciseReportWebPreview(t, assets, opts)
+		},
+	})
 	out.Reset()
 	if err := run([]string{"report", "--global", "--web", "--listen", "127.0.0.1:0", "--since", "2026-10-01", "--home", home}, &out); err != nil {
 		t.Fatalf("report --web: %v\n%s", err, out.String())
@@ -729,8 +730,9 @@ func assertPreviewGet(t *testing.T, client *http.Client, baseURL, suffix, wantBo
 }
 
 func TestMetricsSinceTagCLI(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
-	repo, _ := gitFixture(t)
+	repo := recordRepoDir(t)
 	runGitAtT(t, repo, "2026-10-08T10:00:00Z", "commit", "--allow-empty", "-m", "v1 release")
 	runGitAtT(t, repo, "2026-10-08T10:00:00Z", "tag", "-a", "v1.0.0", "-m", "v1.0.0")
 	seedSinceTagStoreT(t, home, repo)
@@ -853,11 +855,10 @@ func TestDailyDigestCLIAndFlagRejections(t *testing.T) {
 }
 
 func TestDailyDigestProjectScopingCLI(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
-	decoy := t.TempDir()
-	t.Setenv("HOME", decoy)
-	repoA, _ := gitFixture(t)
-	repoB, _ := gitFixture(t)
+	repoA := recordRepoDir(t)
+	repoB := recordRepoDir(t)
 
 	s, err := metrics.Open(metrics.Path(home))
 	if err != nil {
@@ -964,16 +965,16 @@ func TestDailyDigestProjectScopingCLI(t *testing.T) {
 }
 
 func TestMetricsRecordRunCLI(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
-	decoy := t.TempDir()
-	t.Setenv("HOME", decoy)
 	proj := filepath.Join(t.TempDir(), "app")
 
 	runWithStdin := func(in string, args ...string) (string, int) {
 		t.Helper()
-		prev := stdin
-		stdin = strings.NewReader(in)
-		defer func() { stdin = prev }()
+		restore := withCLITestOverride(home, func(ov *cliTestOverride) {
+			ov.stdin = strings.NewReader(in)
+		})
+		defer restore()
 		var out bytes.Buffer
 		err := run(append(args, "--home", home), &out)
 		return out.String(), exitOf(err)

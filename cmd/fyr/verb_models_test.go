@@ -24,7 +24,8 @@ import (
 type loopbackOnlyRankTransport struct{}
 
 func (loopbackOnlyRankTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	if modelsRankFeedBaseURL == "" {
+	host := req.URL.Hostname()
+	if host != "127.0.0.1" && host != "localhost" && host != "::1" {
 		return nil, errors.New("test guard: live external Rank feed blocked")
 	}
 	return http.DefaultTransport.RoundTrip(req)
@@ -207,6 +208,7 @@ func TestVerbModelsCLI(t *testing.T) {
 // and check_s) into both `fyr models --refresh` and refreshModelsBestEffort,
 // even after raw work/*/status.json directories are absent.
 func TestVerbModelsReadsMetricsEvidence(t *testing.T) {
+	t.Parallel()
 	// Must live outside every git checkout so refreshModelsBestEffort's CheckWorkDir passes.
 	tmp := t.TempDir()
 	home := filepath.Join(tmp, "home")
@@ -231,10 +233,11 @@ func TestVerbModelsReadsMetricsEvidence(t *testing.T) {
 		"if [ \"$1\" = \"models\" ]; then printf '%s' '" + modelsList + "'; exit 0; fi\n" +
 		"if [ \"$1\" = \"-p\" ] && [ \"$2\" = \"/usage\" ]; then printf '%s' '" + usageOut + "'; exit 0; fi\n" +
 		"exit 0\n"
-	if err := os.WriteFile(filepath.Join(bin, "agy"), []byte(agyScript), 0o755); err != nil {
+	agyPath := filepath.Join(bin, "agy")
+	if err := os.WriteFile(agyPath, []byte(agyScript), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	newModelsTestEnv(t, home, agyPath)
 
 	// Write 6 graded runs per Carbon model into work/*/status.json, ingest into metrics.db,
 	// then delete work/ completely so ONLY metrics.db holds the evidence!
@@ -767,21 +770,18 @@ func setupRankFeedTestEnv(t *testing.T, srvURL string, nowFn func() time.Time) (
 		"if [ \"$1\" = \"models\" ]; then printf '%s' '" + modelsList + "'; exit 0; fi\n" +
 		"if [ \"$1\" = \"-p\" ] && [ \"$2\" = \"/usage\" ]; then printf '%s' '" + usageOut + "'; exit 0; fi\n" +
 		"exit 0\n"
-	if err := os.WriteFile(filepath.Join(bin, "agy"), []byte(agyScript), 0o755); err != nil {
+	agyPath := filepath.Join(bin, "agy")
+	if err := os.WriteFile(agyPath, []byte(agyScript), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("HOME", home)
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	t.Setenv(models.EnvOffline, "")
-
-	oldBase, oldNow, oldTTL := modelsRankFeedBaseURL, modelsRankFeedNow, modelsRankFeedTTL
-	modelsRankFeedBaseURL = srvURL
-	modelsRankFeedNow = nowFn
-	modelsRankFeedTTL = 24 * time.Hour
-	t.Cleanup(func() {
-		modelsRankFeedBaseURL = oldBase
-		modelsRankFeedNow = oldNow
-		modelsRankFeedTTL = oldTTL
+	newModelsTestEnv(t, home, agyPath)
+	t.Cleanup(withCLITestOverride(home, func(ov *cliTestOverride) {
+		ov.env = map[string]string{models.EnvOffline: ""}
+	}))
+	withOpsTestOverride(t, home, opsTestOverride{
+		rankFeedBaseURL: srvURL,
+		rankFeedNow:     nowFn,
+		rankFeedTTL:     24 * time.Hour,
 	})
 	return home, bin
 }
@@ -798,6 +798,7 @@ func findCatalogEntryByID(t *testing.T, entries []models.CatalogEntry, id string
 }
 
 func TestVerbModelsRankFeedAndOfflineCLI(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
 	st := &mockRankFeedState{
 		etag: `"v1"`, novaPrior: 0.90, novaInput: 3.0, novaOutput: 15.0, novaContext: 1000000,
@@ -835,15 +836,18 @@ func TestVerbModelsRankFeedAndOfflineCLI(t *testing.T) {
 	if hits := st.totalHits.Load(); hits != 0 {
 		t.Fatalf("--refresh --offline made %d HTTP hits, want 0", hits)
 	}
-	t.Setenv(models.EnvOffline, "1")
+	restoreOffline := withCLITestOverride(home, func(ov *cliTestOverride) {
+		ov.env = map[string]string{models.EnvOffline: "1"}
+	})
 	out.Reset()
 	if err := run([]string{"models", "--refresh", "--home", home}, &out); err != nil {
+		restoreOffline()
 		t.Fatalf("--refresh with FYR_OFFLINE=1: %v\n%s", err, out.String())
 	}
+	restoreOffline()
 	if hits := st.totalHits.Load(); hits != 0 {
 		t.Fatalf("FYR_OFFLINE=1 made %d HTTP hits, want 0", hits)
 	}
-	t.Setenv(models.EnvOffline, "")
 
 	// 4. --refresh populates models-rank-cache.json and models.json with Rank prior & metadata.
 	out.Reset()
@@ -944,18 +948,21 @@ func TestVerbModelsRankFeedAndOfflineCLI(t *testing.T) {
 	}
 
 	// 9. Timeout fail-open: short client timeout still succeeds via agy without failing --refresh.
-	oldClient := modelsRankFeedHTTPClient
-	modelsRankFeedHTTPClient = &http.Client{Timeout: 50 * time.Millisecond}
-	t.Cleanup(func() { modelsRankFeedHTTPClient = oldClient })
+	opsKey := cliHomeKey(home)
+	prevOps, _ := opsTestHomes.Load(opsKey)
+	shortOv := prevOps.(opsTestOverride)
+	shortOv.rankFeedHTTPClient = &http.Client{Timeout: 50 * time.Millisecond}
+	opsTestHomes.Store(opsKey, shortOv)
 	st.mu.Lock()
 	st.statusCode = http.StatusOK
 	st.sleep = 300 * time.Millisecond
 	st.mu.Unlock()
 	out.Reset()
 	if err := run([]string{"models", "--refresh", "--home", home}, &out); err != nil {
+		opsTestHomes.Store(opsKey, prevOps)
 		t.Fatalf("--refresh on timeout should fail-open: %v\n%s", err, out.String())
 	}
-	modelsRankFeedHTTPClient = oldClient
+	opsTestHomes.Store(opsKey, prevOps)
 	st.mu.Lock()
 	st.sleep = 0
 	st.etag = `"v3"`
@@ -1094,6 +1101,7 @@ func TestVerbModelsRankFeedAndOfflineCLI(t *testing.T) {
 }
 
 func TestRefreshModelsBestEffortRankFeedPolicyAndOffline(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
 	st := &mockRankFeedState{
 		etag: `"auto-v1"`, novaPrior: 0.91, novaInput: 0.4, novaOutput: 1.6, novaContext: 1000000,
@@ -1102,15 +1110,17 @@ func TestRefreshModelsBestEffortRankFeedPolicyAndOffline(t *testing.T) {
 	home, _ := setupRankFeedTestEnv(t, srv.URL, func() time.Time { return now })
 
 	// 1. FYR_OFFLINE=1 suppresses Rank HTTP while still refreshing models.json via agy.
-	t.Setenv(models.EnvOffline, "1")
+	restoreOffline := withCLITestOverride(home, func(ov *cliTestOverride) {
+		ov.env = map[string]string{models.EnvOffline: "1"}
+	})
 	refreshModelsBestEffort(context.Background(), home)
+	restoreOffline()
 	if st.totalHits.Load() != 0 {
 		t.Fatalf("refreshModelsBestEffort under FYR_OFFLINE=1 made %d HTTP hits, want 0", st.totalHits.Load())
 	}
 	if !models.CatalogExists(home) {
 		t.Fatalf("refreshModelsBestEffort under FYR_OFFLINE=1 did not create models.json")
 	}
-	t.Setenv(models.EnvOffline, "")
 
 	// 2. rank_feed: "off" in models-policy.json suppresses Rank HTTP.
 	var out bytes.Buffer

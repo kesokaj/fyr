@@ -134,13 +134,16 @@ func assertStatusInstallPendingBanner(t *testing.T, home, stateFile string, opts
 }
 
 func TestStatusReportsGCLineTextAndJSON(t *testing.T) {
-	t.Setenv(harness.ChildEnv, "1")
+	t.Parallel()
 	repo, err := filepath.Abs("../..")
 	if err != nil {
 		t.Fatal(err)
 	}
 	home := t.TempDir()
-	ws := recordRepo(t)
+	t.Cleanup(withCLITestOverride(home, func(ov *cliTestOverride) {
+		ov.env = map[string]string{harness.ChildEnv: "1"}
+	}))
+	ws := recordRepoDir(t)
 	unlabeled := filepath.Join(ws, ".agents", "scratch", "ad-hoc-notes.md")
 	if err := os.MkdirAll(filepath.Dir(unlabeled), 0o755); err != nil {
 		t.Fatal(err)

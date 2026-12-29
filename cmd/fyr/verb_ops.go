@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -170,10 +169,10 @@ func runWatch(c *runtimeCtx) error {
 		Dir:        wd,
 		ConvID:     o.conv,
 		IdleSec:    o.idleSec,
-		ProcLister: watchProcLister,
+		ProcLister: opsWatchProcLister(c.home),
 	})
 	if err != nil {
-		fmt.Fprintln(stderr, search.Printable("fyr watch: "+err.Error()))
+		fmt.Fprintln(cliStderr(c.home), search.Printable("fyr watch: "+err.Error()))
 		return exitCode(2)
 	}
 	if o.jsonOut {
@@ -296,7 +295,7 @@ func runStateExport(c *runtimeCtx, args []string, set map[string]bool) error {
 	}
 	res, err := state.Export(state.ExportOptions{
 		Home: c.home, Dir: wd, Repo: c.repoFlag, Since: since,
-		IncludeMemory: o.includeMemory, OutPath: outPath, FyrVersion: buildVersion(),
+		IncludeMemory: o.includeMemory, OutPath: outPath, FyrVersion: cliVersion(c.home),
 	})
 	if err != nil {
 		if brain.IsUsage(err) {
@@ -397,41 +396,41 @@ var (
 	modelsRankFeedTTL        time.Duration
 )
 
-func modelsRankFeedOpts(force, offline bool) models.RankFeedOptions {
+func modelsRankFeedOpts(home string, force, offline bool) models.RankFeedOptions {
 	return models.RankFeedOptions{
-		BaseURL:    modelsRankFeedBaseURL,
-		HTTPClient: modelsRankFeedHTTPClient,
-		Now:        modelsRankFeedNow,
-		TTL:        modelsRankFeedTTL,
+		BaseURL:    opsRankFeedBaseURL(home),
+		HTTPClient: opsRankFeedHTTPClient(home),
+		Now:        opsRankFeedNow(home),
+		TTL:        opsRankFeedTTL(home),
 		Force:      force,
-		Offline:    offline,
-		UserAgent:  "fyr/" + buildVersion(),
+		Offline:    offline || cliEnv(home, models.EnvOffline) == "1",
+		UserAgent:  "fyr/" + cliVersion(home),
 	}
 }
 
-func modelsRankFeedAllowed(offline bool, pol *models.Policy) bool {
-	if offline || os.Getenv(models.EnvOffline) == "1" {
+func modelsRankFeedAllowed(home string, offline bool, pol *models.Policy) bool {
+	if offline || cliEnv(home, models.EnvOffline) == "1" {
 		return false
 	}
 	return pol == nil || !pol.RankFeedDisabled()
 }
 
-func modelsRankFeedCurrentTime() time.Time {
-	if modelsRankFeedNow != nil {
-		return modelsRankFeedNow().UTC()
+func modelsRankFeedCurrentTime(home string) time.Time {
+	if nowFn := opsRankFeedNow(home); nowFn != nil {
+		return nowFn().UTC()
 	}
 	return time.Now().UTC()
 }
 
-func modelsRankFeedEffectiveTTL() time.Duration {
-	if modelsRankFeedTTL > 0 {
-		return modelsRankFeedTTL
+func modelsRankFeedEffectiveTTL(home string) time.Duration {
+	if ttl := opsRankFeedTTL(home); ttl > 0 {
+		return ttl
 	}
 	return models.DefaultRankFeedTTL
 }
 
 func modelsInteractiveFeedDue(home string, o *modelsOpts) bool {
-	if o.pick != "" || o.bench || o.offline || os.Getenv(models.EnvOffline) == "1" {
+	if o.pick != "" || o.bench || o.offline || cliEnv(home, models.EnvOffline) == "1" {
 		return false
 	}
 	pol, _, err := models.LoadPolicy(home)
@@ -439,18 +438,18 @@ func modelsInteractiveFeedDue(home string, o *modelsOpts) bool {
 		return false
 	}
 	rc, ok, _ := models.LoadRankCache(home)
-	return models.RankFeedDue(rc, ok, modelsRankFeedCurrentTime(), modelsRankFeedEffectiveTTL())
+	return models.RankFeedDue(rc, ok, modelsRankFeedCurrentTime(home), modelsRankFeedEffectiveTTL(home))
 }
 
 func refreshRankFeedWithTimeout(parent context.Context, home string, force, offline bool) (models.RankCache, bool) {
 	ctx, cancel := context.WithTimeout(parent, modelsRankFeedTimeout)
 	defer cancel()
-	rc, attempted, _ := models.RefreshRankFeedIfDue(ctx, home, modelsRankFeedOpts(force, offline))
+	rc, attempted, _ := models.RefreshRankFeedIfDue(ctx, home, modelsRankFeedOpts(home, force, offline))
 	return rc, attempted
 }
 
 func refreshCatalogWithFeed(ctx context.Context, home, agyPath string, o *modelsOpts, pol *models.Policy) (models.Catalog, bool, error) {
-	if o.pick == "" && (o.refresh || !o.bench) && modelsRankFeedAllowed(o.offline, pol) {
+	if o.pick == "" && (o.refresh || !o.bench) && modelsRankFeedAllowed(home, o.offline, pol) {
 		refreshRankFeedWithTimeout(ctx, home, o.refresh, o.offline)
 	}
 	cat, err := models.RefreshCatalog(ctx, home, agyPath, loadMetricsModelEvidence(home))
@@ -494,15 +493,15 @@ func rebuildWarmPickCatalog(home string, cat models.Catalog, pol *models.Policy)
 			cachedEv[e.ID] = e.Evidence
 		}
 	}
-	return models.RebuildCatalogWithOptions(modelsRankFeedCurrentTime(), cat, cachedEv, pol, opts)
+	return models.RebuildCatalogWithOptions(modelsRankFeedCurrentTime(home), cat, cachedEv, pol, opts)
 }
 
 func rebuildWarmCatalog(ctx context.Context, home string, o *modelsOpts, cat models.Catalog, pol *models.Policy) (models.Catalog, error) {
 	ev := models.AggregateWorkEvidence(home, loadMetricsModelEvidence(home))
-	now := modelsRankFeedCurrentTime()
-	if !o.bench && modelsRankFeedAllowed(o.offline, pol) {
+	now := modelsRankFeedCurrentTime(home)
+	if !o.bench && modelsRankFeedAllowed(home, o.offline, pol) {
 		rc, ok, _ := models.LoadRankCache(home)
-		if models.RankFeedDue(rc, ok, now, modelsRankFeedEffectiveTTL()) {
+		if models.RankFeedDue(rc, ok, now, modelsRankFeedEffectiveTTL(home)) {
 			updatedRC, attempted := refreshRankFeedWithTimeout(ctx, home, false, o.offline)
 			if attempted {
 				return persistWarmRankCatalog(home, now, cat, ev, pol, &updatedRC)
@@ -539,10 +538,10 @@ func refreshModelsBestEffort(parent context.Context, home string) {
 	if err != nil {
 		return
 	}
-	if modelsRankFeedAllowed(false, &pol) {
+	if modelsRankFeedAllowed(home, false, &pol) {
 		refreshRankFeedWithTimeout(parent, home, false, false)
 	}
-	if agyPath, ok := dream.ResolveBinary("agy", home); ok {
+	if agyPath := resolveModelsAgy(home); agyPath != "" {
 		ctx, cancel := context.WithTimeout(parent, 10*time.Second)
 		defer cancel()
 		_, _ = models.RefreshCatalog(ctx, home, agyPath, loadMetricsModelEvidence(home))
