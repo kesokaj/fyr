@@ -14,14 +14,15 @@ import (
 )
 
 func TestUpdateFromZipRefusals(t *testing.T) {
-	isolate(t)
-	zp := markedZip(t)
+	t.Parallel()
+	zp := cachedMarkedZip(t)
 	for _, args := range [][]string{
 		{"update", "--from-zip", zp, "--check"},
 		{"update", "--from-zip", zp, "--repo", "../.."},
 		{"install", "--from-zip", zp},
 	} {
 		home := t.TempDir()
+		isolateZipHome(t, home, "")
 		var out bytes.Buffer
 		err := run(append(args, "--home", home), &out)
 		// A usage error: exit 2, the reason on the writer (BUG-168).
@@ -37,8 +38,8 @@ func TestUpdateFromZipRefusals(t *testing.T) {
 
 // A refused zip writes nothing under the home, not even ~/.config/fyr.
 func TestUpdateFromZipRefusedZipWritesNothing(t *testing.T) {
-	isolate(t)
-	zp := markedZip(t)
+	t.Parallel()
+	zp := cachedMarkedZip(t)
 	zr, err := zip.OpenReader(zp)
 	if err != nil {
 		t.Fatal(err)
@@ -73,6 +74,7 @@ func TestUpdateFromZipRefusedZipWritesNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	home := t.TempDir()
+	isolateZipHome(t, home, "")
 	err = run([]string{"update", "--from-zip", slip, "--home", home}, &bytes.Buffer{})
 	if err == nil || !strings.Contains(err.Error(), "would escape") {
 		t.Fatalf("err = %v, want the escaping entry refused", err)
@@ -85,12 +87,10 @@ func TestUpdateFromZipRefusedZipWritesNothing(t *testing.T) {
 // --from-zip belongs to update: every other command refuses it before doing
 // anything — uninstall must not uninstall.
 func TestFromZipRefusedOnOtherCommands(t *testing.T) {
-	// No git and no gh on PATH: if the refusal ever regresses, nothing can
-	// reach the network. A red run of this test before the refusal existed
-	// pushed a real report, through the verb ADR-062 removed (BUG-094).
-	isolate(t)
+	t.Parallel()
 	for _, cmd := range []string{"install", "uninstall", "status", "diff", "list", "render", "version"} {
 		home := t.TempDir()
+		isolateZipHome(t, home, "")
 		var out bytes.Buffer
 		err := run([]string{cmd, "--from-zip", "x.zip", "--home", home}, &out)
 		// A usage error: exit 2, the reason on the writer and nothing else
@@ -112,9 +112,10 @@ func TestFromZipRefusedOnOtherCommands(t *testing.T) {
 // through to a normal update, which on a release binary downloads and
 // replaces the binary.
 func TestFromZipEmptyValueRefused(t *testing.T) {
-	isolate(t)
+	t.Parallel()
 	for _, args := range [][]string{{"update", "--from-zip="}, {"update", "--from-zip", ""}} {
 		home := t.TempDir()
+		isolateZipHome(t, home, "")
 		var out bytes.Buffer
 		err := run(append(args, "--home", home), &out)
 		var code exitCode
@@ -131,8 +132,8 @@ func TestFromZipEmptyValueRefused(t *testing.T) {
 // leaves a fresh home as it was: the directory chain updateFromZip created
 // is removed on any failure, not only an unpack refusal (BUG-093).
 func TestUpdateFromZipRefusedContentWritesNothing(t *testing.T) {
-	isolate(t)
-	tree := plainCopy(t)
+	t.Parallel()
+	tree := copyPlainRepo(t)
 	bad := filepath.Join(tree, "skills", "zz-broken", "SKILL.md")
 	if err := os.MkdirAll(filepath.Dir(bad), 0o755); err != nil {
 		t.Fatal(err)
@@ -142,6 +143,7 @@ func TestUpdateFromZipRefusedContentWritesNothing(t *testing.T) {
 	}
 	zp := zipOfTree(t, tree)
 	home := t.TempDir()
+	isolateZipHome(t, home, "")
 	if err := run([]string{"update", "--from-zip", zp, "--home", home}, &bytes.Buffer{}); err == nil || !strings.Contains(err.Error(), "has no description") {
 		t.Fatalf("err = %v, want the install's own refusal of a skill with no description", err)
 	}
@@ -153,8 +155,9 @@ func TestUpdateFromZipRefusedContentWritesNothing(t *testing.T) {
 // A value that looks like a flag is refused: `update --from-zip --dry-run`
 // must not read --dry-run as the file and run a real update.
 func TestFromZipDashValueRefused(t *testing.T) {
-	isolate(t)
+	t.Parallel()
 	home := t.TempDir()
+	isolateZipHome(t, home, "")
 	var out bytes.Buffer
 	err := run([]string{"update", "--from-zip", "--dry-run", "--home", home}, &out)
 	var code exitCode
@@ -169,8 +172,8 @@ func TestFromZipDashValueRefused(t *testing.T) {
 // A zip the INSTALL refuses (it unpacks fine) sweeps nothing either: the sweep
 // sits after installFiles, not between the unpack and the install.
 func TestUpdateFromZipInstallRefusalSweepsNothing(t *testing.T) {
-	isolate(t)
-	tree := plainCopy(t)
+	t.Parallel()
+	tree := copyPlainRepo(t)
 	bad := filepath.Join(tree, "skills", "zz-broken", "SKILL.md")
 	if err := os.MkdirAll(filepath.Dir(bad), 0o755); err != nil {
 		t.Fatal(err)
@@ -180,6 +183,7 @@ func TestUpdateFromZipInstallRefusalSweepsNothing(t *testing.T) {
 	}
 	zp := zipOfTree(t, tree)
 	home := t.TempDir()
+	isolateZipHome(t, home, "")
 	stale := filepath.Join(home, harness.StateDir, "zip-old")
 	if err := os.MkdirAll(stale, 0o700); err != nil {
 		t.Fatal(err)
@@ -197,11 +201,12 @@ func TestUpdateFromZipInstallRefusalSweepsNothing(t *testing.T) {
 }
 
 func TestUpdateFromZipDryRunRefusesSymlinkAndFileStateDir(t *testing.T) {
-	isolate(t)
-	zp := markedZip(t)
+	t.Parallel()
+	zp := cachedMarkedZip(t)
 
 	// 1. Symlink at ~/.config/fyr must be refused in dry-run just like a real run.
 	home := t.TempDir()
+	isolateZipHome(t, home, "")
 	stateDir := filepath.Join(home, harness.StateDir)
 	if err := os.MkdirAll(filepath.Dir(stateDir), 0o755); err != nil {
 		t.Fatal(err)
@@ -216,6 +221,7 @@ func TestUpdateFromZipDryRunRefusesSymlinkAndFileStateDir(t *testing.T) {
 
 	// 2. Regular file at ~/.config/fyr must be refused in dry-run.
 	home2 := t.TempDir()
+	isolateZipHome(t, home2, "")
 	stateFile := filepath.Join(home2, harness.StateDir)
 	if err := os.MkdirAll(filepath.Dir(stateFile), 0o755); err != nil {
 		t.Fatal(err)

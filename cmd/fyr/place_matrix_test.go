@@ -79,7 +79,7 @@ func newMatrixRig(t *testing.T) matrixRig {
 	t.Setenv("PATH", bin)
 	t.Chdir(t.TempDir())
 
-	repo := plainCopy(t)
+	repo := copyPlainRepo(t)
 	origin := filepath.Join(base, "origin.git")
 	for _, args := range [][]string{
 		{"init", "--quiet", "--bare", "-b", "main", origin},
@@ -88,12 +88,14 @@ func newMatrixRig(t *testing.T) matrixRig {
 		{"-C", repo, "commit", "--quiet", "-m", "harness"},
 		{"-C", repo, "remote", "add", "origin", origin},
 		{"-C", repo, "push", "--quiet", "-u", "origin", "main"},
+		{"-C", repo, "status", "--porcelain"},
 	} {
 		if out, err := exec.Command("git", args...).CombinedOutput(); err != nil {
 			t.Fatalf("git %v: %v\n%s", args, err, out)
 		}
 	}
-	return matrixRig{checkout: repo, zip: markedZip(t), base: base, templates: map[string]string{}}
+	r := matrixRig{checkout: repo, zip: cachedMarkedZip(t), base: base, templates: map[string]string{}}
+	return r
 }
 
 // gitCleanEnvStrip names the GIT_* variables that would point a fixture's git
@@ -192,8 +194,15 @@ func copyPlaceFile(src, dst string, perm fs.FileMode) error {
 // error line main prints included) and the exit code main would return.
 func runAs(t *testing.T, build string, args ...string) (string, int) {
 	t.Helper()
-	defer func(v string) { version = v }(version)
-	version = build
+	if home := cliHomeArg(args); home != "" {
+		restore := withCLITestOverride(home, func(ov *cliTestOverride) {
+			ov.version = build
+		})
+		defer restore()
+	} else {
+		defer func(v string) { version = v }(version)
+		version = build
+	}
 	var out bytes.Buffer
 	err := run(args, &out)
 	var code exitCode
@@ -249,10 +258,15 @@ var placeCells = []matrixCell{
 
 func TestPlaceMatrix(t *testing.T) {
 	r := newMatrixRig(t)
+	for _, kind := range []string{"checkout", "binary", "zip"} {
+		r.templates[kind] = r.buildPlaceTemplate(t, kind)
+	}
 	kinds := map[harness.OriginKind]string{harness.OriginPath: "path", harness.OriginRelease: "release", harness.OriginZip: "zip"}
 	for _, c := range placeCells {
+		c := c
 		name := c.build + "/" + c.place + "/" + strings.Join(c.args, " ")
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			home := r.place(t, c.place)
 			sub := strings.NewReplacer("ZIP", r.zip, "CHECKOUT", r.checkout)
 			var args []string
@@ -326,11 +340,16 @@ func TestZipPlaceAdviceByBuild(t *testing.T) {
 	r := newMatrixRig(t)
 	home := r.place(t, "zip")
 	t.Chdir(r.checkout)
+	// zipAdvice() in status.go / verb_install.go still reads buildVersion(),
+	// so this serial test sets version alongside cliTestHomes.
+	defer func(v string) { version = v }(version)
 	for _, verb := range []string{"status", "diff"} {
+		version = matrixDevel
 		out, _ := runAs(t, matrixDevel, verb, "--home", home)
 		if !strings.Contains(out, "`fyr install --repo <checkout>`") || strings.Contains(out, "again") {
 			t.Errorf("development %s: want the way back and no --from-zip again\n%s", verb, out)
 		}
+		version = matrixRelease
 		out, _ = runAs(t, matrixRelease, verb, "--home", home)
 		if !strings.Contains(out, "update --from-zip <file> again") {
 			t.Errorf("release %s: want --from-zip again\n%s", verb, out)
@@ -342,13 +361,14 @@ func TestZipPlaceAdviceByBuild(t *testing.T) {
 // the check failing is not evidence the place is not a checkout's, and nothing
 // is written.
 func TestDevelZipRefusesUnreadableManifest(t *testing.T) {
-	r := newMatrixRig(t)
-	home := r.place(t, "checkout")
+	t.Parallel()
+	home := copyInstallFixture(t)
+	isolateZipHome(t, home, "")
 	state := filepath.Join(home, harness.StateDir, "state.json")
 	if err := os.WriteFile(state, []byte("{not json"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	out, code := runAs(t, matrixDevel, "update", "--from-zip", r.zip, "--home", home)
+	out, code := runAs(t, matrixDevel, "update", "--from-zip", cachedMarkedZip(t), "--home", home)
 	if code != 1 || !strings.Contains(out, "reading the manifest before --from-zip") || strings.Contains(out, "installing its harness") {
 		t.Errorf("exit %d, want 1 naming the manifest and installing nothing\n%s", code, out)
 	}
@@ -360,8 +380,9 @@ func TestDevelZipRefusesUnreadableManifest(t *testing.T) {
 // The path a refusal suggests pasting is quoted: a space or a $ in a
 // manifest's path must not change the command (finding 3).
 func TestDevelZipRefusalQuotesThePath(t *testing.T) {
-	isolate(t)
+	t.Parallel()
 	home := t.TempDir()
+	isolateZipHome(t, home, "")
 	if err := harness.SaveState(home, harness.State{Repo: "/srv/my checkout$x"}); err != nil {
 		t.Fatal(err)
 	}

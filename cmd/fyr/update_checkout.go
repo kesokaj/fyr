@@ -134,7 +134,7 @@ func installPassArgs(homeFlag, home string) []string {
 // its context everywhere, so standing in a harness-shaped directory must not
 // be enough. An explicit --repo or $FYR_REPO, or a first install, is.
 func knownCheckout(repoFlag, home, repo string) error {
-	if repoFlag != "" || os.Getenv("FYR_REPO") != "" {
+	if repoFlag != "" || cliEnv(home, "FYR_REPO") != "" {
 		return nil
 	}
 	st, found, err := harness.LoadState(home)
@@ -206,7 +206,7 @@ func selfExecutable() ([]byte, error) {
 func pathHint(home string, out io.Writer) {
 	bin := filepath.Join(home, harness.BinPath)
 	binDir := filepath.Dir(bin)
-	shadows, onPath := harness.PathShadows(os.Getenv("PATH"), bin)
+	shadows, onPath := harness.PathShadows(cliEnv(home, "PATH"), bin)
 	switch {
 	case onPath:
 		for _, s := range shadows {
@@ -228,7 +228,7 @@ func (c *runtimeCtx) zipPlaceWithoutSource() (handled bool, err error) {
 	if c.cmd != "status" && c.cmd != "update" {
 		return false, nil
 	}
-	if c.repoFlag != "" || os.Getenv("FYR_REPO") != "" {
+	if c.repoFlag != "" || cliEnv(c.home, "FYR_REPO") != "" {
 		return false, nil
 	}
 	st, found, err := harness.LoadState(c.home)
@@ -244,13 +244,13 @@ func (c *runtimeCtx) zipPlaceWithoutSource() (handled bool, err error) {
 	return true, fmt.Errorf("this home was installed from a zip (sha256 %s) and %s is a development build, which no zip replaces, so update has nothing to move: "+
 		"download a newer release's zip, its SHA256SUMS and its release binary for this machine, and run that release binary's `fyr update --from-zip <file>` (README § Install from a zip); "+
 		"or build fyr in a checkout and run `fyr install --repo <checkout>`, which makes this a checkout place that `fyr update` moves",
-		st.Origin().ShortSum(), buildVersion())
+		st.Origin().ShortSum(), cliVersion(c.home))
 }
 
 // statusWithoutSource is status at a zip place read from the manifest alone:
 // the zip is not kept, so there is nothing to compare against anyway.
 func statusWithoutSource(st harness.State, home string, out io.Writer) error {
-	fmt.Fprintf(out, "source     none — %s is a development build, which carries no harness, and the zip this home was installed from is not kept; `fyr install --repo <checkout>` makes it a checkout place\n", buildVersion())
+	fmt.Fprintf(out, "source     none — %s is a development build, which carries no harness, and the zip this home was installed from is not kept; `fyr install --repo <checkout>` makes it a checkout place\n", cliVersion(home))
 	fmt.Fprintf(out, "installed  %s from %s (%d files, manifest ~/%s/state.json)\n", st.InstalledAt, installedFrom(st, st.Origin()), len(st.Files), harness.StateDir)
 	binaryLines(home, "", harness.RepoInfo{}, out)
 	retroLine(home, out)
@@ -265,7 +265,8 @@ func statusWithoutSource(st harness.State, home string, out io.Writer) error {
 // manifest that cannot be read refuses too: the check failing is not
 // evidence the place is not a checkout's.
 func refuseDevelZipOverPath(home string) error {
-	if harness.IsReleaseVersion(buildVersion()) {
+	ver := cliVersion(home)
+	if harness.IsReleaseVersion(ver) {
 		return nil
 	}
 	st, found, err := harness.LoadState(home)
@@ -276,16 +277,16 @@ func refuseDevelZipOverPath(home string) error {
 		return nil
 	}
 	return fmt.Errorf("this home was installed from %s and %s is a development build, which no zip replaces: --from-zip would leave this place with no tree to update from; "+
-		"run `fyr update` to move a checkout, or `fyr install --repo %s` to reinstall from it", harness.ShellArg(st.Repo), buildVersion(), harness.ShellArg(st.Repo))
+		"run `fyr update` to move a checkout, or `fyr install --repo %s` to reinstall from it", harness.ShellArg(st.Repo), ver, harness.ShellArg(st.Repo))
 }
 
 // develZipNote is the line --from-zip adds for a development build: the
 // harness moved, the binary did not, and how it moves.
-func develZipNote(prefix string, out io.Writer) {
-	if harness.IsReleaseVersion(buildVersion()) {
+func develZipNote(prefix, ver string, out io.Writer) {
+	if harness.IsReleaseVersion(ver) {
 		return
 	}
-	fmt.Fprintf(out, "%sthe binary did not move: %s is a development build; build fyr in a checkout and run `fyr install --repo <checkout>` to move it, which makes this a checkout place\n", prefix, buildVersion())
+	fmt.Fprintf(out, "%sthe binary did not move: %s is a development build; build fyr in a checkout and run `fyr install --repo <checkout>` to move it, which makes this a checkout place\n", prefix, ver)
 }
 
 // zipAdvice is how a zip place moves, as status and diff say it: a release
@@ -393,14 +394,15 @@ func installZip(zipPath, dir, sum, verifiedTag, parent, home string, dryRun bool
 	if verifiedTag != "" {
 		trust = "CHECKED against the SHA256SUMS of release " + verifiedTag + " (integrity only)"
 	}
-	fmt.Fprintf(out, "%szip %s (sha256 %s, %s): installing its harness and the running binary %s; nothing is downloaded and nothing in the zip replaces the binary\n", prefix, zipPath, sum, trust, buildVersion())
+	ver := cliVersion(home)
+	fmt.Fprintf(out, "%szip %s (sha256 %s, %s): installing its harness and the running binary %s; nothing is downloaded and nothing in the zip replaces the binary\n", prefix, zipPath, sum, trust, ver)
 	// The manifest keeps the verdict too, so status can tell a verified install
 	// from an unverified one after the output has scrolled away.
 	src := harness.Source{FS: os.DirFS(dir), Dir: dir, Origin: harness.ZipOrigin(sum, verifiedTag)}
 	if err := installFiles(src, home, dryRun, out); err != nil {
 		return err
 	}
-	develZipNote(prefix, out)
+	develZipNote(prefix, ver, out)
 	// Only after a successful install: a refused or dry run changes nothing,
 	// not even a stale leftover from an interrupted run.
 	if !dryRun {

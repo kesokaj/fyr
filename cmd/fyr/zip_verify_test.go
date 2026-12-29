@@ -16,14 +16,15 @@ import (
 // A zip whose SHA256SUMS beside it lists another hash for it is refused, and
 // the home stays as it was.
 func TestUpdateFromZipWrongChecksumRefused(t *testing.T) {
-	isolate(t)
-	zp := markedZip(t)
+	t.Parallel()
+	zp := cachedMarkedZip(t)
 	dir := filepath.Dir(zp)
 	sums := "# fyr v9.9.9\n" + strings.Repeat("0", 64) + "  " + filepath.Base(zp) + "\n"
 	if err := os.WriteFile(filepath.Join(dir, "SHA256SUMS"), []byte(sums), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	home := t.TempDir()
+	isolateZipHome(t, home, "")
 	var out bytes.Buffer
 	err := run([]string{"update", "--from-zip", zp, "--home", home}, &out)
 	if err == nil || !strings.Contains(err.Error(), "checksum mismatch") {
@@ -39,10 +40,12 @@ func TestUpdateFromZipWrongChecksumRefused(t *testing.T) {
 
 // A zip with nothing beside it installs, marked UNVERIFIED.
 func TestUpdateFromZipUnsignedSaysUnverified(t *testing.T) {
-	isolate(t)
-	zp := markedZip(t)
+	t.Parallel()
+	zp := cachedMarkedZip(t)
+	home := t.TempDir()
+	isolateZipHome(t, home, "")
 	var out bytes.Buffer
-	if err := run([]string{"update", "--from-zip", zp, "--home", t.TempDir()}, &out); err != nil {
+	if err := run([]string{"update", "--from-zip", zp, "--home", home}, &out); err != nil {
 		t.Fatalf("%v\n%s", err, out.String())
 	}
 	if !strings.Contains(out.String(), "UNVERIFIED") || strings.Contains(out.String(), "CHECKED against") {
@@ -54,12 +57,13 @@ func TestUpdateFromZipUnsignedSaysUnverified(t *testing.T) {
 // missing its SHA256SUMS, is not a checksum file: the zip installs, marked
 // UNVERIFIED (R9, ADR-041, ADR-053).
 func TestUpdateFromZipSignatureAloneSaysUnverified(t *testing.T) {
-	isolate(t)
-	zp := markedZip(t)
+	t.Parallel()
+	zp := cachedMarkedZip(t)
 	if err := os.WriteFile(filepath.Join(filepath.Dir(zp), "SHA256SUMS.sig"), []byte("not a signature\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	home := t.TempDir()
+	isolateZipHome(t, home, "")
 	var out bytes.Buffer
 	if err := run([]string{"update", "--from-zip", zp, "--home", home}, &out); err != nil {
 		t.Fatalf("a zip with only a signature beside it was refused: %v\n%s", err, out.String())
@@ -76,9 +80,8 @@ func TestUpdateFromZipSignatureAloneSaysUnverified(t *testing.T) {
 // A release zip with its SHA256SUMS beside it installs and says VERIFIED; the
 // same zip with one byte changed is refused, home untouched.
 func TestUpdateFromZipVerifiedAndTampered(t *testing.T) {
-	isolate(t)
-	t.Setenv("PATH", t.TempDir())
-	src := markedZip(t)
+	t.Parallel()
+	src := cachedMarkedZip(t)
 	dir := t.TempDir()
 	zp := filepath.Join(dir, "fyr-v1.2.3.zip")
 	data, err := os.ReadFile(src)
@@ -94,6 +97,7 @@ func TestUpdateFromZipVerifiedAndTampered(t *testing.T) {
 	}
 	var out bytes.Buffer
 	vhome := t.TempDir()
+	isolateZipHome(t, vhome, "")
 	if err := run([]string{"update", "--from-zip", zp, "--home", vhome}, &out); err != nil {
 		t.Fatalf("verified zip: %v\n%s", err, out.String())
 	}
@@ -102,8 +106,7 @@ func TestUpdateFromZipVerifiedAndTampered(t *testing.T) {
 	}
 	// The verdict outlives the output: status reads it from the manifest. It
 	// needs a release version to resolve a source, as in TestStatusAfterZip.
-	defer func(v string) { version = v }(version)
-	version = "v1.2.3"
+	isolateZipHome(t, vhome, "v1.2.3")
 	var st bytes.Buffer
 	if err := run([]string{"status", "--home", vhome}, &st); err != nil {
 		t.Fatalf("status after a verified zip: %v\n%s", err, st.String())
@@ -117,6 +120,7 @@ func TestUpdateFromZipVerifiedAndTampered(t *testing.T) {
 		t.Fatal(err)
 	}
 	home := t.TempDir()
+	isolateZipHome(t, home, "")
 	err = run([]string{"update", "--from-zip", zp, "--home", home}, &bytes.Buffer{})
 	if err == nil || !strings.Contains(err.Error(), "checksum mismatch") {
 		t.Errorf("tampered zip: err = %v, want checksum mismatch", err)

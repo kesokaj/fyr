@@ -13,9 +13,10 @@ import (
 )
 
 func TestUpdateFromZipDryRunWritesNothing(t *testing.T) {
-	isolate(t)
-	zp := markedZip(t)
+	t.Parallel()
+	zp := cachedMarkedZip(t)
 	home := t.TempDir()
+	isolateZipHome(t, home, "")
 	var out bytes.Buffer
 	if err := run([]string{"update", "--from-zip", zp, "--home", home, "--dry-run"}, &out); err != nil {
 		t.Fatalf("dry run: %v\n%s", err, out.String())
@@ -36,9 +37,10 @@ func TestUpdateFromZipDryRunWritesNothing(t *testing.T) {
 // hour old; a fresh one, which may belong to a run in progress, is kept; a
 // dry run sweeps nothing.
 func TestUpdateFromZipSweepsStaleDirs(t *testing.T) {
-	isolate(t)
-	zp := markedZip(t)
+	t.Parallel()
+	zp := cachedMarkedZip(t)
 	home := t.TempDir()
+	isolateZipHome(t, home, "")
 	cfg := filepath.Join(home, harness.StateDir)
 	old, fresh := filepath.Join(cfg, "zip-old"), filepath.Join(cfg, "zip-fresh")
 	// An old directory that is not an unpack directory (a feedback clone an
@@ -83,14 +85,13 @@ func TestReleaseUpdateDryRunChangesNothing(t *testing.T) {
 	}
 	t.Setenv("FYR_REPO", "")
 	t.Chdir(t.TempDir())
-	defer func(v string) { version = v }(version)
-	version = "v1.0.0"
 	var downloaded []string
 	serveLatestReleaseForTest(t, "v9.9.9", func(path string) {
 		downloaded = append(downloaded, path)
 	})
 	t.Setenv("PATH", t.TempDir())
 	home := t.TempDir()
+	isolateZipHome(t, home, "v1.0.0")
 	var out bytes.Buffer
 	if err := run([]string{"update", "--dry-run", "--home", home}, &out); err != nil {
 		t.Fatalf("update --dry-run: %v\n%s", err, out.String())
@@ -109,10 +110,11 @@ func TestReleaseUpdateDryRunChangesNothing(t *testing.T) {
 // The sweep matches names, not a glob built from the home: a home whose path
 // holds glob metacharacters sweeps its own stale directory and nobody else's.
 func TestUpdateFromZipSweepWithGlobCharsInHome(t *testing.T) {
-	isolate(t)
-	zp := markedZip(t)
+	t.Parallel()
+	zp := cachedMarkedZip(t)
 	base := t.TempDir()
 	home, other := filepath.Join(base, "h[1]"), filepath.Join(base, "h1")
+	isolateZipHome(t, home, "")
 	past := time.Now().Add(-2 * time.Hour)
 	var mine, theirs string
 	for _, h := range []string{home, other} {
@@ -144,14 +146,15 @@ func TestUpdateFromZipSweepWithGlobCharsInHome(t *testing.T) {
 // zip, never under the system temp directory, and removes that directory
 // again: the zip's folder and TMPDIR hold nothing new afterwards.
 func TestUpdateFromZipDryRunCleansTempDir(t *testing.T) {
-	isolate(t)
 	tmp := t.TempDir()
 	t.Setenv("TMPDIR", tmp)
-	zp := markedZip(t)
+	zp := cachedMarkedZip(t)
 	zdir := filepath.Dir(zp)
+	home := t.TempDir()
+	isolateZipHome(t, home, "")
 	beforeTmp, _ := os.ReadDir(tmp)
 	beforeZip, _ := os.ReadDir(zdir)
-	if err := run([]string{"update", "--from-zip", zp, "--home", t.TempDir(), "--dry-run"}, &bytes.Buffer{}); err != nil {
+	if err := run([]string{"update", "--from-zip", zp, "--home", home, "--dry-run"}, &bytes.Buffer{}); err != nil {
 		t.Fatal(err)
 	}
 	afterTmp, _ := os.ReadDir(tmp)
@@ -171,8 +174,8 @@ func TestUpdateFromZipDryRunCleansTempDir(t *testing.T) {
 // update --dry-run on a checkout that is behind reports and changes nothing:
 // no pull, no rebuild, no install.
 func TestCheckoutUpdateDryRunChangesNothing(t *testing.T) {
-	t.Setenv("FYR_REPO", "")
-	repo, marker := gitFixture(t)
+	t.Parallel()
+	repo, marker := gitFixtureParallel(t)
 	base := filepath.Dir(repo)
 	other := filepath.Join(base, "other")
 	skill := filepath.Join(repo, "skills", "alpha", "SKILL.md")
@@ -202,6 +205,7 @@ func TestCheckoutUpdateDryRunChangesNothing(t *testing.T) {
 	}
 	before := head()
 	home := t.TempDir()
+	isolateZipHome(t, home, "")
 	var out bytes.Buffer
 	if err := run([]string{"update", "--dry-run", "--repo", repo, "--home", home}, &out); err != nil {
 		t.Fatalf("update --dry-run: %v\n%s", err, out.String())
@@ -220,8 +224,9 @@ func TestCheckoutUpdateDryRunChangesNothing(t *testing.T) {
 // The sweep runs only after a successful install: a run refused at any point
 // (the unpack here; the install below) changes nothing, not even a stale leftover.
 func TestUpdateFromZipRefusedRunSweepsNothing(t *testing.T) {
-	isolate(t)
+	t.Parallel()
 	home := t.TempDir()
+	isolateZipHome(t, home, "")
 	stale := filepath.Join(home, harness.StateDir, "zip-old")
 	if err := os.MkdirAll(stale, 0o700); err != nil {
 		t.Fatal(err)

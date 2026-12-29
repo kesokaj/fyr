@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -12,6 +13,61 @@ import (
 	"github.com/kesokaj/fyr/internal/harness"
 )
 
+// gitFixtureParallel builds a real checkout with an upstream like gitFixture
+// but bakes the marker path directly into cmd/fyr/main.go so parallel tests
+// never call t.Setenv("FIXTURE_MARKER", ...).
+func gitFixtureParallel(t *testing.T) (repo, marker string) {
+	t.Helper()
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git is not on PATH")
+	}
+	if _, err := exec.LookPath("go"); err != nil {
+		t.Skip("go is not on PATH")
+	}
+	base := t.TempDir()
+	origin := filepath.Join(base, "origin.git")
+	repo = filepath.Join(base, "work")
+	marker = filepath.Join(base, "installed.txt")
+	gitEnv := append(gitCleanEnv(), "GIT_CONFIG_GLOBAL="+filepath.Join(base, "gitconfig"), "GIT_CONFIG_NOSYSTEM=1")
+	runGit := func(dir string, args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		cmd.Env = gitEnv
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	runGit(base, "init", "--quiet", "--bare", "-b", "main", origin)
+	runGit(base, "clone", "--quiet", origin, repo)
+	runGit(repo, "config", "user.email", "fixture@example.invalid")
+	runGit(repo, "config", "user.name", "fixture")
+	writeFixtureFiles(t, repo, marker)
+	runGit(repo, "add", "-A")
+	runGit(repo, "commit", "--quiet", "-m", "fixture")
+	runGit(repo, "push", "--quiet", "-u", "origin", "HEAD:refs/heads/main")
+	runGit(repo, "branch", "--quiet", "--set-upstream-to=origin/main")
+	return repo, marker
+}
+
+func writeFixtureFiles(t *testing.T, repo, marker string) {
+	t.Helper()
+	files := map[string]string{
+		"go.mod":            "module fixture\n\ngo 1.24\n",
+		"cmd/fyr/main.go":   fmt.Sprintf("package main\n\nimport \"os\"\n\nfunc main() {\n\tos.WriteFile(%q, []byte(\"installed\"), 0o644)\n}\n", marker),
+		"context/AGENTS.md": "# AGENTS.md\n",
+	}
+	for rel, content := range files {
+		p := filepath.Join(repo, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 // `update --vendor bogus` checked the vendor only after it had fetched and
 // pulled the checkout, exiting 1; on --from-zip it exited 1 and under
 // --dry-run not at all (the release gate's review of v2.6.2..13c5bde,
@@ -19,7 +75,8 @@ import (
 // any --vendor, a once-valid value too, is a usage error: exit 2 before update
 // does anything, on every path.
 func TestUpdateRefusesTheVendorFlagFirst(t *testing.T) {
-	repo, marker := gitFixture(t)
+	t.Parallel()
+	repo, marker := gitFixtureParallel(t)
 	// run() resolves --repo as a harness checkout, which needs skills/.
 	if err := os.MkdirAll(filepath.Join(repo, "skills", "x"), 0o755); err != nil {
 		t.Fatal(err)
@@ -71,6 +128,7 @@ func TestUpdateRefusesTheVendorFlagFirst(t *testing.T) {
 // had no guard, and an hourly timer put a session's uncommitted edits into
 // the operator's real home. --check only reports, so it still works dirty.
 func TestUpdateNeverInstallsDirtyTree(t *testing.T) {
+	t.Parallel()
 	installed := func(marker string) bool {
 		_, err := os.Stat(marker)
 		return err == nil
@@ -84,7 +142,8 @@ func TestUpdateNeverInstallsDirtyTree(t *testing.T) {
 	behind := advanceOrigin
 
 	t.Run("clean and up to date installs", func(t *testing.T) {
-		repo, marker := gitFixture(t)
+		t.Parallel()
+		repo, marker := gitFixtureParallel(t)
 		var out bytes.Buffer
 		if err := update(repo, t.TempDir(), false, "", &out); err != nil {
 			t.Fatalf("clean update: %v\n%s", err, out.String())
@@ -95,7 +154,8 @@ func TestUpdateNeverInstallsDirtyTree(t *testing.T) {
 	})
 
 	t.Run("dirty and up to date refuses", func(t *testing.T) {
-		repo, marker := gitFixture(t)
+		t.Parallel()
+		repo, marker := gitFixtureParallel(t)
 		dirty(t, repo)
 		var out bytes.Buffer
 		err := update(repo, t.TempDir(), false, "", &out)
@@ -111,7 +171,8 @@ func TestUpdateNeverInstallsDirtyTree(t *testing.T) {
 	})
 
 	t.Run("dirty and behind refuses without pulling", func(t *testing.T) {
-		repo, marker := gitFixture(t)
+		t.Parallel()
+		repo, marker := gitFixtureParallel(t)
 		before := harness.Inspect(repo).Commit
 		behind(t, repo)
 		dirty(t, repo)
@@ -132,7 +193,8 @@ func TestUpdateNeverInstallsDirtyTree(t *testing.T) {
 	// checkout is refused, exit 1, whether or not it is behind; a clean one
 	// keeps the documented exit 2 when behind (audit 2026-09-30, IN4).
 	t.Run("dirty and behind with --check refuses like the real run", func(t *testing.T) {
-		repo, marker := gitFixture(t)
+		t.Parallel()
+		repo, marker := gitFixtureParallel(t)
 		behind(t, repo)
 		dirty(t, repo)
 		var out bytes.Buffer
@@ -147,7 +209,8 @@ func TestUpdateNeverInstallsDirtyTree(t *testing.T) {
 	})
 
 	t.Run("clean and behind with --check exits 2", func(t *testing.T) {
-		repo, _ := gitFixture(t)
+		t.Parallel()
+		repo, _ := gitFixtureParallel(t)
 		behind(t, repo)
 		var out bytes.Buffer
 		err := update(repo, t.TempDir(), true, "", &out)
@@ -158,7 +221,8 @@ func TestUpdateNeverInstallsDirtyTree(t *testing.T) {
 	})
 
 	t.Run("clean and behind pulls then installs", func(t *testing.T) {
-		repo, marker := gitFixture(t)
+		t.Parallel()
+		repo, marker := gitFixtureParallel(t)
 		before := harness.Inspect(repo).Commit
 		behind(t, repo)
 		var out bytes.Buffer
@@ -177,7 +241,8 @@ func TestUpdateNeverInstallsDirtyTree(t *testing.T) {
 	// exited 0, a promise the real run refuses; a read-only mode resolves
 	// every guard the real run does (plan audit-fix D32, IN4).
 	t.Run("--check on a dirty tree refuses like the real run and installs nothing", func(t *testing.T) {
-		repo, marker := gitFixture(t)
+		t.Parallel()
+		repo, marker := gitFixtureParallel(t)
 		dirty(t, repo)
 		var out bytes.Buffer
 		err := update(repo, t.TempDir(), true, "", &out)
@@ -201,7 +266,8 @@ func TestUpdateNeverInstallsDirtyTree(t *testing.T) {
 // "git could not answer" must refuse, not deploy — a checkout whose state
 // cannot be read is not a clean one.
 func TestUpdateRefusesWhenStatusIsUnknown(t *testing.T) {
-	repo, marker := gitFixture(t)
+	t.Parallel()
+	repo, marker := gitFixtureParallel(t)
 	// Break git's view of the tree while leaving the checkout recognisable:
 	// the objects are gone, so `status` fails where `rev-parse` may not.
 	if err := os.RemoveAll(filepath.Join(repo, ".git", "objects")); err != nil {

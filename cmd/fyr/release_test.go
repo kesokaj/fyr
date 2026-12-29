@@ -29,8 +29,10 @@ func TestReleaseBinaryWithoutCheckout(t *testing.T) {
 		t.Fatalf("a refused install wrote into home: %v", err)
 	}
 
-	defer func(v string) { version = v }(version)
-	version = "v9.9.9"
+	restore := withCLITestOverride(home, func(ov *cliTestOverride) {
+		ov.version = "v9.9.9"
+	})
+	t.Cleanup(restore)
 
 	// A release binary takes no tree at all, so --repo is refused whatever it
 	// points at — and refused, not ignored (ADR-034).
@@ -122,14 +124,17 @@ func TestReleaseBinaryWithoutCheckout(t *testing.T) {
 func TestReleaseBinaryUpdateCheckExitsTwo(t *testing.T) {
 	t.Setenv("FYR_REPO", "")
 	t.Chdir(t.TempDir())
-	defer func(v string) { version = v }(version)
-	version = "v1.0.0"
+	home := t.TempDir()
+	restore := withCLITestOverride(home, func(ov *cliTestOverride) {
+		ov.version = "v1.0.0"
+	})
+	t.Cleanup(restore)
 
 	serveLatestReleaseForTest(t, "v9.9.9", nil)
 	t.Setenv("PATH", t.TempDir())
 
 	var out bytes.Buffer
-	err := run([]string{"update", "--check", "--home", t.TempDir()}, &out)
+	err := run([]string{"update", "--check", "--home", home}, &out)
 	var code exitCode
 	if !errors.As(err, &code) || int(code) != 2 {
 		t.Fatalf("err = %v, want exit code 2", err)
@@ -144,7 +149,7 @@ func TestReleaseBinaryUpdateCheckExitsTwo(t *testing.T) {
 // on it names the cause and the alternative.
 func TestUpdateOnPlainCopyNamesTheAlternative(t *testing.T) {
 	t.Parallel()
-	copy := plainCopyOf(t)
+	copy := fixturePlainRepo(t)
 	home := t.TempDir()
 	var out bytes.Buffer
 	err := run([]string{"update", "--repo", copy, "--home", home}, &out)
@@ -160,7 +165,7 @@ func TestUpdateOnPlainCopyNamesTheAlternative(t *testing.T) {
 
 func TestAdoptOnPlainCopySaysWhereToCommit(t *testing.T) {
 	t.Parallel()
-	copy := plainCopyOf(t)
+	copy := copyPlainRepo(t)
 	home := t.TempDir()
 	src := filepath.Join(t.TempDir(), "widget")
 	if err := os.MkdirAll(src, 0o755); err != nil {
@@ -182,12 +187,11 @@ func TestAdoptOnPlainCopySaysWhereToCommit(t *testing.T) {
 }
 
 func TestAdoptOnReleaseBinaryNamesTheAlternative(t *testing.T) {
-	t.Setenv("FYR_REPO", "")
-	t.Chdir(t.TempDir())
-	defer func(v string) { version = v }(version)
-	version = "v9.9.9"
+	t.Parallel()
+	home := t.TempDir()
+	isolateZipHome(t, home, "v9.9.9")
 	var out bytes.Buffer
-	err := run([]string{"adopt", "widget", "--home", t.TempDir()}, &out)
+	err := run([]string{"adopt", "widget", "--home", home}, &out)
 	if err == nil {
 		t.Fatal("adopt on a release binary succeeded")
 	}
@@ -199,9 +203,13 @@ func TestAdoptOnReleaseBinaryNamesTheAlternative(t *testing.T) {
 }
 
 func TestStatusOnPlainCopyNamesTheRefusal(t *testing.T) {
-	t.Setenv(harness.ChildEnv, "1")
-	copy := plainCopyOf(t)
+	t.Parallel()
+	copy := fixturePlainRepo(t)
 	home := t.TempDir()
+	restore := withCLITestOverride(home, func(ov *cliTestOverride) {
+		ov.env = map[string]string{harness.ChildEnv: "1"}
+	})
+	t.Cleanup(restore)
 	var out bytes.Buffer
 	if err := run([]string{"install", "--repo", copy, "--home", home}, &out); err != nil {
 		t.Fatalf("install from a plain copy: %v\n%s", err, out.String())
