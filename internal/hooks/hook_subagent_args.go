@@ -28,46 +28,20 @@ func FormatModelTag(home, raw string) string {
 	return lbl
 }
 
-func matchesCatalogHookEntry(e models.CatalogEntry, raw, norm string) bool {
-	if strings.EqualFold(e.ID, raw) || strings.EqualFold(e.ID, norm) {
-		return true
-	}
-	return e.DisplayName != "" && strings.EqualFold(e.DisplayName, raw)
-}
-
-func lookupCatalogHookModel(home, s string) (fam, class, eff string, isOrch, found bool) {
+func loadHookCatalog(home string) (models.Catalog, bool) {
 	if strings.TrimSpace(home) == "" {
-		return "", "", "", false, false
+		return models.Catalog{}, false
 	}
 	cat, ok, err := models.LoadCatalog(home)
 	if err != nil || !ok {
-		return "", "", "", false, false
+		return models.Catalog{}, false
 	}
-	norm := strings.TrimPrefix(strings.ToLower(s), "models/")
-	for _, e := range cat.Entries {
-		if matchesCatalogHookEntry(e, s, norm) {
-			orch := e.InteractiveOnly || e.Mode == "orchestrator" || e.Effort == "orchestrator" || models.IsInteractiveOnlyID(e.ID)
-			return strings.ToLower(e.Family), models.NormalizeModelClass(e.Class, e.Tier), strings.ToLower(e.Effort), orch, true
-		}
-	}
-	return "", "", "", false, false
+	return cat, true
 }
 
 func classifyHookModel(home, modelName string) (fam, class, eff string, isOrch bool) {
-	s := strings.TrimSpace(modelName)
-	if s == "" {
-		return "", "", "", false
-	}
-	if f, c, e, orch, ok := lookupCatalogHookModel(home, s); ok {
-		return f, c, e, orch
-	}
-	fam, tier, eff := models.ClassifyModel(s, "")
-	isOrch = models.IsInteractiveOnlyID(s) || eff == "orchestrator"
-	return fam, models.NormalizeModelClass("", tier), eff, isOrch
-}
-
-func isHighEffort(eff string) bool {
-	return eff == "high" || eff == "xhigh" || eff == "max"
+	cat, hasCat := loadHookCatalog(home)
+	return telemetry.ClassifyHookModelWithCatalog(cat, hasCat, modelName)
 }
 
 func isFastExecutionModelForHome(home, modelName string) bool {
@@ -76,20 +50,7 @@ func isFastExecutionModelForHome(home, modelName string) bool {
 		return false
 	}
 	fam, class, eff, isOrch := classifyHookModel(home, s)
-	if isOrch {
-		return false
-	}
-	switch class {
-	case "light":
-		return true
-	case "fast":
-		if fam == "anthropic" {
-			return eff == "low"
-		}
-		return !isHighEffort(eff)
-	default:
-		return false
-	}
+	return !isOrch && telemetry.IsFastHookClass(fam, class, eff)
 }
 
 // NeedsGuardedProUpgradeForHome reports whether a guarded subagent requires a pro model upgrade.
@@ -110,46 +71,19 @@ func NeedsGuardedProUpgradeForHome(home, modelName string) bool {
 	return isFastExecutionModelForHome(home, s)
 }
 
-func isDeepWorkIntent(res vet.Result) bool {
-	return res.Intent == vet.IntentFeature || (res.Intent == vet.IntentBug && res.Score < 70)
-}
-
-func classifyModelNudge(home, s, fam, class, eff string, res vet.Result) (string, string) {
-	if isFastExecutionModelForHome(home, s) && isDeepWorkIntent(res) {
-		return "__model_nudge__:pro", "model tip: architecture/deep-debug turn on fast model — consider a pro builder/planner model or orchestrator"
-	}
-	normClass := models.NormalizeModelClass(class, "")
-	isHeavyPro := normClass == "frontier" && (isHighEffort(eff) || fam == "anthropic")
-	if isHeavyPro && res.Intent == vet.IntentTrivial {
-		return "__model_nudge__:fast", "model tip: trivial turn on heavy pro reasoning model — consider a flash-tier model or orchestrator"
-	}
-	if (eff == "xhigh" || eff == "max") && res.Intent == vet.IntentRelease {
-		return "__model_nudge__:release_effort", "model tip: release/preflight turn on max/xhigh reasoning effort — consider high or medium effort (or orchestrator) for routine release orchestration"
-	}
-	return "", ""
+func classifyModelNudge(_, _, fam, class, eff string, res vet.Result) (string, string) {
+	return telemetry.ClassifyModelNudge(fam, class, eff, res)
 }
 
 func suggestSessionModelNudgeForHome(home string, sc *Scope, convID string, genID, turnNum int, modelName string, res vet.Result) string {
-	s := strings.TrimSpace(modelName)
-	if s == "" || strings.EqualFold(s, "auto") {
-		return ""
-	}
-	fam, class, eff, isOrch := classifyHookModel(home, s)
-	if isOrch {
-		return ""
-	}
-	sent, tip := classifyModelNudge(home, s, fam, class, eff, res)
-	if sent == "" {
-		return ""
-	}
+	cat, hasCat := loadHookCatalog(home)
 	var db *sql.DB
 	if sc != nil && sc.St != nil {
 		db = sc.St.SQLDB
 	}
-	if MarkSessionSentinelOnce(db, convID, genID, turnNum, sent) {
-		return tip
-	}
-	return ""
+	return telemetry.SuggestSessionModelNudgeWithCatalog(cat, hasCat, convID, genID, turnNum, modelName, res, func(cid string, gID, tNum int, key string) bool {
+		return MarkSessionSentinelOnce(db, cid, gID, tNum, key)
+	})
 }
 
 // IsModelGuardedSubagent reports whether name is a guarded audit/judge subagent role.

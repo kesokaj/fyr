@@ -40,7 +40,13 @@ func DedupContextKneeWarning(home, convID, sessionModel string, state readledger
 // DedupContextKneeWarningWithAutoContinue emits a once-per-bucket context-knee warning
 // with either the default or auto-spawn-aware /fyr-handoff cue.
 func DedupContextKneeWarningWithAutoContinue(home, convID, sessionModel string, state readledger.SessionState, markOnce func(convID string, genID, turnNum int, key string) bool, autoContinue bool) (string, string) {
-	knee := models.ContextKneeTokensForHome(home, sessionModel)
+	return DedupContextKneeWarningWithOverrides(convID, sessionModel, state, models.ContextWindowOverrides(home), markOnce, func() bool { return autoContinue })
+}
+
+// DedupContextKneeWarningWithOverrides emits a once-per-bucket context-knee warning
+// using preloaded context-window overrides, invoking autoContinue only when emitted.
+func DedupContextKneeWarningWithOverrides(convID, sessionModel string, state readledger.SessionState, overrides map[string]int64, markOnce func(convID string, genID, turnNum int, key string) bool, autoContinue func() bool) (string, string) {
+	knee := models.ContextKneeWithOverrides(sessionModel, overrides)
 	if knee <= 0 || int64(state.EstTokens) < knee {
 		return "", ""
 	}
@@ -52,10 +58,81 @@ func DedupContextKneeWarningWithAutoContinue(home, convID, sessionModel string, 
 	if knee >= 1000 {
 		kneeLabel = fmt.Sprintf("%dK", (knee+500)/1000)
 	}
-	cue := ContextKneeCue(autoContinue)
+	cue := ContextKneeCue(autoContinue != nil && autoContinue())
 	full := fmt.Sprintf("[CONTEXT_KNEE_WARNING] Session context is ~%dk tokens (>= %s 60%% model knee) — %s.", state.EstTokens/1000, kneeLabel, cue)
 	short := fmt.Sprintf("%dk tokens (>= %s 60%% model knee) — %s", state.EstTokens/1000, kneeLabel, cue)
 	return full, short
+}
+
+func matchHookCatalogEntry(e models.CatalogEntry, raw, norm string) bool {
+	if strings.EqualFold(e.ID, raw) || strings.EqualFold(e.ID, norm) {
+		return true
+	}
+	return e.DisplayName != "" && strings.EqualFold(e.DisplayName, raw)
+}
+
+func isHookHighEffort(eff string) bool {
+	return eff == "high" || eff == "xhigh" || eff == "max"
+}
+
+// ClassifyHookModelWithCatalog classifies modelName using an already-loaded catalog,
+// falling back to models.ClassifyModel when the catalog is absent or unmatched.
+func ClassifyHookModelWithCatalog(cat models.Catalog, hasCat bool, modelName string) (fam, class, eff string, isOrch bool) {
+	s := strings.TrimSpace(modelName)
+	if s == "" {
+		return "", "", "", false
+	}
+	if hasCat {
+		norm := strings.TrimPrefix(strings.ToLower(s), "models/")
+		for _, e := range cat.Entries {
+			if matchHookCatalogEntry(e, s, norm) {
+				orch := e.InteractiveOnly || e.Mode == "orchestrator" || e.Effort == "orchestrator" || models.IsInteractiveOnlyID(e.ID)
+				return strings.ToLower(e.Family), models.NormalizeModelClass(e.Class, e.Tier), strings.ToLower(e.Effort), orch
+			}
+		}
+	}
+	fam, tier, eff := models.ClassifyModel(s, "")
+	return fam, models.NormalizeModelClass("", tier), eff, models.IsInteractiveOnlyID(s) || eff == "orchestrator"
+}
+
+// IsFastHookClass reports whether a classified non-orchestrator model is a fast/light execution tier.
+func IsFastHookClass(fam, class, eff string) bool {
+	return class == "light" || (class == "fast" && ((fam == "anthropic" && eff == "low") || (fam != "anthropic" && !isHookHighEffort(eff))))
+}
+
+// ClassifyModelNudge returns the dedup sentinel key and model-tip copy for a classified non-orchestrator model.
+func ClassifyModelNudge(fam, class, eff string, res vet.Result) (string, string) {
+	deepWork := res.Intent == vet.IntentFeature || (res.Intent == vet.IntentBug && res.Score < 70)
+	if IsFastHookClass(fam, class, eff) && deepWork {
+		return "__model_nudge__:pro", "model tip: architecture/deep-debug turn on fast model — consider a pro builder/planner model or orchestrator"
+	}
+	if models.NormalizeModelClass(class, "") == "frontier" && (isHookHighEffort(eff) || fam == "anthropic") && res.Intent == vet.IntentTrivial {
+		return "__model_nudge__:fast", "model tip: trivial turn on heavy pro reasoning model — consider a flash-tier model or orchestrator"
+	}
+	if (eff == "xhigh" || eff == "max") && res.Intent == vet.IntentRelease {
+		return "__model_nudge__:release_effort", "model tip: release/preflight turn on max/xhigh reasoning effort — consider high or medium effort (or orchestrator) for routine release orchestration"
+	}
+	return "", ""
+}
+
+// SuggestSessionModelNudgeWithCatalog emits a once-per-session model nudge using an already-loaded catalog.
+func SuggestSessionModelNudgeWithCatalog(cat models.Catalog, hasCat bool, convID string, genID, turnNum int, modelName string, res vet.Result, markOnce func(convID string, genID, turnNum int, key string) bool) string {
+	s := strings.TrimSpace(modelName)
+	if s == "" || strings.EqualFold(s, "auto") {
+		return ""
+	}
+	fam, class, eff, isOrch := ClassifyHookModelWithCatalog(cat, hasCat, s)
+	if isOrch {
+		return ""
+	}
+	sent, tip := ClassifyModelNudge(fam, class, eff, res)
+	if sent == "" {
+		return ""
+	}
+	if markOnce == nil || markOnce(convID, genID, turnNum, sent) {
+		return tip
+	}
+	return ""
 }
 
 // FinalizeHookEnvelope renders the banner, persists vet history, and writes the process artifact.

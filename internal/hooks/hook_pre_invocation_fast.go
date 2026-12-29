@@ -333,17 +333,12 @@ func dedupContextKneeWithOverrides(home string, sc *Scope, convID, modelID strin
 			root = sc.Projects[0]
 		}
 	}
-	knee := models.ContextKneeWithOverrides(modelID, overrides)
-	if knee <= 0 || int64(state.EstTokens) < knee || !MarkSessionSentinelOnce(db, convID, state.GenerationID, state.TurnCount, telemetry.ContextKneeSentinelKey(int64(state.EstTokens), knee)) {
-		return "", ""
+	markOnce := func(cid string, genID, turnNum int, key string) bool {
+		return MarkSessionSentinelOnce(db, cid, genID, turnNum, key)
 	}
-	kneeLabel := fmt.Sprintf("%d tokens", knee)
-	if knee >= 1000 {
-		kneeLabel = fmt.Sprintf("%dK", (knee+500)/1000)
-	}
-	cue := telemetry.ContextKneeCue(allowAutoContinue && hookAutoContinuePreCompact(home, root))
-	return fmt.Sprintf("[CONTEXT_KNEE_WARNING] Session context is ~%dk tokens (>= %s 60%% model knee) — %s.", state.EstTokens/1000, kneeLabel, cue),
-		fmt.Sprintf("%dk tokens (>= %s 60%% model knee) — %s", state.EstTokens/1000, kneeLabel, cue)
+	return telemetry.DedupContextKneeWarningWithOverrides(convID, modelID, state, overrides, markOnce, func() bool {
+		return allowAutoContinue && hookAutoContinuePreCompact(home, root)
+	})
 }
 
 func buildTurnCompactRehydrate(o Options, sc *Scope, dir string, in HookInput, state readledger.SessionState) string {
@@ -416,58 +411,14 @@ func evaluatePreInvocationModelPolicyWithCatalog(home, modelID string, pCat preI
 	return msg + " — switch model in Antigravity UI"
 }
 
-func classifyHookModelWithCatalog(pCat preInvocationCatalog, s string) (fam, class, eff string, isOrch bool) {
-	if pCat.hasModels {
-		norm := strings.TrimPrefix(strings.ToLower(s), "models/")
-		for _, e := range pCat.modelsCat.Entries {
-			if matchesCatalogHookEntry(e, s, norm) {
-				orch := e.InteractiveOnly || e.Mode == "orchestrator" || e.Effort == "orchestrator" || models.IsInteractiveOnlyID(e.ID)
-				return strings.ToLower(e.Family), models.NormalizeModelClass(e.Class, e.Tier), strings.ToLower(e.Effort), orch
-			}
-		}
-	}
-	fam, tier, eff := models.ClassifyModel(s, "")
-	return fam, models.NormalizeModelClass("", tier), eff, models.IsInteractiveOnlyID(s) || eff == "orchestrator"
-}
-
-func isFastHookClass(fam, class, eff string) bool {
-	return class == "light" || (class == "fast" && ((fam == "anthropic" && eff == "low") || (fam != "anthropic" && !isHighEffort(eff))))
-}
-
-func classifyModelNudgeWithCatalog(fam, class, eff string, res vet.Result) (string, string) {
-	if isFastHookClass(fam, class, eff) && isDeepWorkIntent(res) {
-		return "__model_nudge__:pro", "model tip: architecture/deep-debug turn on fast model — consider a pro builder/planner model or orchestrator"
-	}
-	if models.NormalizeModelClass(class, "") == "frontier" && (isHighEffort(eff) || fam == "anthropic") && res.Intent == vet.IntentTrivial {
-		return "__model_nudge__:fast", "model tip: trivial turn on heavy pro reasoning model — consider a flash-tier model or orchestrator"
-	}
-	if (eff == "xhigh" || eff == "max") && res.Intent == vet.IntentRelease {
-		return "__model_nudge__:release_effort", "model tip: release/preflight turn on max/xhigh reasoning effort — consider high or medium effort (or orchestrator) for routine release orchestration"
-	}
-	return "", ""
-}
-
 func suggestSessionModelNudgeWithCatalog(pCat preInvocationCatalog, sc *Scope, convID string, genID, turnNum int, modelName string, res vet.Result) string {
-	s := strings.TrimSpace(modelName)
-	if s == "" || strings.EqualFold(s, "auto") {
-		return ""
-	}
-	fam, class, eff, isOrch := classifyHookModelWithCatalog(pCat, s)
-	if isOrch {
-		return ""
-	}
-	sent, tip := classifyModelNudgeWithCatalog(fam, class, eff, res)
-	if sent == "" {
-		return ""
-	}
 	var db *sql.DB
 	if sc != nil {
 		db = sc.St.DB()
 	}
-	if MarkSessionSentinelOnce(db, convID, genID, turnNum, sent) {
-		return tip
-	}
-	return ""
+	return telemetry.SuggestSessionModelNudgeWithCatalog(pCat.modelsCat, pCat.hasModels, convID, genID, turnNum, modelName, res, func(cid string, gID, tNum int, key string) bool {
+		return MarkSessionSentinelOnce(db, cid, gID, tNum, key)
+	})
 }
 
 func loadTurnHistoryCtx(ctx context.Context, sc *Scope, convID string, state readledger.SessionState) (*vet.HistoryRow, map[string]bool, []string) {

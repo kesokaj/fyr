@@ -133,6 +133,7 @@ function bindToolbarControls() {
     state.physics = !state.physics;
     const btn = document.getElementById('physicsBtn');
     btn.textContent = state.physics ? 'Pause' : 'Resume';
+    btn.setAttribute('aria-label', state.physics ? 'Pause simulation' : 'Resume simulation');
     btn.setAttribute('aria-pressed', String(!state.physics));
     if (state.physics) wakeSimulation(0.35); else scheduleRender();
   });
@@ -142,6 +143,7 @@ function bindToolbarControls() {
     document.documentElement.classList.toggle('light', state.light);
     const btn = document.getElementById('themeBtn');
     btn.textContent = state.light ? 'Dark' : 'Light';
+    btn.setAttribute('aria-label', state.light ? 'Dark theme' : 'Light theme');
     btn.setAttribute('aria-pressed', String(state.light));
     recolorNodes(); updateUILists(); scheduleRender();
   });
@@ -178,7 +180,7 @@ function bindSearchAndKeys() {
     }
     hits.sort((a, b) => b.pr - a.pr);
     if (hits.length === 0) {
-      const emptyRow = makeEl('div', 'sr-item');
+      const emptyRow = makeEl('div', 'sr-empty');
       emptyRow.appendChild(makeEl('span', 'sr-meta', 'No matches'));
       searchResults.appendChild(emptyRow);
     } else {

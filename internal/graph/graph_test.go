@@ -584,3 +584,85 @@ func TestGraphBuildNaNSafeSort(t *testing.T) {
 		t.Fatalf("RenderJSON after NaN sanitization failed: %v", err)
 	}
 }
+
+func TestGraphA11yToggleAndEmptyState(t *testing.T) {
+	t.Parallel()
+	var htmlBuf bytes.Buffer
+	if err := RenderHTML(&htmlBuf, Build(sampleMaliciousInput())); err != nil {
+		t.Fatalf("RenderHTML: %v", err)
+	}
+	htmlStr := htmlBuf.String()
+
+	jsBytes, err := os.ReadFile(filepath.Join("assets", "graph.js"))
+	if err != nil {
+		t.Fatalf("read assets/graph.js: %v", err)
+	}
+	jsSrc := string(jsBytes)
+
+	cssBytes, err := os.ReadFile(filepath.Join("assets", "graph.css"))
+	if err != nil {
+		t.Fatalf("read assets/graph.css: %v", err)
+	}
+	cssSrc := string(cssBytes)
+
+	// (a) WCAG 2.5.3 Label in Name: physicsBtn and themeBtn must keep aria-label
+	// aligned with swapped visible textContent alongside aria-pressed.
+	for _, tc := range []struct {
+		name string
+		want string
+	}{
+		{"physics initial markup", `id="physicsBtn" aria-label="Pause simulation" aria-pressed="false">Pause</button>`},
+		{"theme initial markup", `id="themeBtn" aria-label="Light theme" aria-pressed="false">Light</button>`},
+		{"physics dynamic text", `btn.textContent = state.physics ? 'Pause' : 'Resume';`},
+		{"physics dynamic aria-label", `btn.setAttribute('aria-label', state.physics ? 'Pause simulation' : 'Resume simulation');`},
+		{"physics dynamic aria-pressed", `btn.setAttribute('aria-pressed', String(!state.physics));`},
+		{"theme dynamic text", `btn.textContent = state.light ? 'Dark' : 'Light';`},
+		{"theme dynamic aria-label", `btn.setAttribute('aria-label', state.light ? 'Dark theme' : 'Light theme');`},
+		{"theme dynamic aria-pressed", `btn.setAttribute('aria-pressed', String(state.light));`},
+	} {
+		if !strings.Contains(htmlStr, tc.want) {
+			t.Errorf("%s: rendered HTML missing %q", tc.name, tc.want)
+		}
+	}
+
+	// Verify WCAG 2.5.3 invariant for all toggle label pairs: accessible name contains visible label.
+	for _, pair := range [][2]string{
+		{"Pause", "Pause simulation"},
+		{"Resume", "Resume simulation"},
+		{"Light", "Light theme"},
+		{"Dark", "Dark theme"},
+	} {
+		if !strings.Contains(strings.ToLower(pair[1]), strings.ToLower(pair[0])) {
+			t.Errorf("WCAG 2.5.3 violation: aria-label %q does not contain visible label %q", pair[1], pair[0])
+		}
+	}
+
+	// (b) "No matches" empty row must use dedicated non-interactive .sr-empty class, not .sr-item.
+	if !strings.Contains(jsSrc, `makeEl('div', 'sr-empty')`) {
+		t.Error(`assets/graph.js missing non-interactive makeEl('div', 'sr-empty') for "No matches"`)
+	}
+	if strings.Contains(jsSrc, `makeEl('div', 'sr-item')`) {
+		t.Error(`assets/graph.js still uses interactive makeEl('div', 'sr-item') for empty state`)
+	}
+	if strings.Contains(htmlStr, `makeEl('div', 'sr-item')`) {
+		t.Error(`rendered HTML still contains makeEl('div', 'sr-item')`)
+	}
+
+	// .sr-empty must be defined in graph.css without interactive hover/focus/cursor styles.
+	_, afterEmpty, ok := strings.Cut(cssSrc, ".sr-empty {")
+	if !ok {
+		t.Fatal("assets/graph.css missing .sr-empty rule")
+	}
+	emptyRule, _, ok := strings.Cut(afterEmpty, "}")
+	if !ok {
+		t.Fatal("assets/graph.css has unterminated .sr-empty rule")
+	}
+	if strings.Contains(emptyRule, "cursor: pointer") || strings.Contains(emptyRule, "cursor:pointer") {
+		t.Errorf("assets/graph.css .sr-empty rule must not set cursor: pointer: %q", emptyRule)
+	}
+	for _, forbidden := range []string{".sr-empty:hover", ".sr-empty:focus"} {
+		if strings.Contains(cssSrc, forbidden) {
+			t.Errorf("assets/graph.css must not define interactive pseudo-class %q", forbidden)
+		}
+	}
+}
