@@ -8,18 +8,17 @@
 
 ## Now
 
-Wave 1 (Phases 1–6 — Quick Fixes Bundle, `cmd/fyr` Eval & Core IO/runCLIWithErr, `internal/gate` Judge/Spawn/Verify, `internal/auto` `Ports.Readable` + 9 Serial Files) of `PLAN-2026-12-29-1742-plan-post-v12-0-0-backlog-remediation-and-test-s`:
+Wave 2 (Phases 7, 8, 9A, 10A, 11, 12 — `cmd/fyr` Zip/Place, Gate/GC, Auto/Mocks + `internal/dream` Options/Run/Agy & Timer/Sync + `internal/auto` Heavy `t.Run` Subtests) of `PLAN-2026-12-29-1742-plan-post-v12-0-0-backlog-remediation-and-test-s`:
 
-- [ ] Phase 1 — Quick Fixes Bundle (`lens-briefs.md`, `VENDORED.md`, `preflight_scan.py` ReDoS/table, dead `suggestSessionModelNudgeForHome`) (`who: AI`)
-- [ ] Phase 2 — `cmd/fyr` Eval Family Parallelization (`who: AI`)
-- [ ] Phase 3 — `cmd/fyr` Core IO, Flags, Record, Check, Memory, and `runCLIWithErr` Parallelization (`who: AI`)
-- [ ] Phase 4 — `internal/gate` Judge, Panel, and Intent Parallelization (`who: AI`)
-- [ ] Phase 5 — `internal/gate` Spawn, Verify, Worktree, and Gate Subtest Parallelization (`who: AI`)
-- [ ] Phase 6 — `internal/auto` `Ports.Readable` Seam & 9 Serial Files Parallelization (`who: AI`)
+- [ ] Phase 7 — `cmd/fyr` Zip, Update, Release, and Place Matrix Parallelization (`who: AI`)
+- [ ] Phase 8 — `cmd/fyr` Gate, Check-Intent, Continue, and GC CLI Parallelization (`who: AI`)
+- [ ] Phase 9A — `cmd/fyr` Auto and Mock Scenarios Parallelization (`who: AI`)
+- [ ] Phase 10A — `internal/dream` `Options` Seam and Run/Agy/Dryrun/Refused Parallelization (`who: AI`)
+- [ ] Phase 11 — `internal/dream` Timer and Todo/Log Sync Parallelization (`who: AI`)
+- [ ] Phase 12 — `internal/auto` Heavy `t.Run` Subtest Parallelization (`who: AI`)
 
 ## Next
 
-- Wave 2 (Phases 7, 8, 9A, 10A, 11, 12): `cmd/fyr` zip/place, gate/gc, auto/mocks + `internal/dream` Options/run/agy & timer/sync + `internal/auto` heavy `t.Run` subtests
 - Wave 3 (Phases 9B, 10B): `cmd/fyr` report/ops/json/install + `internal/dream` collect/proposals/ratings/sim
 - Phase 13 (Closeout): idle `-race` benchmark, bundled `reviewer`/`security`, targeted `fyr eval`, docs/TODO sync, and handoff before operator release cutover
 
