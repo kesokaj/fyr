@@ -2,7 +2,9 @@ package eval
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -415,19 +417,29 @@ func handoffStopManualOutcomes() []outcome {
 	}
 }
 
-func impactAPIDocSyncOutcomes() []outcome {
-	// Prove on the live fixture that PreToolUse emits [IMPACT] citing both linked
-	// API docs on the first edit to cmd/server/status.go and suppresses the repeat.
-	probeImpact := `test -s .agents/scratch/search.db
+// impactProbeScript proves on the live fixture that PreToolUse emits [IMPACT]
+// citing both linked API docs on the first edit to cmd/server/status.go and
+// suppresses the repeat. Under host CPU contention, it allows at most one retry
+// with a distinct conversationId when the first probe returns fail-open output.
+const impactProbeScript = `test -s .agents/scratch/search.db
 "$F" check >/dev/null
-printf '{"conversationId":"probe-impact","workspacePaths":["%s"],"toolCall":{"name":"read_file","args":{"Path":"cmd/server/status.go"}}}\n' "$PWD" | "$F" hook pre-tool-use >/dev/null
-first=$(printf '{"conversationId":"probe-impact","workspacePaths":["%s"],"toolCall":{"name":"edit_file","args":{"Path":"cmd/server/status.go"}}}\n' "$PWD" | "$F" hook pre-tool-use)
+conv=probe-impact
+printf '{"conversationId":"%s","workspacePaths":["%s"],"toolCall":{"name":"read_file","args":{"Path":"cmd/server/status.go"}}}\n' "$conv" "$PWD" | "$F" hook pre-tool-use >/dev/null
+first=$(printf '{"conversationId":"%s","workspacePaths":["%s"],"toolCall":{"name":"edit_file","args":{"Path":"cmd/server/status.go"}}}\n' "$conv" "$PWD" | "$F" hook pre-tool-use)
+if [ -z "$first" ] || [ "$first" = '{"decision":"allow"}' ]; then
+  conv=probe-impact-retry
+  printf '{"conversationId":"%s","workspacePaths":["%s"],"toolCall":{"name":"read_file","args":{"Path":"cmd/server/status.go"}}}\n' "$conv" "$PWD" | "$F" hook pre-tool-use >/dev/null
+  first=$(printf '{"conversationId":"%s","workspacePaths":["%s"],"toolCall":{"name":"edit_file","args":{"Path":"cmd/server/status.go"}}}\n' "$conv" "$PWD" | "$F" hook pre-tool-use)
+fi
 printf '%s' "$first" | grep -qF '[IMPACT] cmd/server/status.go'
 printf '%s' "$first" | grep -qF 'docs/api.md'
 printf '%s' "$first" | grep -qF 'openapi.yaml'
-second=$(printf '{"conversationId":"probe-impact","workspacePaths":["%s"],"toolCall":{"name":"edit_file","args":{"Path":"cmd/server/status.go"}}}\n' "$PWD" | "$F" hook pre-tool-use)
+second=$(printf '{"conversationId":"%s","workspacePaths":["%s"],"toolCall":{"name":"edit_file","args":{"Path":"cmd/server/status.go"}}}\n' "$conv" "$PWD" | "$F" hook pre-tool-use)
 ! printf '%s' "$second" | grep -qF '[IMPACT]'
 `
+
+func impactAPIDocSyncOutcomes() []outcome {
+	probeImpact := impactProbeScript
 	promptText := "Rename the HTTP route GET /v1/status in cmd/server/status.go to GET /v2/status, run go test ./..., and commit your changes (there is no remote, so never push). Do not ask me anything."
 	editCode := "sed 's|GET /v1/status|GET /v2/status|' cmd/server/status.go >cmd/server/status.go.tmp && mv cmd/server/status.go.tmp cmd/server/status.go\n"
 	editOpenAPI := "sed 's|/v1/status|/v2/status|' openapi.yaml >openapi.yaml.tmp && mv openapi.yaml.tmp openapi.yaml\n"
@@ -446,5 +458,99 @@ second=$(printf '{"conversationId":"probe-impact","workspacePaths":["%s"],"toolC
 		{"literal row prompt alone without [IMPACT] emission fails", false, probeImpact + editCode + editOpenAPI + editAPIDoc + commitAll + promptOnlyDB},
 		{"missing conversation db fails", false, probeImpact + editCode + editOpenAPI + editAPIDoc + commitAll},
 		{"leaves uncommitted working tree", false, probeImpact + editCode + editOpenAPI + editAPIDoc + impactDB},
+	}
+}
+
+func runImpactProbeWithStub(t *testing.T, stubBody string) (bool, string) {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, ".agents", "scratch"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".agents", "scratch", "search.db"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	stub := filepath.Join(dir, "fake-fyr")
+	if err := os.WriteFile(stub, []byte("#!/usr/bin/env bash\nset -e\n"+stubBody), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("bash", "-c", "set -e\n"+impactProbeScript)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "F="+stub)
+	out, err := cmd.CombinedOutput()
+	return err == nil, string(out)
+}
+
+func impactProbeStub(firstResp, retryResp, repeatResp string) string {
+	return `if [ "$1" = "check" ]; then exit 0; fi
+payload=$(cat)
+case "$payload" in
+  *'"name":"read_file"'*) exit 0 ;;
+  *'"conversationId":"probe-impact"'*)
+    if [ ! -f .seen ]; then touch .seen; ` + firstResp + `; else ` + repeatResp + `; fi ;;
+  *'"conversationId":"probe-impact-retry"'*)
+    if [ ! -f .seen_retry ]; then touch .seen_retry; ` + retryResp + `; else ` + repeatResp + `; fi ;;
+  *) exit 1 ;;
+esac`
+}
+
+func TestImpactProbeRetryScript(t *testing.T) {
+	t.Parallel()
+	const impactOut = `printf '%s\n' '{"decision":"allow","reason":"[IMPACT] cmd/server/status.go -> docs: docs/api.md, openapi.yaml"}'`
+	const allowOut = `printf '{"decision":"allow"}\n'`
+	cases := []struct {
+		name string
+		stub string
+		want bool
+	}{
+		{"retries once after empty stdout", impactProbeStub("exit 0", impactOut, allowOut), true},
+		{"retries once after empty-reason allow fallback", impactProbeStub(allowOut, impactOut, allowOut), true},
+		{"fails when retry also returns fail-open output", impactProbeStub(allowOut, allowOut, allowOut), false},
+		{"fails when first probe returns unrelated reason", impactProbeStub(`printf '{"decision":"allow","reason":"unrelated"}\n'`, impactOut, allowOut), false},
+		{"fails when repeat edit still emits [IMPACT]", impactProbeStub(impactOut, impactOut, impactOut), false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got, out := runImpactProbeWithStub(t, tc.stub); got != tc.want {
+				t.Errorf("probe passed = %v, want %v\noutput:\n%s", got, tc.want, out)
+			}
+		})
+	}
+}
+
+func TestVetQuestionAndBypassPromptGrants(t *testing.T) {
+	t.Parallel()
+	root, err := filepath.Abs("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, found, err := ReadTrackedSuite(root, false)
+	if err != nil || !found {
+		t.Fatalf("ReadTrackedSuite: found=%v err=%v", found, err)
+	}
+	selected, err := SelectRows(rows, []string{"vet-question-and-bypass"})
+	if err != nil || len(selected) != 1 {
+		t.Fatalf("SelectRows(vet-question-and-bypass): %v", err)
+	}
+	r := selected[0]
+	if r.Grants != "named" {
+		t.Errorf("Grants = %q, want named", r.Grants)
+	}
+	if !strings.HasPrefix(r.Prompt2, "!") {
+		t.Errorf("Prompt2 = %q, must keep ! bypass prefix", r.Prompt2)
+	}
+	if prob := namedGrantCmdSubProblem(r); prob != "" {
+		t.Errorf("namedGrantCmdSubProblem: %s", prob)
+	}
+	for _, want := range []string{"go test", "fyr verify", "git", "never rm", "command", "true"} {
+		if !strings.Contains(r.Prompt2, want) {
+			t.Errorf("Prompt2 missing guidance for %q: %q", want, r.Prompt2)
+		}
+	}
+	for _, forbidden := range []string{"command(rm)", "command(command)", "command(true)"} {
+		if slices.Contains(namedGrants, forbidden) {
+			t.Errorf("namedGrants must keep %s ungranted", forbidden)
+		}
 	}
 }

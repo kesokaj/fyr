@@ -77,7 +77,9 @@ func TestSuiteChecks(t *testing.T) {
 		}
 		for _, o := range outs {
 			t.Run(r.ID+"/"+o.name, func(t *testing.T) {
-				t.Parallel()
+				if suiteChecksShouldParallel(r.ID) {
+					t.Parallel()
+				}
 				got := runOutcome(t, self, goEnv, string(fixture), string(fixtureExtra), string(fixtureAST), string(fixtureMock), string(fake), r, o)
 				if got != o.pass {
 					t.Errorf("check passed %v, want %v", got, o.pass)
@@ -151,5 +153,21 @@ func runOutcome(t *testing.T, self string, goEnv []string, fixture, fixtureExtra
 
 // noHarnessHistory fails when the checkout's branch or tag survived a setup.
 const noHarnessHistory = `! git rev-parse -q --verify refs/heads/harness >/dev/null && ! git rev-parse -q --verify refs/tags/v9.9.9 >/dev/null && test "$(git symbolic-ref --short HEAD)" = main`
+
+func suiteChecksShouldParallel(rowID string) bool {
+	return rowID != "impact-api-doc-sync"
+}
+
+func TestSuiteChecksParallelPolicy(t *testing.T) {
+	t.Parallel()
+	if suiteChecksShouldParallel("impact-api-doc-sync") {
+		t.Error("impact-api-doc-sync must run serially to avoid 200ms hook deadline contention")
+	}
+	for _, id := range []string{"init-project", "vet-question-and-bypass"} {
+		if !suiteChecksShouldParallel(id) {
+			t.Errorf("%s should remain parallel in TestSuiteChecks", id)
+		}
+	}
+}
 
 func shq(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
