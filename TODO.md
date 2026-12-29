@@ -8,18 +8,13 @@
 
 ## Now
 
-Wave 2 (Phases 7, 8, 9A, 10A, 11, 12 — `cmd/fyr` Zip/Place, Gate/GC, Auto/Mocks + `internal/dream` Options/Run/Agy & Timer/Sync + `internal/auto` Heavy `t.Run` Subtests) of `PLAN-2026-12-29-1742-plan-post-v12-0-0-backlog-remediation-and-test-s`:
+Wave 3 (Phases 9B, 10B — `cmd/fyr` Report/Metrics/Graph/Ops/Models/Status/JSON/Install + `internal/dream` Collect/Metrics/Prompt/Proposals/Ratings/SIM) of `PLAN-2026-12-29-1742-plan-post-v12-0-0-backlog-remediation-and-test-s`:
 
-- [ ] Phase 7 — `cmd/fyr` Zip, Update, Release, and Place Matrix Parallelization (`who: AI`)
-- [ ] Phase 8 — `cmd/fyr` Gate, Check-Intent, Continue, and GC CLI Parallelization (`who: AI`)
-- [ ] Phase 9A — `cmd/fyr` Auto and Mock Scenarios Parallelization (`who: AI`)
-- [ ] Phase 10A — `internal/dream` `Options` Seam and Run/Agy/Dryrun/Refused Parallelization (`who: AI`)
-- [ ] Phase 11 — `internal/dream` Timer and Todo/Log Sync Parallelization (`who: AI`)
-- [ ] Phase 12 — `internal/auto` Heavy `t.Run` Subtest Parallelization (`who: AI`)
+- [ ] Phase 9B — `cmd/fyr` Report, Metrics, Graph, Ops, Models, Status, JSON & Install Parallelization (`who: AI`)
+- [ ] Phase 10B — `internal/dream` Collect, Metrics, Prompt, Proposals, Ratings & SIM Parallelization (`who: AI`)
 
 ## Next
 
-- Wave 3 (Phases 9B, 10B): `cmd/fyr` report/ops/json/install + `internal/dream` collect/proposals/ratings/sim
 - Phase 13 (Closeout): idle `-race` benchmark, bundled `reviewer`/`security`, targeted `fyr eval`, docs/TODO sync, and handoff before operator release cutover
 
 ## Backlog
