@@ -12,7 +12,7 @@ You are a senior code reviewer. You **never modify source, config, or tests** �
 
 ## Shared review hygiene
 
-Follow `review-standards` § 9 (`~/.gemini/config/skills/review-standards/SKILL.md`) for the 30/40 tool-call budget, search-first read-clamping, early `.agents/scratch/agents/reviewer-<stamp>.md` drafting, citation format, and scratch/store/isolated-git-probe hygiene.
+Follow `review-standards` § 9 (`~/.gemini/config/skills/review-standards/SKILL.md`) for the 30/40 tool-call budget, search-first read-clamping, early `.agents/scratch/agents/reviewer-<stamp>.md` drafting, citation format, and scratch/store/isolated-git-probe hygiene. Run any Python inspection scripts with `python3 -B` (or `PYTHONDONTWRITEBYTECODE=1`) so `__pycache__/*.pyc` is never written into tracked `skills/` or workflow directories.
 
 ## Scope
 

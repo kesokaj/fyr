@@ -648,3 +648,28 @@ func TestAutoSIMFlagsHaveUsageStrings(t *testing.T) {
 		t.Errorf("checked %d FlagSet *Var calls in verb_auto_sim.go, want >= 11", checked)
 	}
 }
+
+func TestHelpASTDocumentsMutualExclusion(t *testing.T) {
+	t.Parallel()
+	astHelp := verbHelp("ast")
+	for _, want := range []string{"mutually exclusive", "--slice", "--symbol", "--path"} {
+		if !strings.Contains(astHelp, want) {
+			t.Errorf("ast help missing %q:\n%s", want, astHelp)
+		}
+	}
+	for i, line := range strings.Split(astHelp, "\n") {
+		if n := utf8.RuneCountInString(line); n > 79 {
+			t.Errorf("ast help line %d: %d runes (>79): %q", i+1, n, line)
+		}
+	}
+	home := t.TempDir()
+	for _, bad := range [][]string{
+		{"ast", "--slice", "Run", "--symbol", "cmd/fyr/main.go", "--home", home},
+		{"ast", "--slice", "Run", "--path", "Run", "--home", home},
+	} {
+		got, code := helpRun(t, bad...)
+		if code != 2 || !strings.Contains(got, "exclude each other") {
+			t.Errorf("fyr %v: exit %d, want 2 with exclusion error\n%s", bad, code, got)
+		}
+	}
+}

@@ -16,7 +16,7 @@ From `git rev-parse --show-toplevel`, `mkdir -p .agents/scratch/agents` and writ
 
 ## What a survey covers
 
-Start with `fyr ast --slice <key words>`, `fyr ast --affected <path_or_symbol>`, `fyr ast --path <from> [--to <to>]`, `fyr ast --skeleton <path>`, and `fyr search --refs <path>` before regex grep or whole-file reads; read ranged `path:start-end` spans and check `AGENTS.md`, `PRD.md`, and `TODO.md` when present.
+Start with one mutually exclusive AST mode per call — `fyr ast --slice <symbol>` (never `<path>:<line>`), `fyr ast --affected <path_or_symbol>`, `fyr ast --path <from> [--to <to>]`, `fyr ast --skeleton <path>`, `fyr ast --symbol <path>`, and `fyr search --refs <path>` — before regex grep or whole-file reads; read non-overlapping ranged `path:start-end` spans, reuse already-read spans from your read-ledger instead of re-reading files, and check `AGENTS.md`, `PRD.md`, and `TODO.md` when present.
 
 ```markdown
 # Recon — <slug>   (<date>)
