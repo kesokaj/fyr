@@ -1,6 +1,11 @@
 package metrics
 
-import "fmt"
+import (
+	"fmt"
+	"strings"
+
+	"github.com/kesokaj/fyr/internal/search"
+)
 
 const (
 	ruleDirectShellRead           = "bash_read_bypass"
@@ -223,6 +228,85 @@ func priorStructuralRiskCount(sum Summary) float64 {
 	return float64(countTrue(cycleRisk, couplingRisk, largeRisk))
 }
 
+func buildDiagnosticReportWithRejected(sum Summary, evals []EvalRow, scope, projectRoot string, prevDigest *DailyDigest, rejected map[string]struct{}) DiagnosticReport {
+	normScope, idPrefix := resolveDiagnosticScope(scope, projectRoot)
+	var raw []DiagnosticSignal
+	raw = appendSessionSignals(raw, sum, idPrefix)
+	raw = appendAdherenceSignals(raw, sum, idPrefix)
+	raw = appendStructuralSignals(raw, sum, idPrefix)
+	raw = appendHealthRegressionSignals(raw, sum, idPrefix)
+	raw = appendRunAndEvalSignals(raw, sum, evals, normScope, idPrefix)
+	applyRejectedProposalSuppression(raw, prevDigest, rejected)
+	applyPersistenceHysteresis(raw, sum, prevDigest)
+	signals := dedupAndSortSignals(raw)
+	assignDiagnosticActions(signals)
+	genAt := sum.Window["until"]
+	if genAt == "" {
+		genAt = "1970-01-01"
+	}
+	return DiagnosticReport{
+		Scope:       normScope,
+		GeneratedAt: printable(genAt),
+		Signals:     signals,
+	}
+}
+
+func applyRejectedProposalSuppression(signals []DiagnosticSignal, prevDigest *DailyDigest, rejected map[string]struct{}) {
+	if len(rejected) == 0 {
+		return
+	}
+	for i := range signals {
+		if _, ok := rejected[signals[i].Rule]; !ok {
+			continue
+		}
+		baseline := rejectedSignalBaseline(signals[i], prevDigest)
+		if baseline > 0 && signals[i].Current > baseline*rejectedSignalWorsenMultiplier {
+			continue
+		}
+		signals[i].Severity = "low"
+		if !strings.HasSuffix(signals[i].Summary, rejectedSignalSuffix) {
+			signals[i].Summary += rejectedSignalSuffix
+		}
+	}
+}
+
+func rejectedSignalBaseline(sig DiagnosticSignal, prevDigest *DailyDigest) float64 {
+	if b := prevDigestSignalBaseline(sig.Rule, prevDigest); b > 0 {
+		return b
+	}
+	if sig.Previous > 0 {
+		return sig.Previous
+	}
+	return 0
+}
+
+func prevDigestSignalBaseline(rule string, prevDigest *DailyDigest) float64 {
+	if prevDigest == nil {
+		return 0
+	}
+	st := prevDigest.ASTSnapshot
+	switch rule {
+	case "hidden_coupling":
+		return float64(st.HiddenCouplingEditPairs)
+	case "large_files_concentration":
+		return float64(st.LargeFilesOver350)
+	case "god_node_churn":
+		return st.GodNodeChurnRate
+	case "structural_regression":
+		return float64(structuralRiskCount(st))
+	default:
+		return 0
+	}
+}
+
+func structuralRiskCount(st search.StructuralSignals) int {
+	cycleRisk := st.ProdPkgCycles >= minProdPkgCycles
+	couplingRisk := st.HiddenCouplingEditPairs >= minHiddenCouplingPairs
+	largeRisk := st.TotalCodeFiles >= minDiagnosticSessions && st.LargeFilesOver350 >= minLargeFileSpikeCnt &&
+		float64(st.LargeFilesOver350)/float64(st.TotalCodeFiles) >= largeFileSpikeRatio
+	return countTrue(cycleRisk, couplingRisk, largeRisk)
+}
+
 func applyPersistenceHysteresis(signals []DiagnosticSignal, sum Summary, prevDigest *DailyDigest) {
 	for i := range signals {
 		if signals[i].Severity != "high" || isStaticHighSignal(signals[i].Rule, sum) {
@@ -248,7 +332,13 @@ func isHighConfirmedByPriorDigest(rule string, prevDigest *DailyDigest) bool {
 		return false
 	}
 	for _, s := range prevDigest.Signals {
-		if s.Rule == rule && (s.Severity == "high" || s.Severity == "medium") {
+		if s.Rule != rule {
+			continue
+		}
+		if s.Severity == "high" || s.Severity == "medium" {
+			return true
+		}
+		if s.Severity == "low" && strings.HasSuffix(s.Summary, rejectedSignalSuffix) {
 			return true
 		}
 	}

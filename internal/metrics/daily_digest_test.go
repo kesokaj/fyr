@@ -487,3 +487,153 @@ func hasDigestRule(sigs []DigestAction, rule string) bool {
 	}
 	return false
 }
+
+func TestDiagnosticRejectedProposalSuppressionDailyDigest(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+	const wantSuffix = "; operator-rejected proposal acknowledged"
+	const canaryProse = "/Users/alice/secret-digest-proposal"
+
+	buildDigest := func(t *testing.T, home string, s *Store, curPairs int, prevDigest *DailyDigest) DailyDigest {
+		t.Helper()
+		if prevDigest != nil {
+			if err := SaveDailyDigest(s, *prevDigest); err != nil {
+				t.Fatalf("SaveDailyDigest: %v", err)
+			}
+		}
+		curSum := newSummary(now.AddDate(0, 0, -7), now)
+		prevSum := newSummary(now.AddDate(0, 0, -14), now.AddDate(0, 0, -7))
+		curSum.Health.Structural = search.StructuralSignals{
+			HiddenCouplingEditPairs: curPairs,
+			TotalCodeFiles:          20,
+			TotalProdPkgs:           8,
+		}
+		prevPairs := curPairs
+		if prevDigest != nil {
+			prevPairs = prevDigest.ASTSnapshot.HiddenCouplingEditPairs
+		}
+		curSum.Deltas = &WindowDeltas{Metrics: map[string]MetricDelta{
+			"H.structural.hidden_coupling_edit_pairs": {
+				Current: float64(curPairs), Previous: float64(prevPairs), Delta: float64(curPairs - prevPairs),
+			},
+		}}
+		if err := s.populateDiagnostics(curSum, ShowOptions{Home: home}, now); err != nil {
+			t.Fatalf("populateDiagnostics: %v", err)
+		}
+		return assembleDailyDigestForTest(now, curSum, prevSum, prevDigest)
+	}
+
+	prevSteady := &DailyDigest{
+		Day:         "2026-12-29",
+		Verdict:     VerdictRegress,
+		ASTSnapshot: search.StructuralSignals{HiddenCouplingEditPairs: 8, TotalCodeFiles: 20, TotalProdPkgs: 8},
+		Signals:     []DigestAction{{SignalID: "sig:global:hidden_coupling", Severity: "high", Rule: "hidden_coupling"}},
+	}
+
+	t.Run("rejected_proposal_downgrades_out_of_regressing_shape_only", func(t *testing.T) {
+		t.Parallel()
+		home := t.TempDir()
+		s := openT(t, Path(home))
+		seedRejectedProposalBrainDB(t, filepath.Join(filepath.Dir(s.path), "brain.db"),
+			[4]string{"proposal", "rejected", "Daily digest reports high hidden_coupling signal.\n" + canaryProse, now.Add(-24 * time.Hour).Format(time.RFC3339)},
+		)
+		d := buildDigest(t, home, s, 8, prevSteady)
+		if d.Verdict != VerdictSteady {
+			t.Fatalf("suppressed DailyDigest.Verdict = %q, want %q (signals=%+v)", d.Verdict, VerdictSteady, d.Signals)
+		}
+		var found *DigestAction
+		for i := range d.Signals {
+			if d.Signals[i].SignalID == "sig:global:hidden_coupling" {
+				found = &d.Signals[i]
+			}
+		}
+		if found == nil || found.Severity != "low" || !strings.HasSuffix(found.Summary, wantSuffix) {
+			t.Fatalf("sig:global:hidden_coupling = %+v, want low with suffix", found)
+		}
+		raw, err := json.Marshal(d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(raw), canaryProse) {
+			t.Fatalf("DailyDigest JSON leaked raw proposal prose: %s", raw)
+		}
+	})
+
+	t.Run("material_worsening_over_25pct_reescalates_to_regressing", func(t *testing.T) {
+		t.Parallel()
+		home := t.TempDir()
+		s := openT(t, Path(home))
+		seedRejectedProposalBrainDB(t, filepath.Join(filepath.Dir(s.path), "brain.db"),
+			[4]string{"proposal", "rejected", "Signal: hidden_coupling", now.Add(-24 * time.Hour).Format(time.RFC3339)},
+		)
+		prevSuppressed := &DailyDigest{
+			Day:         "2026-12-29",
+			Verdict:     VerdictSteady,
+			ASTSnapshot: search.StructuralSignals{HiddenCouplingEditPairs: 8, TotalCodeFiles: 20, TotalProdPkgs: 8},
+			Signals: []DigestAction{{
+				SignalID: "sig:global:hidden_coupling",
+				Severity: "low",
+				Rule:     "hidden_coupling",
+				Summary:  "8 co-edited file pairs" + wantSuffix,
+			}},
+		}
+		d := buildDigest(t, home, s, 11, prevSuppressed)
+		if d.Verdict != VerdictRegress {
+			t.Fatalf(">25%% worsening DailyDigest.Verdict = %q, want %q (signals=%+v)", d.Verdict, VerdictRegress, d.Signals)
+		}
+		var found *DigestAction
+		for i := range d.Signals {
+			if d.Signals[i].SignalID == "sig:global:hidden_coupling" {
+				found = &d.Signals[i]
+			}
+		}
+		if found == nil || found.Severity != "high" || strings.Contains(found.Summary, wantSuffix) {
+			t.Fatalf("re-escalated sig:global:hidden_coupling = %+v, want high without suffix", found)
+		}
+	})
+
+	t.Run("expired_symlink_corrupt_missing_brain_fail_open_regressing", func(t *testing.T) {
+		t.Parallel()
+		for _, mode := range []string{"expired", "symlink", "corrupt", "missing"} {
+			mode := mode
+			t.Run(mode, func(t *testing.T) {
+				t.Parallel()
+				home := t.TempDir()
+				s := openT(t, Path(home))
+				brainPath := filepath.Join(filepath.Dir(s.path), "brain.db")
+				switch mode {
+				case "expired":
+					seedRejectedProposalBrainDB(t, brainPath,
+						[4]string{"proposal", "rejected", "Signal: hidden_coupling", now.AddDate(0, 0, -31).Format("2006-01-02")},
+					)
+				case "symlink":
+					realBrain := filepath.Join(t.TempDir(), "brain.db")
+					seedRejectedProposalBrainDB(t, realBrain,
+						[4]string{"proposal", "rejected", "Signal: hidden_coupling", now.Format(time.RFC3339)},
+					)
+					if err := os.Symlink(realBrain, brainPath); err != nil {
+						t.Fatal(err)
+					}
+				case "corrupt":
+					if err := os.WriteFile(brainPath, []byte("corrupt"), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				case "missing":
+				}
+				d := buildDigest(t, home, s, 8, prevSteady)
+				if d.Verdict != VerdictRegress {
+					t.Fatalf("%s DailyDigest.Verdict = %q, want %q", mode, d.Verdict, VerdictRegress)
+				}
+				var found *DigestAction
+				for i := range d.Signals {
+					if d.Signals[i].SignalID == "sig:global:hidden_coupling" {
+						found = &d.Signals[i]
+					}
+				}
+				if found == nil || found.Severity != "high" || strings.Contains(found.Summary, wantSuffix) {
+					t.Fatalf("%s sig:global:hidden_coupling = %+v, want high without suffix", mode, found)
+				}
+			})
+		}
+	})
+}

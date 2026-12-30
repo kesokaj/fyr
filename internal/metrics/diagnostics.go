@@ -2,6 +2,7 @@ package metrics
 
 import (
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"fmt"
 	"path/filepath"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/kesokaj/fyr/internal/metrics/report"
+	"github.com/kesokaj/fyr/internal/sqliteutil"
 )
 
 const (
@@ -35,7 +37,18 @@ const (
 	godNodeChurnHighRate       = 0.35
 	godNodeHitsPerSessMed      = 0.50
 	godNodeHitsPerSessHigh     = 2.00
+
+	rejectedProposalMaxAgeDays     = 30
+	rejectedSignalWorsenMultiplier = 1.25
+	rejectedSignalSuffix           = "; operator-rejected proposal acknowledged"
 )
+
+var suppressibleSignalRules = map[string]struct{}{
+	"hidden_coupling":           {},
+	"structural_regression":     {},
+	"large_files_concentration": {},
+	"god_node_churn":            {},
+}
 
 type (
 	// DiagnosticSignal is one strictly shape-only ranked diagnostic finding.
@@ -51,25 +64,7 @@ func BuildDiagnosticReport(sum Summary, evals []EvalRow, scope, projectRoot stri
 }
 
 func buildDiagnosticReport(sum Summary, evals []EvalRow, scope, projectRoot string, prevDigest *DailyDigest) DiagnosticReport {
-	normScope, idPrefix := resolveDiagnosticScope(scope, projectRoot)
-	var raw []DiagnosticSignal
-	raw = appendSessionSignals(raw, sum, idPrefix)
-	raw = appendAdherenceSignals(raw, sum, idPrefix)
-	raw = appendStructuralSignals(raw, sum, idPrefix)
-	raw = appendHealthRegressionSignals(raw, sum, idPrefix)
-	raw = appendRunAndEvalSignals(raw, sum, evals, normScope, idPrefix)
-	applyPersistenceHysteresis(raw, sum, prevDigest)
-	signals := dedupAndSortSignals(raw)
-	assignDiagnosticActions(signals)
-	genAt := sum.Window["until"]
-	if genAt == "" {
-		genAt = "1970-01-01"
-	}
-	return DiagnosticReport{
-		Scope:       normScope,
-		GeneratedAt: printable(genAt),
-		Signals:     signals,
-	}
+	return buildDiagnosticReportWithRejected(sum, evals, scope, projectRoot, prevDigest, nil)
 }
 
 func (s *Store) populateDiagnostics(sum *Summary, o ShowOptions, now time.Time) error {
@@ -89,10 +84,103 @@ func (s *Store) populateDiagnostics(sum *Summary, o ShowOptions, now time.Time) 
 			prevDigest = pd
 		}
 	}
-	rep := buildDiagnosticReport(*sum, evalRows, scope, o.Project, prevDigest)
+	rejected := loadRejectedSignalRules(s.path, now)
+	rep := buildDiagnosticReportWithRejected(*sum, evalRows, scope, o.Project, prevDigest, rejected)
 	rep.GeneratedAt = now.UTC().Format(time.RFC3339)
 	sum.Diagnostics = &rep
 	return nil
+}
+
+func loadRejectedSignalRules(metricsPath string, now time.Time) map[string]struct{} {
+	clean := strings.TrimSpace(metricsPath)
+	if clean == "" || clean == ":memory:" {
+		return nil
+	}
+	brainPath := filepath.Join(filepath.Dir(clean), "brain.db")
+	if err := checkRegularMetricsReadOnly(brainPath); err != nil {
+		return nil
+	}
+	db, err := sql.Open("sqlite", sqliteutil.DSNReadOnlyWithBusyTimeout(brainPath, HookReadOnlyBusyTimeoutMS))
+	if err != nil {
+		return nil
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	rows, err := db.Query(`SELECT body, updated FROM records WHERE kind = 'proposal' AND status = 'rejected'`)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	if now.IsZero() {
+		now = time.Now()
+	}
+	nowUTC := now.UTC()
+	out := map[string]struct{}{}
+	for rows.Next() {
+		var body, updated string
+		if err := rows.Scan(&body, &updated); err != nil {
+			return nil
+		}
+		if isRejectedProposalFresh(updated, nowUTC) {
+			extractRejectedSignalRules(body, out)
+		}
+	}
+	if err := rows.Err(); err != nil || len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func isRejectedProposalFresh(updated string, nowUTC time.Time) bool {
+	s := strings.TrimSpace(updated)
+	if s == "" {
+		return false
+	}
+	maxAge := rejectedProposalMaxAgeDays * 24 * time.Hour
+	if ts, err := time.Parse(time.RFC3339, s); err == nil {
+		return nowUTC.Sub(ts.UTC()) <= maxAge
+	}
+	if ts, err := time.Parse("2006-01-02", s); err == nil {
+		nowDay := time.Date(nowUTC.Year(), nowUTC.Month(), nowUTC.Day(), 0, 0, 0, 0, time.UTC)
+		return nowDay.Sub(ts) <= maxAge
+	}
+	return false
+}
+
+func extractRejectedSignalRules(body string, out map[string]struct{}) {
+	for _, line := range strings.Split(body, "\n") {
+		if rule, ok := parseSignalHeaderRule(line); ok {
+			out[rule] = struct{}{}
+		}
+	}
+	for _, tok := range strings.FieldsFunc(body, func(r rune) bool { return !isSignalTokenRune(r) }) {
+		low := strings.ToLower(tok)
+		if _, ok := suppressibleSignalRules[low]; ok {
+			out[low] = struct{}{}
+		}
+	}
+}
+
+func parseSignalHeaderRule(line string) (string, bool) {
+	trimmed := strings.TrimSpace(line)
+	if len(trimmed) < len("signal:") || !strings.EqualFold(trimmed[:len("signal:")], "signal:") {
+		return "", false
+	}
+	fields := strings.Fields(trimmed[len("signal:"):])
+	if len(fields) == 0 {
+		return "", false
+	}
+	tok := strings.Trim(fields[0], ",.;()[]{}`\"'")
+	if idx := strings.LastIndexByte(tok, ':'); idx >= 0 {
+		tok = tok[idx+1:]
+	}
+	low := strings.ToLower(tok)
+	_, ok := suppressibleSignalRules[low]
+	return low, ok
+}
+
+func isSignalTokenRune(r rune) bool {
+	return (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_'
 }
 
 func resolveDiagnosticScope(scope, projectRoot string) (string, string) {

@@ -1,15 +1,18 @@
 package metrics
 
 import (
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/kesokaj/fyr/internal/redact"
 	"github.com/kesokaj/fyr/internal/search"
+	"github.com/kesokaj/fyr/internal/sqliteutil"
 )
 
 func TestDiagnosticReportShapeOnly(t *testing.T) {
@@ -585,4 +588,260 @@ func TestDiagnosticsFilesNoSecretPatterns(t *testing.T) {
 			}
 		}
 	}
+}
+
+func seedRejectedProposalBrainDB(t *testing.T, brainPath string, rows ...[4]string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(brainPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	stmts := []string{
+		`CREATE TABLE records(rid INTEGER PRIMARY KEY, scope TEXT NOT NULL, id TEXT NOT NULL, kind TEXT NOT NULL, status TEXT NOT NULL, date TEXT NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL, project TEXT NOT NULL DEFAULT '', updated TEXT NOT NULL, UNIQUE(scope, id))`,
+	}
+	for i, r := range rows {
+		// r = {kind, status, body, updated}
+		body := strings.ReplaceAll(r[2], "'", "''")
+		stmts = append(stmts, fmt.Sprintf(
+			`INSERT INTO records VALUES (%d, '', 'REC-%d', '%s', '%s', '2026-12-20', 'title-%d', '%s', '', '%s')`,
+			i+1, i+1, r[0], r[1], i+1, body, r[3],
+		))
+	}
+	sqliteT(t, brainPath, stmts...)
+}
+
+func TestDiagnosticRejectedProposalSuppression(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+	const wantSuffix = "; operator-rejected proposal acknowledged"
+	const canaryProse = "/Users/alice/secret-proposal-prose"
+
+	t.Run("loadRejectedSignalRules_parsing_expiry_and_allowlist", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		metricsPath := filepath.Join(dir, "metrics.db")
+		brainPath := filepath.Join(dir, "brain.db")
+		seedRejectedProposalBrainDB(t, brainPath,
+			// Fresh RFC3339 Signal: line with sig:global: prefix
+			[4]string{"proposal", "rejected", "Target: project\nSignal: sig:global:hidden_coupling\n" + canaryProse, now.Add(-10 * 24 * time.Hour).Format(time.RFC3339)},
+			// Fresh 2006-01-02 boundary (exact 30 days) with whole-token allowlist rule
+			[4]string{"proposal", "rejected", "Notes on large_files_concentration and god_node_churn in repo.", "2026-11-30"},
+			// Expired RFC3339 (> 30 days) must be ignored
+			[4]string{"proposal", "rejected", "Signal: structural_regression", now.Add(-(30*24 + 1) * time.Hour).Format(time.RFC3339)},
+			// Expired 2006-01-02 (31 days) must be ignored
+			[4]string{"proposal", "rejected", "structural_regression", "2026-11-29"},
+			// Unparseable updated must be ignored
+			[4]string{"proposal", "rejected", "Signal: structural_regression", "not-a-date"},
+			// Non-rejected statuses and non-proposal kinds must be ignored
+			[4]string{"proposal", "queued", "Signal: structural_regression", now.Format(time.RFC3339)},
+			[4]string{"proposal", "applied:abc1234", "Signal: structural_regression", now.Format(time.RFC3339)},
+			[4]string{"plan", "rejected", "Signal: structural_regression", now.Format(time.RFC3339)},
+			// Substring non-whole-token and non-allowlisted rule must be ignored
+			[4]string{"proposal", "rejected", "Metric hidden_coupling_edit_pairs and Signal: prod_pkg_cycles and my_structural_regression", now.Format(time.RFC3339)},
+		)
+
+		got := loadRejectedSignalRules(metricsPath, now)
+		for _, want := range []string{"hidden_coupling", "large_files_concentration", "god_node_churn"} {
+			if _, ok := got[want]; !ok {
+				t.Errorf("loadRejectedSignalRules missing %q in %v", want, got)
+			}
+		}
+		for _, unwant := range []string{"structural_regression", "prod_pkg_cycles", "hidden_coupling_edit_pairs"} {
+			if _, ok := got[unwant]; ok {
+				t.Errorf("loadRejectedSignalRules unexpectedly matched %q in %v", unwant, got)
+			}
+		}
+	})
+
+	t.Run("loadRejectedSignalRules_fail_open_missing_corrupt_symlink_dir", func(t *testing.T) {
+		t.Parallel()
+		// Empty and in-memory paths
+		if got := loadRejectedSignalRules("", now); got != nil {
+			t.Fatalf("empty metricsPath = %v, want nil", got)
+		}
+		if got := loadRejectedSignalRules(":memory:", now); got != nil {
+			t.Fatalf(":memory: metricsPath = %v, want nil", got)
+		}
+		// Missing brain.db
+		missingDir := t.TempDir()
+		if got := loadRejectedSignalRules(filepath.Join(missingDir, "metrics.db"), now); got != nil {
+			t.Fatalf("missing brain.db = %v, want nil", got)
+		}
+		// Corrupt brain.db
+		corruptDir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(corruptDir, "brain.db"), []byte("not-a-sqlite-db"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if got := loadRejectedSignalRules(filepath.Join(corruptDir, "metrics.db"), now); got != nil {
+			t.Fatalf("corrupt brain.db = %v, want nil", got)
+		}
+		// Symlinked brain.db pointing to valid rejected-proposal DB
+		realDir := t.TempDir()
+		realBrain := filepath.Join(realDir, "brain.db")
+		seedRejectedProposalBrainDB(t, realBrain, [4]string{"proposal", "rejected", "Signal: hidden_coupling", now.Format(time.RFC3339)})
+		symDir := t.TempDir()
+		if err := os.Symlink(realBrain, filepath.Join(symDir, "brain.db")); err != nil {
+			t.Fatal(err)
+		}
+		if got := loadRejectedSignalRules(filepath.Join(symDir, "metrics.db"), now); got != nil {
+			t.Fatalf("symlinked brain.db = %v, want nil", got)
+		}
+		// Non-regular brain.db (directory)
+		nonRegDir := t.TempDir()
+		if err := os.Mkdir(filepath.Join(nonRegDir, "brain.db"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if got := loadRejectedSignalRules(filepath.Join(nonRegDir, "metrics.db"), now); got != nil {
+			t.Fatalf("directory brain.db = %v, want nil", got)
+		}
+		// Exclusively locked brain.db fails open within bounded busy_timeout (<= 30 ms).
+		busyDir := t.TempDir()
+		busyBrain := filepath.Join(busyDir, "brain.db")
+		seedRejectedProposalBrainDB(t, busyBrain, [4]string{"proposal", "rejected", "Signal: hidden_coupling", now.Format(time.RFC3339)})
+		lockDB, err := sql.Open("sqlite", sqliteutil.DSNWithBusyTimeout(busyBrain, 1000))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer lockDB.Close()
+		lockDB.SetMaxOpenConns(1)
+		if _, err := lockDB.Exec(`PRAGMA locking_mode = EXCLUSIVE`); err != nil {
+			t.Fatal(err)
+		}
+		tx, err := lockDB.Begin()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(`UPDATE records SET title = 'locked' WHERE id = 'REC-1'`); err != nil {
+			_ = tx.Rollback()
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		start := time.Now()
+		if got := loadRejectedSignalRules(filepath.Join(busyDir, "metrics.db"), now); got != nil {
+			t.Fatalf("locked brain.db = %v, want nil", got)
+		}
+		if elapsed := time.Since(start); elapsed > 2*time.Second {
+			t.Fatalf("locked brain.db stalled for %v (want bounded <= 30ms busy_timeout)", elapsed)
+		}
+	})
+
+	t.Run("pure_BuildDiagnosticReport_and_suppression_precedence_and_worsening", func(t *testing.T) {
+		t.Parallel()
+		sum := newSummary(now.AddDate(0, 0, -7), now)
+		sum.Health.Structural = search.StructuralSignals{
+			HiddenCouplingEditPairs: 10,
+			HiddenCouplingRate:      0.50,
+			TotalCodeFiles:          20,
+			TotalProdPkgs:           8,
+		}
+		sum.Deltas = &WindowDeltas{
+			PreviousSessions: minDiagnosticSessions,
+			Metrics: map[string]MetricDelta{
+				"H.structural.hidden_coupling_edit_pairs": {Current: 10, Previous: 8, Delta: 2},
+			},
+		}
+		// Exported BuildDiagnosticReport must stay pure (rejected = nil).
+		pureRep := BuildDiagnosticReport(*sum, nil, "global", "")
+		pureSig, ok := findDiagSignal(pureRep.Signals, "hidden_coupling")
+		if !ok || pureSig.Severity != "high" || strings.Contains(pureSig.Summary, wantSuffix) {
+			t.Fatalf("BuildDiagnosticReport pure hidden_coupling = (%+v, %v), want high without suffix", pureSig, ok)
+		}
+
+		rejected := map[string]struct{}{"hidden_coupling": {}}
+		// Exactly +25% (10 vs baseline 8 => 10 <= 8*1.25): suppressed to low with suffix.
+		prev8 := &DailyDigest{
+			Day:         "2026-12-29",
+			ASTSnapshot: search.StructuralSignals{HiddenCouplingEditPairs: 8},
+			Signals:     []DigestAction{{SignalID: "sig:global:hidden_coupling", Severity: "high", Rule: "hidden_coupling"}},
+		}
+		repEq := buildDiagnosticReportWithRejected(*sum, nil, "global", "", prev8, rejected)
+		sigEq, ok := findDiagSignal(repEq.Signals, "hidden_coupling")
+		if !ok || sigEq.Severity != "low" || !strings.HasSuffix(sigEq.Summary, wantSuffix) {
+			t.Fatalf("exact +25%% hidden_coupling = (%+v, %v), want low with suffix", sigEq, ok)
+		}
+
+		// > 25% worsening over prevDigest baseline (11 > 8*1.25 = 10): re-escalates to high without suffix.
+		sumWorse := *sum
+		sumWorse.Health.Structural.HiddenCouplingEditPairs = 11
+		repWorse := buildDiagnosticReportWithRejected(sumWorse, nil, "global", "", prev8, rejected)
+		sigWorse, ok := findDiagSignal(repWorse.Signals, "hidden_coupling")
+		if !ok || sigWorse.Severity != "high" || strings.Contains(sigWorse.Summary, wantSuffix) {
+			t.Fatalf(">25%% worsening hidden_coupling = (%+v, %v), want high without suffix", sigWorse, ok)
+		}
+
+		// prevDigest baseline (>0) takes precedence over sig.Previous (>0): prevDigest=10 vs cur=11 (<= 12.5) stays suppressed even though sig.Previous=8 (11 > 10).
+		prev10 := &DailyDigest{
+			Day:         "2026-12-29",
+			ASTSnapshot: search.StructuralSignals{HiddenCouplingEditPairs: 10},
+		}
+		repPrevDigestWins := buildDiagnosticReportWithRejected(sumWorse, nil, "global", "", prev10, rejected)
+		sigPD, ok := findDiagSignal(repPrevDigestWins.Signals, "hidden_coupling")
+		if !ok || sigPD.Severity != "low" || !strings.HasSuffix(sigPD.Summary, wantSuffix) {
+			t.Fatalf("prevDigest precedence hidden_coupling = (%+v, %v), want low with suffix", sigPD, ok)
+		}
+
+		// Fallback to sig.Previous when prevDigest is nil: cur=11 > prev=8*1.25 => re-escalates to high.
+		repPrevFallback := buildDiagnosticReportWithRejected(sumWorse, nil, "global", "", nil, rejected)
+		sigFB, ok := findDiagSignal(repPrevFallback.Signals, "hidden_coupling")
+		if !ok || sigFB.Severity != "high" || strings.Contains(sigFB.Summary, wantSuffix) {
+			t.Fatalf("sig.Previous fallback >25%% = (%+v, %v), want high without suffix", sigFB, ok)
+		}
+
+		// First window (baseline == 0): suppressed to low.
+		sumFirst := newSummary(now.AddDate(0, 0, -7), now)
+		sumFirst.Health.Structural = search.StructuralSignals{HiddenCouplingEditPairs: 10}
+		repFirst := buildDiagnosticReportWithRejected(*sumFirst, nil, "global", "", nil, rejected)
+		sigFirst, ok := findDiagSignal(repFirst.Signals, "hidden_coupling")
+		if !ok || sigFirst.Severity != "low" || !strings.HasSuffix(sigFirst.Summary, wantSuffix) {
+			t.Fatalf("first-window baseline=0 hidden_coupling = (%+v, %v), want low with suffix", sigFirst, ok)
+		}
+
+		// Precedence strictly before applyPersistenceHysteresis / isStaticHighSignal:
+		// structural_regression with ProdPkgCycles >= 1 is a static high signal, yet rejected suppression downgrades it to low
+		// while prod_pkg_cycles itself stays high.
+		sumStatic := newSummary(now.AddDate(0, 0, -7), now)
+		sumStatic.Health.Structural = search.StructuralSignals{
+			ProdPkgCycles: 1, HiddenCouplingEditPairs: 8, TotalCodeFiles: 20, TotalProdPkgs: 8,
+		}
+		repStatic := buildDiagnosticReportWithRejected(*sumStatic, nil, "global", "", nil, map[string]struct{}{"structural_regression": {}})
+		sigSR, ok := findDiagSignal(repStatic.Signals, "structural_regression")
+		if !ok || sigSR.Severity != "low" || !strings.HasSuffix(sigSR.Summary, wantSuffix) {
+			t.Fatalf("rejected structural_regression before isStaticHighSignal = (%+v, %v), want low with suffix", sigSR, ok)
+		}
+		sigCyc, ok := findDiagSignal(repStatic.Signals, "prod_pkg_cycles")
+		if !ok || sigCyc.Severity != "high" {
+			t.Fatalf("prod_pkg_cycles must remain high, got (%+v, %v)", sigCyc, ok)
+		}
+	})
+
+	t.Run("populateDiagnostics_reads_sibling_brain_db_shape_only", func(t *testing.T) {
+		t.Parallel()
+		home := t.TempDir()
+		s := openT(t, Path(home))
+		brainPath := filepath.Join(filepath.Dir(s.path), "brain.db")
+		seedRejectedProposalBrainDB(t, brainPath,
+			[4]string{"proposal", "rejected", "Signal: sig:global:hidden_coupling\nPrivate note: " + canaryProse, now.Add(-24 * time.Hour).Format(time.RFC3339)},
+		)
+		sum := newSummary(now.AddDate(0, 0, -7), now)
+		sum.Health.Structural = search.StructuralSignals{HiddenCouplingEditPairs: 9, TotalCodeFiles: 20, TotalProdPkgs: 8}
+		sum.Deltas = &WindowDeltas{Metrics: map[string]MetricDelta{
+			"H.structural.hidden_coupling_edit_pairs": {Current: 9, Previous: 9, Delta: 0},
+		}}
+		if err := s.populateDiagnostics(sum, ShowOptions{Home: home}, now); err != nil {
+			t.Fatalf("populateDiagnostics: %v", err)
+		}
+		if sum.Diagnostics == nil {
+			t.Fatal("expected Diagnostics to be populated")
+		}
+		sig, ok := findDiagSignal(sum.Diagnostics.Signals, "hidden_coupling")
+		if !ok || sig.SignalID != "sig:global:hidden_coupling" || sig.Severity != "low" || !strings.HasSuffix(sig.Summary, wantSuffix) {
+			t.Fatalf("populateDiagnostics hidden_coupling = (%+v, %v), want low with suffix", sig, ok)
+		}
+		raw, err := json.Marshal(sum.Diagnostics)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(raw), canaryProse) || strings.Contains(string(raw), "Private note") {
+			t.Fatalf("DiagnosticReport leaked raw proposal prose: %s", raw)
+		}
+	})
 }
