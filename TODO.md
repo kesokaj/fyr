@@ -8,19 +8,17 @@
 
 ## Now
 
-Wave 2 (Phases 3, 5B, 8A, 9A, 10A, 11; `workers: yes`) of `PLAN-2026-12-30-1235-plan-workflow-speed-release-triage-testing-strat` (`ADR-551`):
+Wave 3 (Phases 6, 8B, 9B, 10B; `workers: yes`) of `PLAN-2026-12-30-1235-plan-workflow-speed-release-triage-testing-strat` (`ADR-551`):
 
-- [ ] Phase 3 — Tier 3.2a Multi-stack Wave-Staging Integration Branch (`internal/gate/land_wave.go`, `after: Phase 2`, `who: AI`)
-- [ ] Phase 5B — Tier 2.1a Redactor & plan-fence Go `Fuzz*` targets (`internal/redact`, `internal/gate`, `who: AI`)
-- [ ] Phase 8A — Tier 2.1b Boundary & route-drift Go `Fuzz*` targets (`internal/symgraph`, `internal/check`, `who: AI`)
-- [ ] Phase 9A — Tier 2.2 Stripped-`PATH` (`PATH=""`) hermeticity suite (`internal/auto`, `internal/dream`, `who: AI`)
-- [ ] Phase 10A — Tier 2.3 Schema migration & double-import contracts (`metrics` `v16->v17`, `brain` `v6->v7`, `who: AI`)
-- [ ] Phase 11 — Tier 2.4a Live-`agy` sanitized golden CLI envelope fixtures (`internal/isolate/worker`, `internal/models`, `who: AI`)
+- [ ] Phase 6 — Tier 3.2b CLI `fyr land --wave-file` wiring, help & docs lockstep (`cmd/fyr`, `docs/cli-reference.md`, `after: Phase 3`, `who: AI`)
+- [ ] Phase 8B — Tier 2.4c `preflight_scan.py` shared-helper AST parity pin (`internal/harness/audit_parity_test.go`, `who: AI`)
+- [ ] Phase 9B — Tier 2.2b/2.4b Gate hermeticity & full template + binary read-hook e2e (`internal/gate`, `internal/hooks`, `who: AI`)
+- [ ] Phase 10B — Tier 2.3b End-to-end migrated state bundle double-import contract (`internal/state/migration_roundtrip_test.go`, `who: AI`)
 
 ## Next
 
-- Wave 3 (Phases 6, 8B, 9B, 10B) of `PLAN-2026-12-30-1235-plan-workflow-speed-release-triage-testing-strat` (`fyr land --wave-file` CLI, `preflight_scan.py` AST parity, gate/hooks e2e, state bundle double-import; `who: AI`)
 - Wave 4 (Phase 12) (`workflows/phase_loop.py` wave-staging, `ready_branches` & `skills/fyr-swarm/SKILL.md` via direct `builder` + `fyr land`; `who: AI`)
-- Phase 13A & 13B Closeout (unthrottled `fyr verify`, fuzz smoke, docs/SPEC sync, independent `reviewer` + `security`, targeted `fyr eval`, handoff -> operator real-home install & release cutover)
+- Phase 13A Closeout Part 1 (unthrottled `fyr verify`, fuzz smoke, living docs/SPEC sync; `who: AI`, coordinator-only)
+- Phase 13B Closeout Part 2 (independent `reviewer` + `security`, targeted `fyr eval`, handoff -> operator real-home install & release cutover)
 
 ## Backlog
