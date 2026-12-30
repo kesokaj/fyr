@@ -229,6 +229,10 @@ func priorStructuralRiskCount(sum Summary) float64 {
 }
 
 func buildDiagnosticReportWithRejected(sum Summary, evals []EvalRow, scope, projectRoot string, prevDigest *DailyDigest, rejected map[string]struct{}) DiagnosticReport {
+	return buildDiagnosticReportWithDigests(sum, evals, scope, projectRoot, prevDigest, prevDigest, rejected)
+}
+
+func buildDiagnosticReportWithDigests(sum Summary, evals []EvalRow, scope, projectRoot string, consecPrevDigest, latestPrevDigest *DailyDigest, rejected map[string]struct{}) DiagnosticReport {
 	normScope, idPrefix := resolveDiagnosticScope(scope, projectRoot)
 	var raw []DiagnosticSignal
 	raw = appendSessionSignals(raw, sum, idPrefix)
@@ -236,8 +240,8 @@ func buildDiagnosticReportWithRejected(sum Summary, evals []EvalRow, scope, proj
 	raw = appendStructuralSignals(raw, sum, idPrefix)
 	raw = appendHealthRegressionSignals(raw, sum, idPrefix)
 	raw = appendRunAndEvalSignals(raw, sum, evals, normScope, idPrefix)
-	applyRejectedProposalSuppression(raw, prevDigest, rejected)
-	applyPersistenceHysteresis(raw, sum, prevDigest)
+	applyRejectedProposalSuppression(raw, latestPrevDigest, rejected)
+	applyPersistenceHysteresis(raw, sum, consecPrevDigest)
 	signals := dedupAndSortSignals(raw)
 	assignDiagnosticActions(signals)
 	genAt := sum.Window["until"]

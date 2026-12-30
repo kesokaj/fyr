@@ -892,4 +892,98 @@ func TestDiagnosticRejectedProposalSuppression(t *testing.T) {
 			t.Fatalf("global hidden_coupling = (%+v, %v), want unsuppressed high (project rejection must not leak)", sigG, ok)
 		}
 	})
+
+	t.Run("global_scope_accepts_workspace_sig_global_and_blocks_proj_prefix_prose", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		metricsPath := filepath.Join(dir, "metrics.db")
+		brainPath := filepath.Join(dir, "brain.db")
+		ts := now.Add(-3 * time.Hour).Format(time.RFC3339)
+		sqliteT(t, brainPath,
+			`CREATE TABLE records(rid INTEGER PRIMARY KEY, scope TEXT NOT NULL, id TEXT NOT NULL, kind TEXT NOT NULL, status TEXT NOT NULL, date TEXT NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL, project TEXT NOT NULL DEFAULT '', updated TEXT NOT NULL, UNIQUE(scope, id))`,
+			fmt.Sprintf(`INSERT INTO records VALUES (1, '', 'P1', 'proposal', 'rejected', '2026-12-30', 'p1', 'Signal: sig:global:hidden_coupling', '/workspace/fyr', '%s')`, ts),
+			fmt.Sprintf(`INSERT INTO records VALUES (2, '', 'P2', 'proposal', 'rejected', '2026-12-30', 'p2', 'Daily digest fires sig:global:large_files_concentration and mentions structural_regression', '/workspace/fyr', '%s')`, ts),
+			fmt.Sprintf(`INSERT INTO records VALUES (3, '', 'P3', 'proposal', 'rejected', '2026-12-30', 'p3', 'Signal: sig:proj-1df79298:god_node_churn\nNote about sig:global:unrelated', '/workspace/fyr', '%s')`, ts),
+			fmt.Sprintf(`INSERT INTO records VALUES (4, '', 'P4', 'proposal', 'rejected', '2026-12-30', 'p4', 'Prose cites sig:proj-1df79298:structural_regression only', '', '%s')`, ts),
+		)
+		got := loadRejectedSignalRules(metricsPath, "global", "", now)
+		for _, want := range []string{"hidden_coupling", "large_files_concentration"} {
+			if _, ok := got[want]; !ok {
+				t.Errorf("global loadRejectedSignalRules missing %q in %v", want, got)
+			}
+		}
+		for _, unwant := range []string{"god_node_churn", "structural_regression"} {
+			if _, ok := got[unwant]; ok {
+				t.Errorf("global loadRejectedSignalRules unexpectedly matched %q in %v", unwant, got)
+			}
+		}
+	})
+
+	t.Run("populateDiagnostics_uses_latest_digest_across_gap_for_suppression_only", func(t *testing.T) {
+		t.Parallel()
+		home := t.TempDir()
+		s := openT(t, Path(home))
+		brainPath := filepath.Join(filepath.Dir(s.path), "brain.db")
+		seedRejectedProposalBrainDB(t, brainPath,
+			[4]string{"proposal", "rejected", "Signal: sig:global:hidden_coupling", now.Add(-24 * time.Hour).Format(time.RFC3339)},
+		)
+		// Prior digest 3 days before now (2026-12-27 vs 2026-12-30): calendar gap.
+		if err := SaveDailyDigest(s, DailyDigest{
+			Day:         "2026-12-27",
+			Verdict:     VerdictSteady,
+			ASTSnapshot: search.StructuralSignals{HiddenCouplingEditPairs: 8},
+			Signals:     []DigestAction{{SignalID: "sig:global:hidden_coupling", Severity: "high", Rule: "hidden_coupling"}},
+		}); err != nil {
+			t.Fatalf("SaveDailyDigest: %v", err)
+		}
+		// Current=11 exceeds 2026-12-27 baseline 8*1.25=10 even though 7d Previous=10 (<=12.5):
+		// suppression must re-escalate, while persistence hysteresis sees no consecutive yesterday
+		// digest (PreviousSessions < minDiagnosticSessions, no prior window confirmation -> medium 1st window).
+		sumWorse := newSummary(now.AddDate(0, 0, -7), now)
+		sumWorse.Health.Structural = search.StructuralSignals{HiddenCouplingEditPairs: 11, TotalCodeFiles: 20, TotalProdPkgs: 8}
+		sumWorse.Deltas = &WindowDeltas{Metrics: map[string]MetricDelta{
+			"H.structural.hidden_coupling_edit_pairs": {Current: 11, Previous: 10, Delta: 1},
+		}}
+		if err := s.populateDiagnostics(sumWorse, ShowOptions{Home: home}, now); err != nil {
+			t.Fatalf("populateDiagnostics worse: %v", err)
+		}
+		sigWorse, ok := findDiagSignal(sumWorse.Diagnostics.Signals, "hidden_coupling")
+		if !ok || sigWorse.Severity != "high" || strings.Contains(sigWorse.Summary, wantSuffix) {
+			t.Fatalf("gap-baseline worsening hidden_coupling = (%+v, %v), want re-escalated high without suffix", sigWorse, ok)
+		}
+		// Current=8 matches 2026-12-27 baseline=8 (0% change) even though 7d Previous=5 (8 > 5*1.25):
+		// suppression must stay acknowledged (low with suffix), never falsely re-escalating on a gap.
+		sumSteady := newSummary(now.AddDate(0, 0, -7), now)
+		sumSteady.Health.Structural = search.StructuralSignals{HiddenCouplingEditPairs: 8, TotalCodeFiles: 20, TotalProdPkgs: 8}
+		sumSteady.Deltas = &WindowDeltas{Metrics: map[string]MetricDelta{
+			"H.structural.hidden_coupling_edit_pairs": {Current: 8, Previous: 5, Delta: 3},
+		}}
+		if err := s.populateDiagnostics(sumSteady, ShowOptions{Home: home}, now); err != nil {
+			t.Fatalf("populateDiagnostics steady: %v", err)
+		}
+		sigSteady, ok := findDiagSignal(sumSteady.Diagnostics.Signals, "hidden_coupling")
+		if !ok || sigSteady.Severity != "low" || !strings.HasSuffix(sigSteady.Summary, wantSuffix) {
+			t.Fatalf("gap-baseline steady hidden_coupling = (%+v, %v), want suppressed low with suffix", sigSteady, ok)
+		}
+		// Consecutive-day persistence hysteresis must STILL require yesterday (2026-12-29), not 2026-12-27:
+		// a non-rejected high signal (retry_loops_elevated) confirmed only on 2026-12-27 must stay 1st-window medium.
+		if err := SaveDailyDigest(s, DailyDigest{
+			Day:         "2026-12-27",
+			Verdict:     VerdictRegress,
+			ASTSnapshot: search.StructuralSignals{HiddenCouplingEditPairs: 8},
+			Signals:     []DigestAction{{SignalID: "sig:global:retry_loops_elevated", Severity: "high", Rule: "retry_loops_elevated"}},
+		}); err != nil {
+			t.Fatalf("SaveDailyDigest retry: %v", err)
+		}
+		sumHyst := newSummary(now.AddDate(0, 0, -7), now)
+		sumHyst.Sessions["agy"] = 10
+		sumHyst.D.RetryLoops["agy"] = 25
+		if err := s.populateDiagnostics(sumHyst, ShowOptions{Home: home}, now); err != nil {
+			t.Fatalf("populateDiagnostics hysteresis: %v", err)
+		}
+		sigHyst, ok := findDiagSignal(sumHyst.Diagnostics.Signals, "retry_loops_elevated")
+		if !ok || sigHyst.Severity != "medium" || !strings.Contains(sigHyst.Summary, "awaiting 2-day persistence") {
+			t.Fatalf("gap-day hysteresis retry_loops_elevated = (%+v, %v), want medium awaiting 2-day persistence", sigHyst, ok)
+		}
+	})
 }

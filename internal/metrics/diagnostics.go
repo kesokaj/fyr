@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -45,12 +46,15 @@ const (
 	maxRejectedProposalBodyBytes   = 64 << 10
 )
 
-var suppressibleSignalRules = map[string]struct{}{
-	"hidden_coupling":           {},
-	"structural_regression":     {},
-	"large_files_concentration": {},
-	"god_node_churn":            {},
-}
+var (
+	suppressibleSignalRules = map[string]struct{}{
+		"hidden_coupling":           {},
+		"structural_regression":     {},
+		"large_files_concentration": {},
+		"god_node_churn":            {},
+	}
+	scopedSignalIDRe = regexp.MustCompile(`(?i)\b(sig:(?:global|proj-[0-9a-f]{8}):)([a-z0-9_]+)\b`)
+)
 
 type (
 	// DiagnosticSignal is one strictly shape-only ranked diagnostic finding.
@@ -78,16 +82,19 @@ func (s *Store) populateDiagnostics(sum *Summary, o ShowOptions, now time.Time) 
 		scope = "project"
 	}
 	var evalRows []EvalRow
-	var prevDigest *DailyDigest
+	var prevDigest, latestDigest *DailyDigest
 	if scope == "global" {
 		evalRows = evalRowsFromSummary(sum)
 		day := now.UTC().Format("2006-01-02")
-		if pd, derr := PreviousDailyDigest(s, day); derr == nil && pd != nil && pd.Day == priorDayString(day) {
-			prevDigest = pd
+		if pd, derr := PreviousDailyDigest(s, day); derr == nil && pd != nil {
+			latestDigest = pd
+			if pd.Day == priorDayString(day) {
+				prevDigest = pd
+			}
 		}
 	}
 	rejected := loadRejectedSignalRules(s.path, scope, o.Project, now)
-	rep := buildDiagnosticReportWithRejected(*sum, evalRows, scope, o.Project, prevDigest, rejected)
+	rep := buildDiagnosticReportWithDigests(*sum, evalRows, scope, o.Project, prevDigest, latestDigest, rejected)
 	rep.GeneratedAt = now.UTC().Format(time.RFC3339)
 	sum.Diagnostics = &rep
 	return nil
@@ -120,15 +127,16 @@ func loadRejectedSignalRules(metricsPath, scope, projectRoot string, now time.Ti
 		return nil
 	}
 	defer rows.Close()
-	_, expectedPrefix := resolveDiagnosticScope(scope, projectRoot)
+	normScope, expectedPrefix := resolveDiagnosticScope(scope, projectRoot)
 	out := map[string]struct{}{}
 	for rows.Next() {
-		var body, updated string
-		if err := rows.Scan(&body, &updated); err != nil {
+		var rowProject, body, updated string
+		if err := rows.Scan(&rowProject, &body, &updated); err != nil {
 			return nil
 		}
 		if isRejectedProposalFresh(updated, nowUTC) {
-			extractRejectedSignalRules(body, expectedPrefix, out)
+			reqGlobal := normScope == "global" && strings.TrimSpace(rowProject) != ""
+			extractRejectedSignalRules(body, expectedPrefix, reqGlobal, out)
 		}
 	}
 	if err := rows.Err(); err != nil || len(out) == 0 {
@@ -138,13 +146,13 @@ func loadRejectedSignalRules(metricsPath, scope, projectRoot string, now time.Ti
 }
 
 func buildRejectedProposalQuery(scope, projectRoot, cutoff, ceiling string) (string, []any) {
-	q := `SELECT substr(body, 1, ?), updated FROM records WHERE scope = '' AND kind = 'proposal' AND status = 'rejected' AND updated >= ? AND updated <= ?`
+	q := `SELECT project, substr(body, 1, ?), updated FROM records WHERE scope = '' AND kind = 'proposal' AND status = 'rejected' AND updated >= ? AND updated <= ?`
 	args := []any{maxRejectedProposalBodyBytes, cutoff, ceiling}
 	if strings.EqualFold(strings.TrimSpace(scope), "project") && strings.TrimSpace(projectRoot) != "" {
 		q += ` AND (project = '' OR project = ?)`
 		args = append(args, filepath.Clean(strings.TrimSpace(projectRoot)))
 	} else {
-		q += ` AND project = ''`
+		q += ` AND (project = '' OR instr(lower(body), 'sig:global:') > 0)`
 	}
 	return q + ` ORDER BY updated DESC LIMIT ?`, append(args, maxRejectedProposalRows)
 }
@@ -167,25 +175,52 @@ func isRejectedProposalFresh(updated string, nowUTC time.Time) bool {
 	return false
 }
 
-func extractRejectedSignalRules(body, expectedPrefix string, out map[string]struct{}) {
-	hasHeader := false
-	for _, line := range strings.Split(body, "\n") {
-		if pfx, rule, isHdr := parseSignalHeaderLine(line); isHdr {
-			hasHeader = true
-			if rule != "" && signalHeaderMatchesScope(pfx, expectedPrefix) {
-				out[rule] = struct{}{}
-			}
-		}
-	}
-	if hasHeader {
+func extractRejectedSignalRules(body, expectedPrefix string, requireGlobalPrefix bool, out map[string]struct{}) {
+	if extractRejectedSignalHeaders(body, expectedPrefix, requireGlobalPrefix, out) {
 		return
 	}
-	for _, tok := range strings.FieldsFunc(body, func(r rune) bool { return !isSignalTokenRune(r) }) {
+	extractRejectedSignalProse(body, expectedPrefix, requireGlobalPrefix, out)
+}
+
+func extractRejectedSignalHeaders(body, expectedPrefix string, requireGlobalPrefix bool, out map[string]struct{}) bool {
+	hasHeader := false
+	for _, line := range strings.Split(body, "\n") {
+		pfx, rule, isHdr := parseSignalHeaderLine(line)
+		if !isHdr {
+			continue
+		}
+		hasHeader = true
+		if rule != "" && signalPrefixAllowed(pfx, expectedPrefix, requireGlobalPrefix) {
+			out[rule] = struct{}{}
+		}
+	}
+	return hasHeader
+}
+
+func extractRejectedSignalProse(body, expectedPrefix string, requireGlobalPrefix bool, out map[string]struct{}) {
+	for _, m := range scopedSignalIDRe.FindAllStringSubmatch(body, -1) {
+		pfx, rule := strings.ToLower(m[1]), strings.ToLower(m[2])
+		if _, ok := suppressibleSignalRules[rule]; ok && signalPrefixAllowed(pfx, expectedPrefix, requireGlobalPrefix) {
+			out[rule] = struct{}{}
+		}
+	}
+	if requireGlobalPrefix {
+		return
+	}
+	stripped := scopedSignalIDRe.ReplaceAllString(body, " ")
+	for _, tok := range strings.FieldsFunc(stripped, func(r rune) bool { return !isSignalTokenRune(r) }) {
 		low := strings.ToLower(tok)
 		if _, ok := suppressibleSignalRules[low]; ok {
 			out[low] = struct{}{}
 		}
 	}
+}
+
+func signalPrefixAllowed(pfx, expectedPrefix string, requireGlobalPrefix bool) bool {
+	if requireGlobalPrefix {
+		return pfx == "sig:global:"
+	}
+	return signalHeaderMatchesScope(pfx, expectedPrefix)
 }
 
 func parseSignalHeaderLine(line string) (string, string, bool) {
