@@ -7,6 +7,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -634,4 +636,192 @@ func TestRunGofmtBatchesEndOfFlagsSeparator(t *testing.T) {
 	if _, statErr := os.Lstat(pwnPath); !errors.Is(statErr, os.ErrNotExist) {
 		t.Fatalf("gofmt flag injection created %s on formatted pass (stat err=%v)", pwnPath, statErr)
 	}
+}
+
+func installFakeGoBin(t *testing.T) string {
+	t.Helper()
+	binDir := t.TempDir()
+	logPath := filepath.Join(t.TempDir(), "fake-go-test.log")
+	script := `#!/bin/sh
+if [ "$1" = "test" ]; then
+  if [ "${GOMAXPROCS+set}" = "set" ]; then
+    printf 'ARGS=%s\nGOMAXPROCS_SET=%s\n' "$*" "$GOMAXPROCS" >> "$FAKE_GO_TEST_LOG"
+  else
+    printf 'ARGS=%s\nGOMAXPROCS_UNSET\n' "$*" >> "$FAKE_GO_TEST_LOG"
+  fi
+fi
+exit 0
+`
+	goBin := filepath.Join(binDir, "go")
+	if err := os.WriteFile(goBin, []byte(script), 0o755); err != nil {
+		t.Fatalf("write fake go bin: %v", err)
+	}
+	t.Setenv("FAKE_GO_TEST_LOG", logPath)
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return logPath
+}
+
+func TestVerifyTestParallelism(t *testing.T) {
+	t.Run("default CPU scaling", func(t *testing.T) {
+		cases := []struct {
+			cpus int
+			want int
+		}{
+			{1, 2}, {4, 2}, {8, 2}, {12, 3}, {16, 4}, {32, 4},
+		}
+		for _, tc := range cases {
+			got, err := resolveVerifyTestParallel(0, func(string) string { return "" }, tc.cpus)
+			if err != nil || got != tc.want {
+				t.Fatalf("resolveVerifyTestParallel(0, empty, %d) = (%d, %v), want (%d, nil)", tc.cpus, got, err, tc.want)
+			}
+		}
+	})
+
+	t.Run("precedence and valid overrides", func(t *testing.T) {
+		cases := []struct {
+			name string
+			opt  int
+			env  string
+			want int
+		}{
+			{"opt overrides valid env", 8, "2", 8},
+			{"opt overrides invalid env", 1, "abc", 1},
+			{"opt max bound", 64, "65", 64},
+			{"env min bound", 0, "1", 1},
+			{"env mid value", 0, "8", 8},
+			{"env max bound", 0, "64", 64},
+		}
+		for _, tc := range cases {
+			got, err := resolveVerifyTestParallel(tc.opt, func(k string) string {
+				if k == "FYR_VERIFY_TEST_P" {
+					return tc.env
+				}
+				return ""
+			}, 16)
+			if err != nil || got != tc.want {
+				t.Fatalf("%s: got (%d, %v), want (%d, nil)", tc.name, got, err, tc.want)
+			}
+		}
+	})
+
+	t.Run("invalid values fail closed with ErrRefused", func(t *testing.T) {
+		for _, opt := range []int{-1, 65} {
+			if _, err := resolveVerifyTestParallel(opt, func(string) string { return "4" }, 16); !errors.Is(err, ErrRefused) {
+				t.Fatalf("opt=%d: got err=%v, want ErrRefused", opt, err)
+			}
+		}
+		for _, raw := range []string{"0", "-1", "abc", "65"} {
+			_, err := resolveVerifyTestParallel(0, func(k string) string {
+				if k == "FYR_VERIFY_TEST_P" {
+					return raw
+				}
+				return ""
+			}, 16)
+			if !errors.Is(err, ErrRefused) {
+				t.Fatalf("env=%q: got err=%v, want ErrRefused", raw, err)
+			}
+		}
+	})
+
+	t.Run("Verify refuses invalid config before executing go test", func(t *testing.T) {
+		ctx := context.Background()
+		repo := initTestGoRepo(t)
+		logPath := installFakeGoBin(t)
+
+		for _, opt := range []int{-1, 65} {
+			t.Setenv("FYR_VERIFY_TEST_P", "")
+			rep, err := Verify(ctx, VerifyOptions{Dir: repo, Home: t.TempDir(), TestParallel: opt, Now: fixedNow})
+			if !errors.Is(err, ErrRefused) || len(rep.Steps) != 0 {
+				t.Fatalf("opt=%d: rep.Steps=%v err=%v, want ErrRefused with 0 steps", opt, rep.Steps, err)
+			}
+		}
+		for _, raw := range []string{"0", "-1", "abc", "65"} {
+			t.Setenv("FYR_VERIFY_TEST_P", raw)
+			rep, err := Verify(ctx, VerifyOptions{Dir: repo, Home: t.TempDir(), Now: fixedNow})
+			if !errors.Is(err, ErrRefused) || len(rep.Steps) != 0 {
+				t.Fatalf("FYR_VERIFY_TEST_P=%q: rep.Steps=%v err=%v, want ErrRefused with 0 steps", raw, rep.Steps, err)
+			}
+		}
+		if _, err := os.Lstat(logPath); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("go test was executed despite invalid parallelism (stat err=%v)", err)
+		}
+	})
+
+	t.Run("Verify propagates -p and leaves GOMAXPROCS unthrottled", func(t *testing.T) {
+		ctx := context.Background()
+		repo := initTestGoRepo(t)
+
+		// Option precedence over env + caller GOMAXPROCS preserved.
+		logPath := installFakeGoBin(t)
+		t.Setenv("FYR_VERIFY_TEST_P", "2")
+		t.Setenv("GOMAXPROCS", "16")
+		if _, err := Verify(ctx, VerifyOptions{Dir: repo, Home: t.TempDir(), TestParallel: 8, Now: fixedNow}); err != nil {
+			t.Fatalf("Verify(TestParallel=8): %v", err)
+		}
+		got, err := os.ReadFile(logPath)
+		if err != nil {
+			t.Fatalf("read fake go log: %v", err)
+		}
+		wantArgs := "ARGS=test -race -p 8 -timeout 30m0s ./..."
+		if !strings.Contains(string(got), wantArgs) || !strings.Contains(string(got), "GOMAXPROCS_SET=16") {
+			t.Fatalf("unexpected fake go log:\n%s\nwant %q and GOMAXPROCS_SET=16", string(got), wantArgs)
+		}
+
+		// Env override + unset GOMAXPROCS remains unset.
+		logPath = installFakeGoBin(t)
+		t.Setenv("FYR_VERIFY_TEST_P", "3")
+		t.Setenv("GOMAXPROCS", "")
+		_ = os.Unsetenv("GOMAXPROCS")
+		if _, err := Verify(ctx, VerifyOptions{Dir: repo, Home: t.TempDir(), Now: fixedNow}); err != nil {
+			t.Fatalf("Verify(env=3): %v", err)
+		}
+		got, err = os.ReadFile(logPath)
+		if err != nil {
+			t.Fatalf("read fake go log: %v", err)
+		}
+		wantArgs = "ARGS=test -race -p 3 -timeout 30m0s ./..."
+		if !strings.Contains(string(got), wantArgs) || !strings.Contains(string(got), "GOMAXPROCS_UNSET") {
+			t.Fatalf("unexpected fake go log:\n%s\nwant %q and GOMAXPROCS_UNSET", string(got), wantArgs)
+		}
+
+		// Default scaling from runtime.NumCPU().
+		logPath = installFakeGoBin(t)
+		t.Setenv("FYR_VERIFY_TEST_P", "")
+		if _, err := Verify(ctx, VerifyOptions{Dir: repo, Home: t.TempDir(), Now: fixedNow}); err != nil {
+			t.Fatalf("Verify(default): %v", err)
+		}
+		got, err = os.ReadFile(logPath)
+		if err != nil {
+			t.Fatalf("read fake go log: %v", err)
+		}
+		wantDefault := max(2, min(4, runtime.NumCPU()/4))
+		wantArgs = "ARGS=test -race -p " + strconv.Itoa(wantDefault) + " -timeout 30m0s ./..."
+		if !strings.Contains(string(got), wantArgs) {
+			t.Fatalf("unexpected fake go log:\n%s\nwant %q", string(got), wantArgs)
+		}
+	})
+
+	t.Run("Verify propagates -p in go.work workspaces", func(t *testing.T) {
+		ctx := context.Background()
+		repo := initTestNonGoRepo(t)
+		writeFile(t, filepath.Join(repo, "go.work"), "go 1.24\n\nuse ./modA\n")
+		writeFile(t, filepath.Join(repo, "modA", "go.mod"), "module example.com/moda\n\ngo 1.24\n")
+		writeFile(t, filepath.Join(repo, "modA", "a.go"), "package moda\n\nfunc A() int { return 1 }\n")
+		runGit(t, repo, "add", ".")
+		runGit(t, repo, "commit", "-m", "add go.work")
+
+		logPath := installFakeGoBin(t)
+		t.Setenv("FYR_VERIFY_TEST_P", "")
+		if _, err := Verify(ctx, VerifyOptions{Dir: repo, Home: t.TempDir(), TestParallel: 5, Now: fixedNow}); err != nil {
+			t.Fatalf("Verify(go.work): %v", err)
+		}
+		got, err := os.ReadFile(logPath)
+		if err != nil {
+			t.Fatalf("read fake go log: %v", err)
+		}
+		wantArgs := "ARGS=test -race -p 5 -timeout 30m0s ./..."
+		if !strings.Contains(string(got), wantArgs) {
+			t.Fatalf("unexpected fake go.work log:\n%s\nwant %q", string(got), wantArgs)
+		}
+	})
 }

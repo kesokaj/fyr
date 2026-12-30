@@ -9,7 +9,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -19,17 +21,23 @@ import (
 	"github.com/kesokaj/fyr/internal/trail"
 )
 
-const defaultVerifyTimeout = 30 * time.Minute
+const (
+	defaultVerifyTimeout  = 30 * time.Minute
+	verifyTestParallelEnv = "FYR_VERIFY_TEST_P"
+	minVerifyTestParallel = 1
+	maxVerifyTestParallel = 64
+)
 
 // VerifyOptions configures Verify.
 type VerifyOptions struct {
-	Dir     string
-	Home    string
-	Vocab   check.Vocabulary
-	Timeout time.Duration
-	TestCmd string
-	IfFresh bool
-	Now     func() time.Time
+	Dir          string
+	Home         string
+	Vocab        check.Vocabulary
+	Timeout      time.Duration
+	TestCmd      string
+	TestParallel int
+	IfFresh      bool
+	Now          func() time.Time
 }
 
 // StepResult records one deterministic verification step.
@@ -64,6 +72,10 @@ func Verify(ctx context.Context, opts VerifyOptions) (VerifyReport, error) {
 	if err != nil {
 		return VerifyReport{}, err
 	}
+	testParallel, err := resolveVerifyTestParallel(opts.TestParallel, os.Getenv, runtime.NumCPU())
+	if err != nil {
+		return VerifyReport{}, err
+	}
 	rep, top, err := initVerify(ctx, opts)
 	if err != nil {
 		return rep, err
@@ -90,7 +102,7 @@ func Verify(ctx context.Context, opts VerifyOptions) (VerifyReport, error) {
 	}
 	defer releaseLock()
 
-	if err := runVerifySteps(ctx, top, opts, testArgv, &rep); err != nil {
+	if err := runVerifySteps(ctx, top, opts, testArgv, testParallel, &rep); err != nil {
 		return rep, joinRemoveStaleStamp(top, err)
 	}
 	if err := checkTreeUnchangedAfterVerify(ctx, top, isGo, goBefore.TreeSHA256, gitBefore); err != nil {
@@ -226,14 +238,14 @@ func finishVerify(top string, opts VerifyOptions, rep VerifyReport) (VerifyRepor
 	return rep, nil
 }
 
-func runVerifySteps(ctx context.Context, top string, opts VerifyOptions, testArgv []string, rep *VerifyReport) error {
+func runVerifySteps(ctx context.Context, top string, opts VerifyOptions, testArgv []string, testParallel int, rep *VerifyReport) error {
 	timeout := verifyEffectiveTimeout(opts.Timeout)
 	if hasGoWork(top) {
-		if err := runGoWorkSteps(ctx, top, timeout, rep); err != nil {
+		if err := runGoWorkSteps(ctx, top, timeout, testParallel, rep); err != nil {
 			return err
 		}
 	} else if hasGoMod(top) {
-		if err := runGoModSteps(ctx, top, timeout, rep); err != nil {
+		if err := runGoModSteps(ctx, top, timeout, testParallel, rep); err != nil {
 			return err
 		}
 	}
@@ -247,6 +259,25 @@ func runVerifySteps(ctx context.Context, top string, opts VerifyOptions, testArg
 	return runCheckStep(top, opts, rep)
 }
 
+func resolveVerifyTestParallel(opt int, env func(string) string, numCPU int) (int, error) {
+	if opt != 0 {
+		if opt < minVerifyTestParallel || opt > maxVerifyTestParallel {
+			return 0, refusef("TestParallel %d out of range [%d..%d]", opt, minVerifyTestParallel, maxVerifyTestParallel)
+		}
+		return opt, nil
+	}
+	if env != nil {
+		if raw := strings.TrimSpace(env(verifyTestParallelEnv)); raw != "" {
+			v, err := strconv.Atoi(raw)
+			if err != nil || v < minVerifyTestParallel || v > maxVerifyTestParallel {
+				return 0, refusef("%s=%q must be an integer in [%d..%d]", verifyTestParallelEnv, raw, minVerifyTestParallel, maxVerifyTestParallel)
+			}
+			return v, nil
+		}
+	}
+	return max(2, min(4, numCPU/4)), nil
+}
+
 func verifyEffectiveTimeout(d time.Duration) time.Duration {
 	if d <= 0 {
 		return defaultVerifyTimeout
@@ -254,14 +285,14 @@ func verifyEffectiveTimeout(d time.Duration) time.Duration {
 	return d
 }
 
-func runGoModSteps(ctx context.Context, top string, timeout time.Duration, rep *VerifyReport) error {
+func runGoModSteps(ctx context.Context, top string, timeout time.Duration, testParallel int, rep *VerifyReport) error {
 	if err := runGofmtStep(ctx, top, rep); err != nil {
 		return err
 	}
-	return runGoVetAndTestConcurrent(ctx, top, timeout, rep, "go-vet", "go-test")
+	return runGoVetAndTestConcurrent(ctx, top, timeout, testParallel, rep, "go-vet", "go-test")
 }
 
-func runGoWorkSteps(ctx context.Context, top string, timeout time.Duration, rep *VerifyReport) error {
+func runGoWorkSteps(ctx context.Context, top string, timeout time.Duration, testParallel int, rep *VerifyReport) error {
 	mods, err := parseGoWorkUseDirs(top)
 	if err != nil {
 		return err
@@ -275,14 +306,14 @@ func runGoWorkSteps(ctx context.Context, top string, timeout time.Duration, rep 
 		if rel != "." {
 			vetName, testName = "go-vet:"+rel, "go-test:"+rel
 		}
-		if err := runGoVetAndTestConcurrent(ctx, modDir, timeout, rep, vetName, testName); err != nil {
+		if err := runGoVetAndTestConcurrent(ctx, modDir, timeout, testParallel, rep, vetName, testName); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func runGoVetAndTestConcurrent(ctx context.Context, dir string, timeout time.Duration, rep *VerifyReport, vetName, testName string) error {
+func runGoVetAndTestConcurrent(ctx context.Context, dir string, timeout time.Duration, testParallel int, rep *VerifyReport, vetName, testName string) error {
 	var (
 		wg              sync.WaitGroup
 		vetRes, testRes StepResult
@@ -295,7 +326,7 @@ func runGoVetAndTestConcurrent(ctx context.Context, dir string, timeout time.Dur
 	}()
 	go func() {
 		defer wg.Done()
-		testRes, testErr = execCmdStep(ctx, dir, testName, "go", "test", "-race", "-timeout", timeout.String(), "./...")
+		testRes, testErr = execCmdStep(ctx, dir, testName, "go", "test", "-race", "-p", strconv.Itoa(testParallel), "-timeout", timeout.String(), "./...")
 	}()
 	wg.Wait()
 	rep.Steps = append(rep.Steps, vetRes, testRes)
