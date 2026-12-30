@@ -8,14 +8,6 @@
 
 ## Now
 
-Phase 13 (Closeout — Benchmark, Review, Security, Eval, Docs & Handoff; `coordinator-only: yes`) of `PLAN-2026-12-29-1742-plan-post-v12-0-0-backlog-remediation-and-test-s`:
-
-- [x] Idle `GOMAXPROCS=8 fyr verify` benchmark vs `467 s` baseline + `go test -count=1 .` (`who: AI`)
-- [x] Bundled `reviewer` (`--code --docs`) and `security` over `v12.0.0..HEAD` (`who: AI`)
-- [x] Targeted isolated `fyr eval review reviewer fyr-audit` + `python3 -B skills/project-audit/scripts/preflight_scan.py --help` (`who: AI`)
-- [x] Prune resolved Backlog Items 3, 5, 6, 7, run `fyr record sync-todo`, commit & push `main`, and run `/fyr-handoff` (`who: AI`)
-- [ ] Real-home install (`fyr install`) and operator-tagged release cutover (`who: user`)
-
 ## Next
 
 ## Backlog
