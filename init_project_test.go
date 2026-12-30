@@ -52,16 +52,16 @@ func TestInitProjectRootDocs(t *testing.T) {
 			"## Cross-cutting", "## Deployment", "## Risks", "## Trace", "```mermaid"},
 		"TDD.md": {"](PRD.md)", "](SDD.md)", "## T1 — ", "Implements: M1", "SPEC-", "## Data model", "## Testing strategy",
 			"GUIDE-testing", "## Build, run and deploy", "docs/deploy.md", "README.md", "DEPLOY-", "## Trace"},
-		"TODO.md":        {"## Now", "## Next", "## Backlog", "[operator]", "→ T", "(added YYYY-MM-DD, ", "ROADMAP.md", "DREAM.md", "ADR-549"},
-		"ROADMAP.md":     {"# ROADMAP", "Track 3", "ADR-549", "## Planned", "TODO.md", "PLAN-*"},
-		"DREAM.md":       {"# DREAM", "ADR-548", "ADR-549", "## Auto / Proposals", "<!-- fyr:auto-proposals:start -->", "<!-- fyr:auto-proposals:end -->"},
+		"TODO.md":        {"## Now", "## Next", "## Backlog", "[operator]", "→ T", "One short row per entry", "- YYYY-MM-DD · [", "ROADMAP.md", "DREAM.md", "ADR-549", "ADR-552"},
+		"ROADMAP.md":     {"# ROADMAP", "Track 3", "ADR-549", "ADR-552", "One short row per entry", "## Planned", "- YYYY-MM-DD · [", "TODO.md", "PLAN-*"},
+		"DREAM.md":       {"# DREAM", "ADR-548", "ADR-549", "ADR-552", "One short row per entry", "## Auto / Proposals", "<!-- fyr:auto-proposals:start -->", "<!-- fyr:auto-proposals:end -->"},
 		"AGENTS.md":      {"`README.md`", "`PRD.md`", "`SDD.md`", "`TDD.md`", "`TODO.md`", "`ROADMAP.md`", "`DREAM.md`", "`docs/README.md`", "fyr record log", "ADR-549"},
 		"docs/README.md": {"# Documentation", "Track 1", "docs-ste100-80", "ADR-549", "brain.db", "fyr record log", "## Guides and References", "## Related Root Documents", "../README.md", "../ROADMAP.md", "../DREAM.md"},
 	}
 	for name, needles := range want {
 		checkRootDocTemplate(t, dir+name, needles)
 	}
-	assertDocContains(t, dir+"TODO.md", nil, []string{"## Auto / Proposals", "<!-- fyr:auto-proposals:start -->", "<!-- fyr:auto-proposals:end -->"})
+	assertDocContains(t, dir+"TODO.md", nil, []string{"## Auto / Proposals", "<!-- fyr:auto-proposals:start -->", "<!-- fyr:auto-proposals:end -->", "(added YYYY-MM-DD, "})
 	checkInitProjectSkillScaffoldLoop(t)
 }
 

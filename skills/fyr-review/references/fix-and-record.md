@@ -12,7 +12,7 @@ Classify every finding into one of three buckets before acting or writing `## Ou
 | `actionable doc` | Stale flag, broken link, or drifted symbol/line citation | Fix in closeout using `path:start-end (Symbol)` citations (`fyr check` verifies symbol spans) | Record `fixed` in `## Outcome`; do not spill into `TODO.md` |
 | `low nit` | Trivial/speculative hygiene, style, or non-blocking polish | Explicitly accept in the review record — never auto-queue to `TODO.md` | Mark `left: accepted (no backlog)` in the review record (`## Outcome`) |
 
-Only genuine `left: operator — <choice>` product/architecture decisions (including low findings whose fix adds a flag, refusal, or operator step) enter `TODO.md` `## Backlog` (and handoff `Next Steps`). Never auto-queue `low nit` findings to `TODO.md`.
+Only genuine `left: operator — <choice>` product/architecture decisions (including low findings whose fix adds a flag, refusal, or operator step) enter `TODO.md` `## Backlog` (and handoff `Next Steps`) as one short row pointing to the `REVIEW-*` record (``- YYYY-MM-DD · [review] <short summary <= 80 chars> (`REVIEW-...`)``, or `[operator]` for operator-only machine actions; `ADR-552`, full details live in `brain.db`). Never auto-queue `low nit` findings to `TODO.md`.
 
 ## Rounds, settled findings, and escalation (Step 4)
 
