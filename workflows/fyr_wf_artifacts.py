@@ -499,8 +499,12 @@ def close_fd_quiet(fd):
             pass
 
 
+def _is_safe_scratch_name(fname):
+    return isinstance(fname, str) and bool(re.match(r"^[A-Za-z0-9][A-Za-z0-9._-]*\Z", fname)) and ".." not in fname
+
+
 def unlink_scratch_file_fd(scratch_fd, fname, dev_ino):
-    if scratch_fd is None or not fname:
+    if scratch_fd is None or not _is_safe_scratch_name(fname):
         return
     try:
         st = os.lstat(fname, dir_fd=scratch_fd)
@@ -525,6 +529,8 @@ def write_scratch_file_fd(prefix, ext, text, *, label="scratch file", base=None,
     try:
         for attempt in range(3):
             fname = f"{prefix}-{os.getpid()}-{hex_fn(4)}{ext}"
+            if not _is_safe_scratch_name(fname):
+                return None, "", "", None, f"refusing unsafe {label} name: {safe_err_reason(fname)}"
             path = f".agents/scratch/{fname}"
             try:
                 fd, created = os.open(fname, flags, 0o600, dir_fd=scratch_fd), True

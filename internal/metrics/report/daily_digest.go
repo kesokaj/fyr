@@ -295,8 +295,9 @@ func collectDigestSignals(curSum *Summary, astSnap search.StructuralSignals, ast
 	if curSum.Diagnostics != nil {
 		raw = append(raw, curSum.Diagnostics.Signals...)
 	}
-	if astDiff.HasPrevious && (astDiff.ProdPkgCycles > 0 || astDiff.LargeFilesOver350 > 0 || astDiff.HiddenCouplingEditPairs > 0) && hooks.MakeStructuralSignal != nil {
-		sev := PickSev(astDiff.ProdPkgCycles > 0 || astDiff.HiddenCouplingEditPairs > 0, "high", "medium")
+	hcRegress := astDiff.HiddenCouplingEditPairs > 0 && !hiddenCouplingSuppressed(raw)
+	if astDiff.HasPrevious && (astDiff.ProdPkgCycles > 0 || astDiff.LargeFilesOver350 > 0 || hcRegress) && hooks.MakeStructuralSignal != nil {
+		sev := PickSev(astDiff.ProdPkgCycles > 0 || hcRegress, "high", "medium")
 		msg := fmt.Sprintf("day-over-day structural regression (cycles %+d, co_edit %+d, large_files %+d)",
 			astDiff.ProdPkgCycles, astDiff.HiddenCouplingEditPairs, astDiff.LargeFilesOver350)
 		sig := hooks.MakeStructuralSignal(astSnap, astDiff, repoRoot, msg, sev)
@@ -331,11 +332,30 @@ func ComputeDigestVerdict(d DailyDigest) string {
 	return VerdictSteady
 }
 
+func hiddenCouplingSuppressed(signals []DiagnosticSignal) bool {
+	for _, s := range signals {
+		if s.Rule == "hidden_coupling" && s.Severity == "low" && strings.HasSuffix(s.Summary, RejectedSignalSuffix) {
+			return true
+		}
+	}
+	return false
+}
+
+func hiddenCouplingActionSuppressed(actions []DigestAction) bool {
+	for _, s := range actions {
+		if s.Rule == "hidden_coupling" && s.Severity == "low" && strings.HasSuffix(s.Summary, RejectedSignalSuffix) {
+			return true
+		}
+	}
+	return false
+}
+
 func hasDigestRegression(d DailyDigest) bool {
 	if hasPreInvRegression(d) || hasShellReadRegression(d) {
 		return true
 	}
-	if d.ASTDiff.HasPrevious && (d.ASTDiff.HiddenCouplingEditPairs > 0 || d.ASTDiff.ProdPkgCycles > 0) {
+	hcRegress := d.ASTDiff.HiddenCouplingEditPairs > 0 && !hiddenCouplingActionSuppressed(d.Signals)
+	if d.ASTDiff.HasPrevious && (hcRegress || d.ASTDiff.ProdPkgCycles > 0) {
 		return true
 	}
 	for _, s := range d.Signals {

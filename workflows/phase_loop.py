@@ -1,4 +1,4 @@
-"""Run a parallel build -> gate/review -> defect loop-back -> sequential land phase loop via run_workflow."""
+"""Run a parallel build -> gate/review -> defect loop-back -> wave-staged or sequential land phase loop via run_workflow."""
 
 import hashlib, importlib.util, json, os, posixpath, re, secrets, stat, sys, time
 from datetime import datetime, timezone
@@ -624,7 +624,7 @@ async def _run_fyr_land(s, branch, cfg):
         return {"ok": True, "branch": branch, "landCommit": "mock-land"}
     cli_args = ["land", branch] + _lease_cli_flags(s)
     parsed, rc, err_tail = await _exec_fyr_json(cli_args, cfg, isolate_git_config=False)
-    return {**parsed, "ok": parsed.get("ok", rc == 0)} if isinstance(parsed, dict) else {"ok": rc == 0, "branch": branch, "detail": "" if rc == 0 else err_tail}
+    return {**parsed, "ok": (rc == 0) and (parsed.get("ok") is True)} if isinstance(parsed, dict) else {"ok": rc == 0, "branch": branch, "detail": "" if rc == 0 else err_tail}
 
 def _wave_manifest_entries(ok_slices, slice_by_id):
     entries = []
@@ -649,7 +649,7 @@ async def _run_fyr_land_wave(ok_slices, slice_by_id, cfg):
         return {"ok": False, "detail": err}
     try:
         parsed, rc, err_tail = await _exec_fyr_json(["land", "--wave-file", m_path, "--json"], cfg, isolate_git_config=False)
-        return {**parsed, "ok": parsed.get("ok", rc == 0)} if isinstance(parsed, dict) else {"ok": rc == 0, "detail": "" if rc == 0 else err_tail}
+        return {**parsed, "ok": (rc == 0) and (parsed.get("ok") is True)} if isinstance(parsed, dict) else {"ok": rc == 0, "detail": "" if rc == 0 else err_tail}
     finally:
         _wf.unlink_wave_manifest_fd(scratch_fd, m_name, m_dev_ino)
 
@@ -662,7 +662,7 @@ async def _run_fyr_verify(cfg):
             return {"ok": False, "detail": "exec_cli disabled without mocks (missing CONVERSATION_ID)"}
         return {"ok": True, "source": "mock"}
     parsed, rc, err_tail = await _exec_fyr_json(["verify", "--json", "--if-fresh"], cfg)
-    return {**parsed, "ok": parsed.get("ok", rc == 0)} if isinstance(parsed, dict) else {"ok": rc == 0, "detail": "" if rc == 0 else err_tail}
+    return {**parsed, "ok": (rc == 0) and (parsed.get("ok") is True)} if isinstance(parsed, dict) else {"ok": rc == 0, "detail": "" if rc == 0 else err_tail}
 
 async def _run_audit(spec):
     rk = spec["role_kind"]
@@ -961,18 +961,21 @@ else:
                 else:
                     phase("Final main verification")
                     final_verify = await _run_fyr_verify(cfg)
-                    if not final_verify.get("ok"):
-                        escalations.append({"slice_id": "main", "reason": f"final fyr verify failed: {_extract_cli_failure_detail(final_verify, 'verify failed without detail')}", "rounds": 0})
+                if final_verify.get("ok") is not True:
+                    escalations.append({"slice_id": "main", "reason": f"final fyr verify failed: {_extract_cli_failure_detail(final_verify, 'verify failed without detail')}", "rounds": 0})
             else:
                 landed = [{"slice_id": r["slice_id"], "branch": r["branch"], "ok": False, "commit": ""} for r in ok_slices]
                 bisected = str(wave_res.get("bisectedBranch") or "").strip()
+                stage_failed = [str(it.get("branch") or "").strip() for it in (wave_res.get("slices") or []) if isinstance(it, dict) and not it.get("ok") and str(it.get("branch") or "").strip()]
+                fail_branches = [bisected] if bisected else stage_failed
                 detail = _extract_cli_failure_detail(wave_res, "wave land failed without detail")
-                esc_sid = next((r["slice_id"] for r in ok_slices if bisected and r["branch"] == bisected), "wave")
-                reason = f"fyr land failed (bisected {bisected}): {detail}" if (bisected and bisected not in detail) else f"fyr land failed: {detail}"
+                esc_sid = next((r["slice_id"] for r in ok_slices if fail_branches and r["branch"] == fail_branches[0]), "wave")
+                tag = f"bisected {bisected}" if bisected else (f"slice {fail_branches[0]}" if fail_branches else "")
+                reason = f"fyr land failed ({tag}): {detail}" if (tag and fail_branches[0] not in detail) else f"fyr land failed: {detail}"
                 cfg["slice_halts"][esc_sid] = "LAND_FAIL"
                 escalations.append({"slice_id": esc_sid, "reason": reason, "rounds": 0})
-                if bisected:
-                    ready_branches = [rb for rb in ready_branches if rb["branch"] != bisected]
+                if fail_branches:
+                    ready_branches = [rb for rb in ready_branches if rb["branch"] not in fail_branches]
         else:
             phase("Sequential fyr land")
             for r in ok_slices:

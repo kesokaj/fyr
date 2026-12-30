@@ -20,7 +20,7 @@ Run the repository's root ratchet and architecture fitness tests inside the work
 ## 3. Pre-Wave `TODO.md` Commit & Deterministic Landing Only
 
 - **Commit `TODO.md` `## Now` before Wave 1:** Immediately after plan approval and before branching parallel `work/*` slices, commit the active `PLAN-*` mirror under `TODO.md` `## Now` on `main` so scratch worktrees created during `fyr land` pass `fyr check` on the first pass. Mark post-wave integration, multi-lens review, and closeout phases coordinator-only rather than worker slices.
-- **Deterministic landing:** Always land completed worker branches strictly one at a time through `fyr gate` -> `fyr land` (budgeting `>= 600s` for serialized `fyr land --judge` full-suite `-race` runs). Never bypass `fyr land` with ad-hoc manual merges, because `fyr land` enforces lease checks, clean working-tree invariants, trailer checks, and authoritative post-merge verification.
+- **Deterministic landing:** For `>= 2` disjoint passing worker branches, prefer wave-staged landing via `fyr land --wave-file <manifest> --json` (one authoritative `-race` verify and `bisectedBranch` recovery); for a single branch, `wave_land=false`, or `--judge` runs, land completed worker branches one at a time through `fyr gate` -> `fyr land` (budgeting `>= 600s` for serialized `fyr land --judge` full-suite `-race` runs). Never bypass `fyr land` with ad-hoc manual merges, because `fyr land` enforces lease checks, clean working-tree invariants, trailer checks, and authoritative post-merge verification.
 
 ## 4. Surviving `work/<slice>` Branch-Ref Recovery
 

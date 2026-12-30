@@ -28,7 +28,7 @@ Projects shipping Go CLIs, agent harnesses, or embedded SQLite databases (withou
 
 | Tier | Command shape | What it proves | What it cannot prove |
 |---|---|---|---|
-| Go `Fuzz*` targets | `go test -run '^Fuzz' ./...` (seed corpus) and `go test -fuzz=Fuzz<Target> -fuzztime=2s ./internal/...` | parsers, guards, redactors, fence scanners, and boundary extractors hold invariants without panics or hangs on arbitrary input | semantic completeness beyond the checked invariants |
+| Go `Fuzz*` targets | `go test -run '^Fuzz' ./...` (seed corpus) and `go test -run=^$ -fuzz='^Fuzz<Target>$' -fuzztime=2s ./internal/<pkg>` (one package per run) | parsers, guards, redactors, fence scanners, and boundary extractors hold invariants without panics or hangs on arbitrary input | semantic completeness beyond the checked invariants |
 | Stripped-`PATH` hermeticity | `go test -race ./internal/...` with `PATH=""` and injected `LookPath`/`Env` seams | cross-OS parity (Linux/macOS) with zero hidden reliance on ambient host binaries (`systemctl`, `launchctl`, etc.) | live OS service-manager behaviour |
 | `v(N-1)->vN` migration double-import round-trips | `go test -race ./internal/...` seeding a `v(N-1)` SQLite DB, upgrading to `vN`, exporting, and importing twice into a fresh DB | schema upgrades preserve data, repeated imports stay idempotent, and excluded record kinds stay out of trail exports | recovery from physical disk corruption |
 | Live-CLI golden envelopes | `go test -race ./internal/...` replaying sanitized captures of live external CLI output | adapters and JSON/text parsers match real tool envelopes rather than hand-written mock assumptions | uncaptured upstream CLI changes after capture |

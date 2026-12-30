@@ -425,3 +425,88 @@ func TestLandWaveMidRunMainMutationRefused(t *testing.T) {
 		}
 	}
 }
+
+func TestLoadWaveManifestSecurityAndSymlinkRoot(t *testing.T) {
+	t.Parallel()
+
+	t.Run("refuses empty or omitted lease in multi-slice manifest", func(t *testing.T) {
+		t.Parallel()
+		root := t.TempDir()
+		for _, tc := range []struct {
+			name string
+			raw  string
+		}{
+			{"omitted lease", `[{"branch":"work/a"},{"branch":"work/b"}]`},
+			{"empty lease array", `[{"branch":"work/a","lease":["a.go"]},{"branch":"work/b","lease":[]}]`},
+			{"blank lease entry", `[{"branch":"work/a","lease":["a.go"]},{"branch":"work/b","lease":[""]}]`},
+		} {
+			writeFile(t, filepath.Join(root, "wave.json"), tc.raw)
+			if _, err := LoadWaveManifest(root, "wave.json"); !errors.Is(err, ErrRefused) {
+				t.Fatalf("%s: got %v, want ErrRefused", tc.name, err)
+			}
+		}
+	})
+
+	t.Run("refuses oversized segment and pattern DoS manifests", func(t *testing.T) {
+		t.Parallel()
+		root := t.TempDir()
+		deepGlob := strings.Repeat("a/", maxWavePatternSegments) + "x.go"
+		raw, _ := json.Marshal([]WaveEntry{
+			{Branch: "work/a", Lease: []string{deepGlob}},
+			{Branch: "work/b", Lease: []string{"b.go"}},
+		})
+		writeFile(t, filepath.Join(root, "deep.json"), string(raw))
+		if _, err := LoadWaveManifest(root, "deep.json"); !errors.Is(err, ErrRefused) {
+			t.Fatalf("deep glob segments: got %v, want ErrRefused", err)
+		}
+		// Repeated ** segments collapse cleanly and still detect overlap without blowing up.
+		if !waveLeasePatternsOverlap("a/**/**/**/**/x.go", "a/**/x.go") {
+			t.Fatal("collapsed ** patterns must overlap")
+		}
+	})
+
+	t.Run("accepts canonical absolute manifest path under symlinked root", func(t *testing.T) {
+		t.Parallel()
+		base := t.TempDir()
+		realRoot := filepath.Join(base, "real-repo")
+		symRoot := filepath.Join(base, "sym-repo")
+		manifest := filepath.Join(realRoot, ".agents", "scratch", "wave.json")
+		writeFile(t, manifest, `[{"branch":"work/a","lease":["a.go"]}]`)
+		if err := os.Symlink(realRoot, symRoot); err != nil {
+			t.Fatal(err)
+		}
+		canonManifest, err := filepath.EvalSymlinks(manifest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		entries, err := LoadWaveManifest(symRoot, canonManifest)
+		if err != nil || len(entries) != 1 || entries[0].Branch != "work/a" {
+			t.Fatalf("LoadWaveManifest(symlinkRoot, canonAbs) = (%+v, %v), want 1 entry", entries, err)
+		}
+	})
+}
+
+func TestLandWaveBranchOnlyIgnoresShadowDir(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	repo := initWaveNonGoRepo(t)
+	home := t.TempDir()
+	makeWaveBranch(t, repo, "slice-real", map[string]string{"real.txt": "ok\n"}, "add real")
+	// Create a nested decoy directory with the same name as the branch containing a .git marker.
+	writeFile(t, filepath.Join(repo, "slice-real", ".git"), "gitdir: /nonexistent\n")
+	if err := os.WriteFile(filepath.Join(repo, ".gitignore"), []byte("slice-real/\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, repo, "add", ".gitignore")
+	runGit(t, repo, "commit", "-m", "ignore decoy dir")
+
+	rep, err := LandWave(ctx, LandWaveOptions{
+		Dir:     repo,
+		Home:    home,
+		TestCmd: "true",
+		Entries: []WaveEntry{{Branch: "slice-real", Lease: []string{"real.txt"}}},
+	})
+	if err != nil || !rep.OK {
+		t.Fatalf("LandWave failed despite BranchOnly isolation: err=%v rep=%+v", err, rep)
+	}
+}

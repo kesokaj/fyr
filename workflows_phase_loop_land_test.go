@@ -900,4 +900,41 @@ esac`
 			t.Fatalf("ready_branches should still preserve both gate-passing slices, got %+v", rbs)
 		}
 	})
+
+	t.Run("stage-1 slice failure without bisectedBranch excludes failing slice from ready_branches", func(t *testing.T) {
+		res := runWorkflowScriptWithOpts(t, "workflows/phase_loop.py", map[string]any{
+			"plan_id": "PLAN-wave-s1", "phase_name": "Wave Stage1 Fail", "exec_cli": false,
+			"slices": append(waveSlices(), map[string]any{"id": "s3", "branch": "work/s3", "files": []string{"internal/gamma/g.go"}, "goal": "g"}),
+		}, workflowExecOpts{
+			homeDir: t.TempDir(),
+			rawMocks: map[string]any{
+				"builder:s1": map[string]any{"status": "DONE", "branch": "work/s1", "commit": "111aaaa", "files_changed": []string{"internal/alpha/a.go"}, "verify_ok": true},
+				"builder:s2": map[string]any{"status": "DONE", "branch": "work/s2", "commit": "222bbbb", "files_changed": []string{"internal/beta/b.go"}, "verify_ok": true},
+				"builder:s3": map[string]any{"status": "DONE", "branch": "work/s3", "commit": "333cccc", "files_changed": []string{"internal/gamma/g.go"}, "verify_ok": true},
+				"land_wave": map[string]any{
+					"ok":     false,
+					"detail": "slice work/s2: fast verify failed",
+					"slices": []map[string]any{
+						{"branch": "work/s1", "ok": true, "stagedCommit": "c1"},
+						{"branch": "work/s2", "ok": false, "detail": "fast verify failed"},
+					},
+				},
+			},
+		})
+		if res.Output["status"] != "ESCALATE" || res.Output["halt_code"] != "LAND_FAIL" {
+			t.Fatalf("status=%v halt_code=%v, want ESCALATE/LAND_FAIL (%+v)", res.Output["status"], res.Output["halt_code"], res.Output)
+		}
+		escs, _ := res.Output["escalations"].([]any)
+		if len(escs) != 1 || escs[0].(map[string]any)["slice_id"] != "s2" {
+			t.Fatalf("stage-1 escalation should attribute to slice s2, got %+v", escs)
+		}
+		rbs, _ := res.Output["ready_branches"].([]any)
+		var gotBranches []string
+		for _, rb := range rbs {
+			gotBranches = append(gotBranches, rb.(map[string]any)["branch"].(string))
+		}
+		if strings.Join(gotBranches, ",") != "work/s1,work/s3" {
+			t.Fatalf("ready_branches = %v, want [work/s1 work/s3]", gotBranches)
+		}
+	})
 }

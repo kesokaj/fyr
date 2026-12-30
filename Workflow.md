@@ -115,7 +115,7 @@ flowchart LR
     spawn --> build["3. Worker Build\nRed-first + commit\n+ verify"]
     build --> gate["4. Mechanical Gate\nfyr gate --lease <glob>"]
     gate --> judge["5. Cross-Family Judge\nDiff + test output only"]
-    judge --> land["6. Sequential Land\nfyr land --lease <glob>"]
+    judge --> land["6. Wave / Sequential Land\nfyr land --wave-file | --lease"]
     land --> knee["7. Wave Audit\nfyr metrics ingest +\ntrajectory"]
 ```
 
@@ -126,7 +126,7 @@ flowchart LR
    - **Single judge (`--judge`):** Passes one criterion (`fyr gate --judge` or `fyr land --judge`) to one confined sandbox.
    - **3-sandbox panel (`--judge-panel`):** Adds `--panel-consensus 2/3|3/3` (`2/3` default) and optional `--judge-models m1,m2,m3`.
    - **Cap & escalation:** Caps at `MaxPanelTries = 2` (`max 2 tries`), sharing fenced peer rationales on try `2`. Any `denied_actions` vetoes `PASS` across both `2/3` and `3/3`; under `2/3`, two `FAIL` verdicts early-cancel the third seat (`CANCELED`, omitted from `panel_seat` rows) while two `PASS` verdicts wait for all three seats. Unresolved splits fail closed (`ESCALATE`), write a `0600` dissent artifact under `.agents/scratch/agents/`, and halt `workflows/phase_loop.py`.
-5. **Land sequentially and audit:** Run `fyr land` one branch at a time. Each land squash-verifies in a detached worktree, fast-forwards `main`, deletes the branch, and refreshes `verify.stamp`. Finish with `fyr metrics ingest` and `fyr metrics trajectory`.
+5. **Land deterministically and audit:** For `>= 2` disjoint passing branches, stage the wave with `fyr land --wave-file <manifest> --json` (one authoritative `-race` verify and bisect on failure); for a single branch or `--judge` runs, land one branch at a time via `fyr land`. Each land squash-verifies in a detached worktree, fast-forwards `main`, deletes the branch(es), and refreshes `verify.stamp`. Finish with `fyr metrics ingest` and `fyr metrics trajectory`.
 
 ### 4.3 Bugs and releases
 

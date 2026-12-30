@@ -122,6 +122,20 @@ func FuzzSpawnPlanFences(f *testing.F) {
 		if spawnCheckReferencedPlans([]brain.Record{rec}, nil) != "" {
 			t.Fatalf("unreferenced plan blocked on %q", body)
 		}
+		// BUG-010 fail-closed unclosed-fence invariants: an unclosed EOF fence
+		// must never swallow trailing lines or hide a release/human-gate cue.
+		if spawnHasUnclosedFence(body) {
+			if !slices.Contains(spawnNonFenceLines(body+"\nSENTINEL_UNCLOSED\n"), "SENTINEL_UNCLOSED") {
+				t.Fatalf("BUG-010: unclosed fence hid trailing line in spawnNonFenceLines on %q", body)
+			}
+			probeBody := body + "\n/fyr-release v9.9.9\n"
+			if !strings.Contains(spawnNormalizeNewlines(body), "- [ ]") {
+				probeRec := brain.Record{ID: fuzzPlanID, Status: "open", Body: probeBody}
+				if spawnCheckReferencedPlans([]brain.Record{probeRec}, []string{fuzzPlanID}) == "" {
+					t.Fatalf("BUG-010: unclosed fence masked /fyr-release in spawnCheckReferencedPlans on %q", body)
+				}
+			}
+		}
 	})
 }
 
@@ -207,8 +221,16 @@ func FuzzCloseGuardKickoff(f *testing.F) {
 		if strings.ContainsRune(section, '\r') {
 			t.Fatalf("extractKickoffSection retained CR on %q", body)
 		}
-		if !strings.Contains(body, "## Kickoff") && section != "" {
-			t.Fatalf("extracted kickoff without heading on %q: %q", body, section)
+		if !strings.Contains(body, "## Kickoff") {
+			if section != "" {
+				t.Fatalf("extracted kickoff without heading on %q: %q", body, section)
+			}
+			// BUG-010 fail-closed invariant: an unclosed EOF fence in body must
+			// never hide a subsequent ## Kickoff section.
+			appended := extractKickoffSection(body + "\n## Kickoff\n\nSentinelKickoff\n")
+			if !strings.Contains(appended, "SentinelKickoff") {
+				t.Fatalf("BUG-010: extractKickoffSection missed appended ## Kickoff on %q: got %q", body, appended)
+			}
 		}
 
 		unwrapped := unwrapKickoffFence(section)

@@ -5,6 +5,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/kesokaj/fyr/internal/redact"
 )
 
 const (
@@ -126,7 +128,7 @@ func grepGuardFuzzSeeds() []string {
 		`git grep -nfpatterns.txt foo`,
 		`git grep -Fe -bar`,
 		`git grep -nOf "literal"`,
-		`git --no-pager -C /tmp/myrepo grep -n ReconcileProjectIndex HEAD -- service.go`,
+		`git --no-pager -C sub/myrepo grep -n ReconcileProjectIndex HEAD -- service.go`,
 		`go test ./... | grep ReconcileProjectIndex`,
 		`go test ./... |& rg ReconcileProjectIndex`,
 		"rg \x1b[31mReconcileProjectIndex\x00\u202e .",
@@ -175,6 +177,24 @@ func FuzzCheckGrepGuard(f *testing.F) {
 		for _, req := range reqs1 {
 			_ = extractCodeSymbolQuery(req.pattern)
 			_ = isNonCodeSearchScope(dir, dir, req.targets)
+			words := grepGuardFTSWords(req.pattern)
+			if len(words) > 6 {
+				t.Fatalf("grepGuardFTSWords exceeded cap 6 on %q: %v", req.pattern, words)
+			}
+			_ = grepGuardDirFilterPrefix(dir, dir, req.targets)
+			_ = grepGuardNormalizeScope(dir, dir, req.targets, req.globs)
+			_ = grepGuardIsBroadCodeScope(dir, req)
+			_, snip := grepGuardBestChunkLine(NudgeDeps{}, 1, cmd, words)
+			if cls, leaked := redact.FirstNeedle(snip); leaked {
+				t.Fatalf("grepGuardBestChunkLine leaked secret class %q on %q", cls, cmd)
+			}
+			msg := grepGuardFormatRule2(NudgeDeps{}, req.tool, []grepGuardFTSHit{{path: "a.go", line: 1, snippet: snip}})
+			if len(msg) > grepGuardRule2MaxBytes {
+				t.Fatalf("grepGuardFormatRule2 exceeded max bytes (%d > %d)", len(msg), grepGuardRule2MaxBytes)
+			}
+			if cls, leaked := redact.FirstNeedle(msg); leaked {
+				t.Fatalf("grepGuardFormatRule2 leaked secret class %q on %q", cls, cmd)
+			}
 		}
 		in := NudgeInput{Home: home, Dir: dir}
 		dec1, why1, m1 := CheckBashGrepGuardCtx(context.Background(), in, nil, "", NudgeDeps{}, cmd)
@@ -197,6 +217,9 @@ func FuzzCheckGrepGuard(f *testing.F) {
 		}
 		if strings.ContainsAny(scrub1, "\x1b\x00\x7f\u202e") {
 			t.Fatalf("scrubbed output retained control char on %q: %q", cmd, scrub1)
+		}
+		if cls, leaked := redact.FirstNeedle(scrub1); leaked {
+			t.Fatalf("grepGuardScrubSingle leaked secret class %q on %q: %q", cls, cmd, scrub1)
 		}
 	})
 }

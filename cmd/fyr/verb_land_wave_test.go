@@ -95,6 +95,33 @@ func TestVerbLandWaveHappyPath(t *testing.T) {
 			t.Fatalf("fyr land --wave-file text failed: code=%d out=%q err=%q", code, outStr, errStr)
 		}
 	})
+
+	t.Run("subdirectory invocation resolves repo-root manifest", func(t *testing.T) {
+		home := t.TempDir()
+		repo := initCLITestRepo(t)
+		subDir := filepath.Join(repo, "sub", "nested")
+		if err := os.MkdirAll(subDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		commitBranchFilesT(t, repo, "slice-sub", map[string]string{
+			"subfile.go": "package main\n\nfunc SubVal() int { return 7 }\n",
+		})
+		manifestRel := writeWaveManifestT(t, repo, ".agents/scratch/wave-sub.json", []gate.WaveEntry{
+			{Branch: "slice-sub", Lease: []string{"subfile.go"}},
+		})
+		outStr, errStr, code := runCLIWithErr(
+			"land", "--wave-file", manifestRel,
+			"--test", "go test ./...",
+			"--home", home, "--dir", subDir, "--json",
+		)
+		if code != 0 {
+			t.Fatalf("subdirectory fyr land --wave-file failed: code=%d out=%s err=%s", code, outStr, errStr)
+		}
+		var rep gate.LandWaveReport
+		if err := json.Unmarshal([]byte(outStr), &rep); err != nil || !rep.OK {
+			t.Fatalf("unexpected subdirectory LandWaveReport: err=%v rep=%+v", err, rep)
+		}
+	})
 }
 
 func TestVerbLandWaveInvalidFlags(t *testing.T) {

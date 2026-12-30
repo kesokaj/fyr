@@ -86,7 +86,7 @@ func Land(ctx context.Context, opts LandOptions) (LandReport, error) {
 	}
 	rep := LandReport{MainRoot: lc.root, Target: lc.mainBranch, Branch: opts.Branch}
 	gateOpts := GateOptions{
-		Dir: lc.root, Target: opts.Branch, Base: lc.baseHead, Home: opts.Home, RealHome: opts.RealHome,
+		Dir: lc.root, Target: opts.Branch, BranchOnly: true, Base: lc.baseHead, Home: opts.Home, RealHome: opts.RealHome,
 		Lease: opts.Lease, LeaseFile: opts.LeaseFile,
 		MaxFiles: opts.MaxFiles, MaxLines: opts.MaxLines,
 		JudgeModel: opts.JudgeModel, WorkerModel: opts.WorkerModel,
@@ -147,10 +147,8 @@ func prepareMainLandCtx(ctx context.Context, dir string, branches ...string) (la
 	if err != nil || branch == "" {
 		return landCtx{}, refusef("main checkout HEAD is detached")
 	}
-	for _, b := range branches {
-		if b == branch {
-			return landCtx{}, refusef("cannot land current branch %s onto itself", branch)
-		}
+	if err := validateMainLandBranches(branch, branches); err != nil {
+		return landCtx{}, err
 	}
 	if dirty, err := landCheckoutDirty(ctx, top); err != nil {
 		return landCtx{}, err

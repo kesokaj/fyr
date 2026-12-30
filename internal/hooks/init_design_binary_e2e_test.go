@@ -169,6 +169,9 @@ func copyInitRootDocs(t *testing.T, assetsDir, repo string) {
 		if rel == "SDD.md" {
 			// Per fyr-init-project Step 3: keep Satisfies as "—" and omit placeholder R1
 			// rows from SDD.md ## Trace while PRD.md example R# items stay fenced.
+			if !strings.Contains(text, "| R1 |") {
+				t.Fatalf("SDD.md template missing expected | R1 | anchor")
+			}
 			text = strings.ReplaceAll(text, "| R1 |", "| — |")
 			text = strings.ReplaceAll(text, "| R1 | M1 |\n", "")
 			text = strings.ReplaceAll(text, "| R1 | M1 |", "")
@@ -215,9 +218,17 @@ func writeScaffoldDesignAndAssets(t *testing.T, assetsDir, repo string, pngBytes
 		t.Fatalf("read DESIGN.md asset: %v", err)
 	}
 	design := strings.ReplaceAll(string(raw), "<project>/", "")
-	design = strings.Replace(design, "`<docs/design/references/home-desktop.png>`", "`docs/design/references/home-desktop.png`", 1)
+	const refAnchor = "`<docs/design/references/home-desktop.png>`"
+	if strings.Count(design, refAnchor) != 1 {
+		t.Fatalf("DESIGN.md asset expected 1 occurrence of %s, got %d", refAnchor, strings.Count(design, refAnchor))
+	}
+	design = strings.Replace(design, refAnchor, "`docs/design/references/home-desktop.png`", 1)
 	if breakInspirationPath {
-		design = strings.Replace(design, "under docs/design/inspiration/.", "under `docs/design/inspiration/`.", 1)
+		const inspAnchor = "under docs/design/inspiration/."
+		if strings.Count(design, inspAnchor) != 1 {
+			t.Fatalf("DESIGN.md asset expected 1 occurrence of %q, got %d", inspAnchor, strings.Count(design, inspAnchor))
+		}
+		design = strings.Replace(design, inspAnchor, "under `docs/design/inspiration/`.", 1)
 	}
 	if err := os.WriteFile(filepath.Join(repo, "DESIGN.md"), []byte(design), 0o644); err != nil {
 		t.Fatal(err)
@@ -301,9 +312,10 @@ func assertPreToolUseBinaryAndTextClamp(t *testing.T, home, repo string) {
 
 	// Negative control: a .png symlink pointing at a large plain-text file must still clamp.
 	spoofPath := filepath.Join(repo, "docs", "design", "references", "spoof.png")
-	if err := os.Symlink(filepath.Join(repo, "notes", "large-control.txt"), spoofPath); err == nil {
-		if dSpoof := invoke("conv-e2e-spoof", map[string]any{"Path": "docs/design/references/spoof.png"}); dSpoof.Decision != "deny" || !strings.HasPrefix(dSpoof.Reason, "[CLAMPED]\n") {
-			t.Errorf("control symlink spoof.png -> large-control.txt = %+v, want deny [CLAMPED]", dSpoof)
-		}
+	if err := os.Symlink(filepath.Join(repo, "notes", "large-control.txt"), spoofPath); err != nil {
+		t.Fatalf("create spoof.png symlink: %v", err)
+	}
+	if dSpoof := invoke("conv-e2e-spoof", map[string]any{"Path": "docs/design/references/spoof.png"}); dSpoof.Decision != "deny" || !strings.HasPrefix(dSpoof.Reason, "[CLAMPED]\n") {
+		t.Errorf("control symlink spoof.png -> large-control.txt = %+v, want deny [CLAMPED]", dSpoof)
 	}
 }

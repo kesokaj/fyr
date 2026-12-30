@@ -59,6 +59,7 @@ func redactNeedleAndJSONLSeeds() []string {
 		"must-pass: ok\n" + strings.Join([]string{"input_tok", "ens=12345"}, "") + "\n" + strings.Join([]string{"trailing tok", "ens: `[1,2,3]`"}, "") + "\n",
 		"a ----BEGIN marker of four dashes\nakia keys start with AKI\n",
 		"clean jsonl\n" + `{"msg":"hello world","n":42}` + "\n",
+		`{"redacted":!` + "\n",
 		"\xff\xfe\x00\u202e\n",
 		"\n",
 		"",
@@ -90,9 +91,15 @@ func assertRedactInvariants(t *testing.T, in, out string, jsonl bool) {
 		if _, recs := redactLines([]byte(out), true); len(recs) != 0 {
 			t.Fatalf("RedactJSONL output still had %d redactions for %q -> %q", len(recs), in, out)
 		}
-		for _, line := range strings.Split(out, "\n") {
-			if strings.HasPrefix(line, `{"redacted":`) && !json.Valid([]byte(line)) {
-				t.Fatalf("invalid JSONL marker line %q", line)
+		if _, inRecs := redactLines([]byte(in), true); len(inRecs) > 0 {
+			inSet := make(map[string]struct{}, strings.Count(in, "\n")+1)
+			for _, ln := range strings.Split(in, "\n") {
+				inSet[ln] = struct{}{}
+			}
+			for _, line := range strings.Split(out, "\n") {
+				if _, passthrough := inSet[line]; !passthrough && strings.HasPrefix(line, `{"redacted":`) && !json.Valid([]byte(line)) {
+					t.Fatalf("invalid emitted JSONL marker line %q", line)
+				}
 			}
 		}
 	}

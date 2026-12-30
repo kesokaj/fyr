@@ -347,4 +347,42 @@ for fn_name, fn_args in (
 	if loc := countFileLOC(t, "workflows/release_gate.py"); loc >= 1175 {
 		t.Errorf("workflows/release_gate.py has %d LOC, want strictly < 1175", loc)
 	}
+
+	// Symlink-parent traversal (sub/linkdir/../secret.txt) and absolute paths must fail closed.
+	tmp := t.TempDir()
+	absLib, err := filepath.Abs("workflows/fyr_workflow_lib.py")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const pyConfinement = `
+import importlib.util, os, sys
+sys.dont_write_bytecode = True
+spec = importlib.util.spec_from_file_location("fyr_workflow_lib", sys.argv[1])
+wf = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(wf)
+
+root = sys.argv[2]
+outside = os.path.join(root, "outside")
+repo = os.path.join(root, "repo")
+os.makedirs(os.path.join(outside, "inner"))
+os.makedirs(os.path.join(repo, "sub"))
+secret = os.path.join(outside, "secret.txt")
+with open(secret, "w", encoding="utf-8") as fh:
+    fh.write("line\n" * 10)
+os.symlink(os.path.join(outside, "inner"), os.path.join(repo, "sub", "linkdir"))
+good = os.path.join(repo, "sub", "ok.txt")
+with open(good, "w", encoding="utf-8") as fh:
+    fh.write("line\n" * 5)
+
+os.chdir(repo)
+assert wf.safe_regular_file_stat("sub/ok.txt") is not None
+assert wf.file_lines_exceed("sub/ok.txt", 3) is True
+for bad in ("sub/linkdir/../secret.txt", secret, good, "../outside/secret.txt"):
+    assert wf.safe_regular_file_stat(bad) is None, f"safe_regular_file_stat escaped on {bad!r}"
+    assert wf.file_lines_exceed(bad, 1) is False, f"file_lines_exceed escaped on {bad!r}"
+flags = wf.git_safe_flags()
+for req in ("diff.relative=false", "log.showSignature=false", "gpg.program=", "gpg.ssh.program="):
+    assert req in flags, f"git_safe_flags missing {req}"
+`
+	runPyInline(t, pyConfinement, absLib, tmp)
 }

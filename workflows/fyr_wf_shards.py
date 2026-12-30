@@ -51,6 +51,7 @@ def git_safe_flags():
     return (
         "--no-optional-locks", "--no-pager",
         "-c", "core.fsmonitor=false", "-c", "diff.ignoreSubmodules=all", "-c", "status.submoduleSummary=false",
+        "-c", "diff.relative=false", "-c", "log.showSignature=false", "-c", "gpg.program=", "-c", "gpg.ssh.program=",
     )
 
 
@@ -78,56 +79,74 @@ def dir_bucket(path):
 
 def is_test_file(path):
     base = os.path.basename(str(path or "").replace("\\", "/")).lower()
-    if not base:
-        return False
-    if base.startswith("test_") and base.endswith(".py"):
-        return True
-    return base.endswith(("_test.go", "_test.py", ".test.ts", ".test.tsx", ".test.js", ".test.jsx", ".spec.ts", ".spec.tsx", ".spec.js", ".spec.jsx"))
+    return bool(base) and (
+        (base.startswith("test_") and base.endswith(".py"))
+        or base.endswith(("_test.go", "_test.py", ".test.ts", ".test.tsx", ".test.js", ".test.jsx", ".spec.ts", ".spec.tsx", ".spec.js", ".spec.jsx"))
+    )
 
 
 def is_security_sensitive_test(path):
     return is_test_file(path) and bool(SECURITY_SENSITIVE_TEST_RE.search(str(path or "").replace("\\", "/")))
 
 
-def safe_regular_file_stat(path):
-    if not isinstance(path, str) or not path or any(ch in path for ch in ("\x00", "\r", "\n")):
-        return None
-    if not os.path.isabs(path):
-        parts = os.path.normpath(path).split(os.sep)
-        if ".." in parts:
-            return None
-        cur = ""
-        for part in parts:
-            if not part or part == ".":
-                continue
-            cur = os.path.join(cur, part) if cur else part
-            if os.path.islink(cur):
-                return None
+def _open_confined_rel_parent(path):
+    if not isinstance(path, str) or not path or os.path.isabs(path) or any(ch in path for ch in ("\x00", "\r", "\n", "\\")):
+        return None, ""
+    raw_parts = path.split("/")
+    parts = [p for p in raw_parts if p and p != "."]
+    if ".." in raw_parts or not parts:
+        return None, ""
+    dflags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
     try:
-        st = os.lstat(path)
+        cur_fd = os.open(".", dflags)
+    except OSError:
+        return None, ""
+    for seg in parts[:-1]:
+        try:
+            nxt_fd = os.open(seg, dflags, dir_fd=cur_fd)
+        except OSError:
+            os.close(cur_fd)
+            return None, ""
+        os.close(cur_fd)
+        cur_fd = nxt_fd
+    return cur_fd, parts[-1]
+
+
+def safe_regular_file_stat(path):
+    pfd, leaf = _open_confined_rel_parent(path)
+    if pfd is None:
+        return None
+    try:
+        st = os.lstat(leaf, dir_fd=pfd)
+        return st if stat.S_ISREG(st.st_mode) and not stat.S_ISLNK(st.st_mode) else None
     except OSError:
         return None
-    return st if stat.S_ISREG(st.st_mode) else None
+    finally:
+        os.close(pfd)
 
 
 def file_lines_exceed(path, threshold):
-    if safe_regular_file_stat(path) is None:
+    pfd, leaf = _open_confined_rel_parent(path)
+    if pfd is None:
         return False
+    fd = None
     try:
-        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
-    except OSError:
-        return False
-    try:
+        fd = os.open(leaf, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0), dir_fd=pfd)
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return False
         with os.fdopen(fd, "rb") as fh:
+            fd = None
             return any(lines > threshold for lines, _ in enumerate(fh, 1))
     except OSError:
         return False
+    finally:
+        if fd is not None:
+            os.close(fd)
+        os.close(pfd)
 
 
 def diff_byte_weights(base_ref, head_ref, paths):
-    if not paths or not valid_git_ref(base_ref) or not valid_git_ref(head_ref):
-        return {}
-    git_bin = resolve_bin("git")
+    git_bin = resolve_bin("git") if (paths and valid_git_ref(base_ref) and valid_git_ref(head_ref)) else ""
     if not git_bin:
         return {}
     cmd = [
@@ -144,8 +163,7 @@ def diff_byte_weights(base_ref, head_ref, paths):
     header_map = {b"diff --git a/" + p.encode("utf-8") + b" b/" + p.encode("utf-8") + b"\n": p for p in paths}
     weights, cur = {}, None
     for line in proc.stdout.splitlines(keepends=True):
-        if line.startswith(b"diff --git "):
-            cur = header_map.get(line)
+        cur = header_map.get(line) if line.startswith(b"diff --git ") else cur
         if cur is not None:
             weights[cur] = weights.get(cur, 0) + len(line)
     return weights

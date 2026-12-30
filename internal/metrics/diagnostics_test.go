@@ -637,9 +637,14 @@ func TestDiagnosticRejectedProposalSuppression(t *testing.T) {
 			[4]string{"plan", "rejected", "Signal: structural_regression", now.Format(time.RFC3339)},
 			// Substring non-whole-token and non-allowlisted rule must be ignored
 			[4]string{"proposal", "rejected", "Metric hidden_coupling_edit_pairs and Signal: prod_pkg_cycles and my_structural_regression", now.Format(time.RFC3339)},
+			// Explicit Signal: header must prevent prose mentions of other allowlisted rules from suppressing them
+			[4]string{"proposal", "rejected", "Signal: sig:global:judge_fail_rate\nUnrelated to structural_regression in prose.", now.Format(time.RFC3339)},
+			// Future-dated updated timestamp must be ignored
+			[4]string{"proposal", "rejected", "Signal: structural_regression", now.Add(24 * time.Hour).Format(time.RFC3339)},
+			[4]string{"proposal", "rejected", "Signal: structural_regression", "2027-01-05"},
 		)
 
-		got := loadRejectedSignalRules(metricsPath, now)
+		got := loadRejectedSignalRules(metricsPath, "global", "", now)
 		for _, want := range []string{"hidden_coupling", "large_files_concentration", "god_node_churn"} {
 			if _, ok := got[want]; !ok {
 				t.Errorf("loadRejectedSignalRules missing %q in %v", want, got)
@@ -655,15 +660,15 @@ func TestDiagnosticRejectedProposalSuppression(t *testing.T) {
 	t.Run("loadRejectedSignalRules_fail_open_missing_corrupt_symlink_dir", func(t *testing.T) {
 		t.Parallel()
 		// Empty and in-memory paths
-		if got := loadRejectedSignalRules("", now); got != nil {
+		if got := loadRejectedSignalRules("", "global", "", now); got != nil {
 			t.Fatalf("empty metricsPath = %v, want nil", got)
 		}
-		if got := loadRejectedSignalRules(":memory:", now); got != nil {
+		if got := loadRejectedSignalRules(":memory:", "global", "", now); got != nil {
 			t.Fatalf(":memory: metricsPath = %v, want nil", got)
 		}
 		// Missing brain.db
 		missingDir := t.TempDir()
-		if got := loadRejectedSignalRules(filepath.Join(missingDir, "metrics.db"), now); got != nil {
+		if got := loadRejectedSignalRules(filepath.Join(missingDir, "metrics.db"), "global", "", now); got != nil {
 			t.Fatalf("missing brain.db = %v, want nil", got)
 		}
 		// Corrupt brain.db
@@ -671,7 +676,7 @@ func TestDiagnosticRejectedProposalSuppression(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(corruptDir, "brain.db"), []byte("not-a-sqlite-db"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if got := loadRejectedSignalRules(filepath.Join(corruptDir, "metrics.db"), now); got != nil {
+		if got := loadRejectedSignalRules(filepath.Join(corruptDir, "metrics.db"), "global", "", now); got != nil {
 			t.Fatalf("corrupt brain.db = %v, want nil", got)
 		}
 		// Symlinked brain.db pointing to valid rejected-proposal DB
@@ -682,7 +687,7 @@ func TestDiagnosticRejectedProposalSuppression(t *testing.T) {
 		if err := os.Symlink(realBrain, filepath.Join(symDir, "brain.db")); err != nil {
 			t.Fatal(err)
 		}
-		if got := loadRejectedSignalRules(filepath.Join(symDir, "metrics.db"), now); got != nil {
+		if got := loadRejectedSignalRules(filepath.Join(symDir, "metrics.db"), "global", "", now); got != nil {
 			t.Fatalf("symlinked brain.db = %v, want nil", got)
 		}
 		// Non-regular brain.db (directory)
@@ -690,7 +695,7 @@ func TestDiagnosticRejectedProposalSuppression(t *testing.T) {
 		if err := os.Mkdir(filepath.Join(nonRegDir, "brain.db"), 0o700); err != nil {
 			t.Fatal(err)
 		}
-		if got := loadRejectedSignalRules(filepath.Join(nonRegDir, "metrics.db"), now); got != nil {
+		if got := loadRejectedSignalRules(filepath.Join(nonRegDir, "metrics.db"), "global", "", now); got != nil {
 			t.Fatalf("directory brain.db = %v, want nil", got)
 		}
 		// Exclusively locked brain.db fails open within bounded busy_timeout (<= 30 ms).
@@ -716,7 +721,7 @@ func TestDiagnosticRejectedProposalSuppression(t *testing.T) {
 		}
 		defer tx.Rollback()
 		start := time.Now()
-		if got := loadRejectedSignalRules(filepath.Join(busyDir, "metrics.db"), now); got != nil {
+		if got := loadRejectedSignalRules(filepath.Join(busyDir, "metrics.db"), "global", "", now); got != nil {
 			t.Fatalf("locked brain.db = %v, want nil", got)
 		}
 		if elapsed := time.Since(start); elapsed > 2*time.Second {
@@ -842,6 +847,39 @@ func TestDiagnosticRejectedProposalSuppression(t *testing.T) {
 		}
 		if strings.Contains(string(raw), canaryProse) || strings.Contains(string(raw), "Private note") {
 			t.Fatalf("DiagnosticReport leaked raw proposal prose: %s", raw)
+		}
+	})
+
+	t.Run("project_scoped_rejection_does_not_leak_across_projects", func(t *testing.T) {
+		t.Parallel()
+		home := t.TempDir()
+		s := openT(t, Path(home))
+		brainPath := filepath.Join(filepath.Dir(s.path), "brain.db")
+		projA := filepath.Join(t.TempDir(), "repo-a")
+		projB := filepath.Join(t.TempDir(), "repo-b")
+		sqliteT(t, brainPath,
+			`CREATE TABLE records(rid INTEGER PRIMARY KEY, scope TEXT NOT NULL, id TEXT NOT NULL, kind TEXT NOT NULL, status TEXT NOT NULL, date TEXT NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL, project TEXT NOT NULL DEFAULT '', updated TEXT NOT NULL, UNIQUE(scope, id))`,
+			fmt.Sprintf(`INSERT INTO records VALUES (1, '', 'PROP-A', 'proposal', 'rejected', '2026-12-29', 'a', 'Signal: hidden_coupling', '%s', '%s')`, projA, now.Add(-2*time.Hour).Format(time.RFC3339)),
+		)
+		sumA := newSummary(now.AddDate(0, 0, -7), now)
+		sumA.Health.Structural = search.StructuralSignals{HiddenCouplingEditPairs: 9, TotalCodeFiles: 20, TotalProdPkgs: 8}
+		sumA.Deltas = &WindowDeltas{Metrics: map[string]MetricDelta{"H.structural.hidden_coupling_edit_pairs": {Current: 9, Previous: 9, Delta: 0}}}
+		if err := s.populateDiagnostics(sumA, ShowOptions{Home: home, Project: projA}, now); err != nil {
+			t.Fatalf("populateDiagnostics projA: %v", err)
+		}
+		sigA, ok := findDiagSignal(sumA.Diagnostics.Signals, "hidden_coupling")
+		if !ok || sigA.Severity != "low" || !strings.HasSuffix(sigA.Summary, wantSuffix) {
+			t.Fatalf("projA hidden_coupling = (%+v, %v), want suppressed low", sigA, ok)
+		}
+		sumB := newSummary(now.AddDate(0, 0, -7), now)
+		sumB.Health.Structural = search.StructuralSignals{HiddenCouplingEditPairs: 9, TotalCodeFiles: 20, TotalProdPkgs: 8}
+		sumB.Deltas = &WindowDeltas{Metrics: map[string]MetricDelta{"H.structural.hidden_coupling_edit_pairs": {Current: 9, Previous: 9, Delta: 0}}}
+		if err := s.populateDiagnostics(sumB, ShowOptions{Home: home, Project: projB}, now); err != nil {
+			t.Fatalf("populateDiagnostics projB: %v", err)
+		}
+		sigB, ok := findDiagSignal(sumB.Diagnostics.Signals, "hidden_coupling")
+		if !ok || sigB.Severity != "high" || strings.Contains(sigB.Summary, wantSuffix) {
+			t.Fatalf("projB hidden_coupling = (%+v, %v), want unsuppressed high", sigB, ok)
 		}
 	})
 }

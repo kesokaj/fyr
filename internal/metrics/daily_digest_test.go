@@ -557,6 +557,18 @@ func TestDiagnosticRejectedProposalSuppressionDailyDigest(t *testing.T) {
 		if strings.Contains(string(raw), canaryProse) {
 			t.Fatalf("DailyDigest JSON leaked raw proposal prose: %s", raw)
 		}
+
+		// Day-over-day +25% noise (8 -> 10) within threshold stays steady and suppresses
+		// synthetic high structural_regression_delta from HiddenCouplingEditPairs.
+		dBump := buildDigest(t, home, s, 10, prevSteady)
+		if dBump.Verdict != VerdictSteady {
+			t.Fatalf("+25%% suppressed DailyDigest.Verdict = %q, want %q (signals=%+v)", dBump.Verdict, VerdictSteady, dBump.Signals)
+		}
+		for _, sig := range dBump.Signals {
+			if sig.Rule == "structural_regression_delta" && sig.Severity == "high" {
+				t.Fatalf("+25%% suppressed digest emitted high structural_regression_delta: %+v", sig)
+			}
+		}
 	})
 
 	t.Run("material_worsening_over_25pct_reescalates_to_regressing", func(t *testing.T) {

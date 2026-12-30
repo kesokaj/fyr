@@ -21,6 +21,7 @@ const (
 type GateOptions struct {
 	Dir             string
 	Target          string
+	BranchOnly      bool
 	Base            string
 	Home            string
 	RealHome        string
@@ -140,14 +141,16 @@ func resolveGateTarget(ctx context.Context, opts GateOptions) (gateTarget, error
 		return gateTarget{}, refusef("missing target worktree or branch")
 	}
 	var tgt gateTarget
-	if wtPath, ok := resolveWorktreeCandidate(dir, opts.Target); ok {
-		if err := resolveWorktreeTarget(ctx, wtPath, &tgt); err != nil {
-			return gateTarget{}, err
+	if !opts.BranchOnly {
+		if wtPath, ok := resolveWorktreeCandidate(dir, opts.Target); ok {
+			if err := resolveWorktreeTarget(ctx, wtPath, &tgt); err != nil {
+				return gateTarget{}, err
+			}
+			return finalizeTargetBase(ctx, opts.Base, tgt)
 		}
-	} else {
-		if err := resolveBranchTarget(ctx, dir, opts.Target, &tgt); err != nil {
-			return gateTarget{}, err
-		}
+	}
+	if err := resolveBranchTarget(ctx, dir, opts.Target, opts.BranchOnly, &tgt); err != nil {
+		return gateTarget{}, err
 	}
 	return finalizeTargetBase(ctx, opts.Base, tgt)
 }
@@ -193,7 +196,7 @@ func resolveWorktreeTarget(ctx context.Context, wtPath string, tgt *gateTarget) 
 	return nil
 }
 
-func resolveBranchTarget(ctx context.Context, dir, branch string, tgt *gateTarget) error {
+func resolveBranchTarget(ctx context.Context, dir, branch string, branchOnly bool, tgt *gateTarget) error {
 	mainRoot, top, err := trail.Roots(dir)
 	if err != nil {
 		return refusef("resolve repo root: %v", err)
@@ -203,6 +206,9 @@ func resolveBranchTarget(ctx context.Context, dir, branch string, tgt *gateTarge
 	}
 	head, err := verifyCommitRef(ctx, mainRoot, "refs/heads/"+branch)
 	if err != nil {
+		if branchOnly {
+			return refusef("local branch %q does not exist", branch)
+		}
 		head, err = verifyCommitRef(ctx, mainRoot, branch)
 		if err != nil {
 			return refusef("target %q is neither a worktree directory nor a valid ref", branch)

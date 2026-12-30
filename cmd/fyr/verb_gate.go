@@ -200,11 +200,7 @@ func runLandWave(c *runtimeCtx) error {
 		return err
 	}
 	o := gateOptsOf(c)
-	entries, err := gate.LoadWaveManifest(wd, o.waveFile)
-	if err != nil {
-		return gateErrCode(c, err)
-	}
-	rep, err := gate.LandWave(context.Background(), gate.LandWaveOptions{Dir: wd, Entries: entries, Home: c.home, RealHome: realUserHomeFor(c.home), Vocab: vocabulary(), Timeout: o.timeout, TestCmd: o.testCmd})
+	rep, err := gate.LandWave(context.Background(), gate.LandWaveOptions{Dir: wd, WaveFile: o.waveFile, Home: c.home, RealHome: realUserHomeFor(c.home), Vocab: vocabulary(), Timeout: o.timeout, TestCmd: o.testCmd})
 	return emitGateOutcome(c, rep, rep.MainRoot != "", err, printLandWaveText)
 }
 
@@ -462,7 +458,7 @@ func printGateText(w io.Writer, rep gate.GateReport) {
 
 func printLandText(w io.Writer, rep gate.LandReport) {
 	if rep.OK {
-		fmt.Fprintf(w, "land: PASS %s -> %s (%s)\n", rep.Branch, rep.Target, shortHash(rep.LandCommit, 12))
+		fmt.Fprintf(w, "land: PASS %s -> %s (%s)\n", search.Printable(rep.Branch), search.Printable(rep.Target), shortHash(rep.LandCommit, 12))
 		return
 	}
 	printed := false
@@ -481,7 +477,7 @@ func printLandText(w io.Writer, rep gate.LandReport) {
 
 func printLandWaveText(w io.Writer, rep gate.LandWaveReport) {
 	if rep.OK {
-		fmt.Fprintf(w, "land: PASS wave (%d slice(s)) -> %s (%s)\n", len(rep.Slices), rep.Target, shortHash(rep.LandCommit, 12))
+		fmt.Fprintf(w, "land: PASS wave (%d slice(s)) -> %s (%s)\n", len(rep.Slices), search.Printable(rep.Target), shortHash(rep.LandCommit, 12))
 		return
 	}
 	if rep.FinalVerify != nil && len(rep.FinalVerify.Steps) > 0 {

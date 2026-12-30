@@ -494,6 +494,10 @@ type WindowDeltas struct {
 	Metrics          map[string]MetricDelta `json:"metrics,omitempty"`
 }
 
+// RejectedSignalSuffix marks structural diagnostic signals downgraded due to an
+// operator-rejected proposal within the 30-day acknowledgment window.
+const RejectedSignalSuffix = "; operator-rejected proposal acknowledged"
+
 type DiagnosticSignal struct {
 	SignalID          string  `json:"signal_id"`
 	Severity          string  `json:"severity"`

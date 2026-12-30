@@ -40,7 +40,9 @@ const (
 
 	rejectedProposalMaxAgeDays     = 30
 	rejectedSignalWorsenMultiplier = 1.25
-	rejectedSignalSuffix           = "; operator-rejected proposal acknowledged"
+	rejectedSignalSuffix           = report.RejectedSignalSuffix
+	maxRejectedProposalRows        = 500
+	maxRejectedProposalBodyBytes   = 64 << 10
 )
 
 var suppressibleSignalRules = map[string]struct{}{
@@ -84,14 +86,14 @@ func (s *Store) populateDiagnostics(sum *Summary, o ShowOptions, now time.Time) 
 			prevDigest = pd
 		}
 	}
-	rejected := loadRejectedSignalRules(s.path, now)
+	rejected := loadRejectedSignalRules(s.path, scope, o.Project, now)
 	rep := buildDiagnosticReportWithRejected(*sum, evalRows, scope, o.Project, prevDigest, rejected)
 	rep.GeneratedAt = now.UTC().Format(time.RFC3339)
 	sum.Diagnostics = &rep
 	return nil
 }
 
-func loadRejectedSignalRules(metricsPath string, now time.Time) map[string]struct{} {
+func loadRejectedSignalRules(metricsPath, scope, projectRoot string, now time.Time) map[string]struct{} {
 	clean := strings.TrimSpace(metricsPath)
 	if clean == "" || clean == ":memory:" {
 		return nil
@@ -106,15 +108,18 @@ func loadRejectedSignalRules(metricsPath string, now time.Time) map[string]struc
 	}
 	defer db.Close()
 	db.SetMaxOpenConns(1)
-	rows, err := db.Query(`SELECT body, updated FROM records WHERE kind = 'proposal' AND status = 'rejected'`)
-	if err != nil {
-		return nil
-	}
-	defer rows.Close()
 	if now.IsZero() {
 		now = time.Now()
 	}
 	nowUTC := now.UTC()
+	cutoff := nowUTC.AddDate(0, 0, -rejectedProposalMaxAgeDays-1).Format("2006-01-02")
+	q, args := buildRejectedProposalQuery(scope, projectRoot, cutoff)
+	rows, err := db.Query(q, args...)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	_, expectedPrefix := resolveDiagnosticScope(scope, projectRoot)
 	out := map[string]struct{}{}
 	for rows.Next() {
 		var body, updated string
@@ -122,13 +127,23 @@ func loadRejectedSignalRules(metricsPath string, now time.Time) map[string]struc
 			return nil
 		}
 		if isRejectedProposalFresh(updated, nowUTC) {
-			extractRejectedSignalRules(body, out)
+			extractRejectedSignalRules(body, expectedPrefix, out)
 		}
 	}
 	if err := rows.Err(); err != nil || len(out) == 0 {
 		return nil
 	}
 	return out
+}
+
+func buildRejectedProposalQuery(scope, projectRoot, cutoff string) (string, []any) {
+	q := `SELECT substr(body, 1, ?), updated FROM records WHERE scope = '' AND kind = 'proposal' AND status = 'rejected' AND updated >= ?`
+	args := []any{maxRejectedProposalBodyBytes, cutoff}
+	if strings.EqualFold(strings.TrimSpace(scope), "project") && strings.TrimSpace(projectRoot) != "" {
+		q += ` AND (project = '' OR project = ?)`
+		args = append(args, filepath.Clean(strings.TrimSpace(projectRoot)))
+	}
+	return q + ` ORDER BY updated DESC LIMIT ?`, append(args, maxRejectedProposalRows)
 }
 
 func isRejectedProposalFresh(updated string, nowUTC time.Time) bool {
@@ -138,20 +153,29 @@ func isRejectedProposalFresh(updated string, nowUTC time.Time) bool {
 	}
 	maxAge := rejectedProposalMaxAgeDays * 24 * time.Hour
 	if ts, err := time.Parse(time.RFC3339, s); err == nil {
-		return nowUTC.Sub(ts.UTC()) <= maxAge
+		age := nowUTC.Sub(ts.UTC())
+		return age >= -time.Minute && age <= maxAge
 	}
 	if ts, err := time.Parse("2006-01-02", s); err == nil {
 		nowDay := time.Date(nowUTC.Year(), nowUTC.Month(), nowUTC.Day(), 0, 0, 0, 0, time.UTC)
-		return nowDay.Sub(ts) <= maxAge
+		age := nowDay.Sub(ts)
+		return age >= 0 && age <= maxAge
 	}
 	return false
 }
 
-func extractRejectedSignalRules(body string, out map[string]struct{}) {
+func extractRejectedSignalRules(body, expectedPrefix string, out map[string]struct{}) {
+	hasHeader := false
 	for _, line := range strings.Split(body, "\n") {
-		if rule, ok := parseSignalHeaderRule(line); ok {
-			out[rule] = struct{}{}
+		if pfx, rule, isHdr := parseSignalHeaderLine(line); isHdr {
+			hasHeader = true
+			if rule != "" && signalHeaderMatchesScope(pfx, expectedPrefix) {
+				out[rule] = struct{}{}
+			}
 		}
+	}
+	if hasHeader {
+		return
 	}
 	for _, tok := range strings.FieldsFunc(body, func(r rune) bool { return !isSignalTokenRune(r) }) {
 		low := strings.ToLower(tok)
@@ -161,22 +185,36 @@ func extractRejectedSignalRules(body string, out map[string]struct{}) {
 	}
 }
 
-func parseSignalHeaderRule(line string) (string, bool) {
+func parseSignalHeaderLine(line string) (string, string, bool) {
 	trimmed := strings.TrimSpace(line)
-	if len(trimmed) < len("signal:") || !strings.EqualFold(trimmed[:len("signal:")], "signal:") {
-		return "", false
+	var rest string
+	switch {
+	case len(trimmed) >= len("signal:") && strings.EqualFold(trimmed[:len("signal:")], "signal:"):
+		rest = trimmed[len("signal:"):]
+	case len(trimmed) >= len("signal_id:") && strings.EqualFold(trimmed[:len("signal_id:")], "signal_id:"):
+		rest = trimmed[len("signal_id:"):]
+	default:
+		return "", "", false
 	}
-	fields := strings.Fields(trimmed[len("signal:"):])
+	fields := strings.Fields(rest)
 	if len(fields) == 0 {
-		return "", false
+		return "", "", true
 	}
 	tok := strings.Trim(fields[0], ",.;()[]{}`\"'")
+	pfx := ""
 	if idx := strings.LastIndexByte(tok, ':'); idx >= 0 {
+		pfx = strings.ToLower(tok[:idx+1])
 		tok = tok[idx+1:]
 	}
 	low := strings.ToLower(tok)
-	_, ok := suppressibleSignalRules[low]
-	return low, ok
+	if _, ok := suppressibleSignalRules[low]; !ok {
+		return pfx, "", true
+	}
+	return pfx, low, true
+}
+
+func signalHeaderMatchesScope(pfx, expectedPrefix string) bool {
+	return pfx == "" || pfx == "sig:global:" || pfx == expectedPrefix
 }
 
 func isSignalTokenRune(r rune) bool {

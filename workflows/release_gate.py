@@ -359,11 +359,16 @@ def _make_stage_spec(stage, role, artifact, body):
     }
 
 
+def _safe_shard_label(raw):
+    clean = re.sub(r"[^A-Za-z0-9._/, +:-]", "_", _wf.redact_text(str(raw or ""))).strip()
+    return (clean[:80] if clean else "shard")
+
+
 def _reviewer_spec(scope_text, version, date, shard=None, docs_shard_index=1):
     suffix = f"-s{shard['index']}" if shard else ""
     artifact = f".agents/scratch/agents/reviewer-{date}-release-{version}{suffix}.md"
     role = (
-        f"Release reviewer ({version}, shard {shard['index']}/{shard['total']}: {shard['label']})"
+        f"Release reviewer ({version}, shard {shard['index']}/{shard['total']}: {_safe_shard_label(shard['label'])})"
         if shard else f"Release reviewer ({version})"
     )
     include_docs = (not shard) or shard["index"] == docs_shard_index
@@ -404,7 +409,7 @@ def _security_spec(scope_text, version, date, shard=None):
     suffix = f"-s{shard['index']}" if shard else ""
     artifact = f".agents/scratch/agents/security-{date}-release-{version}{suffix}.md"
     role = (
-        f"Release security ({version}, shard {shard['index']}/{shard['total']}: {shard['label']})"
+        f"Release security ({version}, shard {shard['index']}/{shard['total']}: {_safe_shard_label(shard['label'])})"
         if shard else f"Release security ({version})"
     )
     shard_block = _shard_section(shard) if shard else ""

@@ -216,6 +216,7 @@ func testGoldenAgyChangelogEnrichment(t *testing.T) {
 
 	entries := []CatalogEntry{
 		{ID: "gemini-4-carbon-high", DisplayName: "Gemini 4 Carbon (High)", Status: "active"},
+		{ID: "gemini-4-hydrogen-low", DisplayName: "Gemini 4 Hydrogen (Low)", Status: "active"},
 		{ID: "gemini-5-xenon-high", DisplayName: "Gemini 5 Xenon (High)", Status: "new"},
 		{ID: "gpt-oss-120b-medium", DisplayName: "GPT-OSS 120B (Medium)", Status: "active"},
 		{ID: "custom-legacy-v1", DisplayName: "Custom Legacy v1", Status: "active"},
@@ -232,8 +233,11 @@ func testGoldenAgyChangelogEnrichment(t *testing.T) {
 		byID[e.ID] = e
 	}
 
-	if got := byID["gemini-4-carbon-high"]; got.ContextWindow != 2_000_000 || got.ChangelogNote == "" {
-		t.Errorf("carbon changelog enrichment = (ctx=%d note=%q), want ctx=2000000 and note", got.ContextWindow, got.ChangelogNote)
+	if got := byID["gemini-4-carbon-high"]; got.ContextWindow != 2_000_000 || got.ChangelogNote == "" || strings.Contains(got.ChangelogNote, "improved long-horizon reasoning") {
+		t.Errorf("carbon changelog enrichment = (ctx=%d note=%q), want ctx=2000000 and first-clause note only", got.ContextWindow, got.ChangelogNote)
+	}
+	if got := byID["gemini-4-hydrogen-low"]; got.RetiringOn != "" || got.ChangelogNote != "migrate to Gemini 4 Hydrogen." {
+		t.Errorf("hydrogen clause isolation = (ret=%q note=%q), want empty RetiringOn and second-clause note", got.RetiringOn, got.ChangelogNote)
 	}
 	if got := byID["gemini-5-xenon-high"]; got.ChangelogNote == "" || got.RetiringOn != "" {
 		t.Errorf("unknown xenon changelog enrichment = (note=%q ret=%q), want note and empty RetiringOn", got.ChangelogNote, got.RetiringOn)
