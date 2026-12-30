@@ -18,6 +18,7 @@ MAX_CONCURRENT_STAGES = 6
 LARGE_TEST_FILE_LINES = 400
 TEST_FILE_DIFF_FLOOR = 1024
 TEST_FILE_DIFF_CAP = 24 * 1024
+SECURITY_ROUTINE_TEST_CAP = 512
 _SEMVER_TAG_RE = re.compile(r"^v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?\Z")
 
 STAGE_SCHEMA = {
@@ -120,53 +121,45 @@ def _load_workflow_lib():
     raise ImportError("fyr_workflow_lib.py not found in verified paths (or symlink refused)")
 
 
+def _wf_mod():
+    mod = globals().get("_wf")
+    if mod is None:
+        mod = _load_workflow_lib()
+        globals()["_wf"] = mod
+    return mod
+
+
 def _norm_token(raw):
     return re.sub(r"[\s-]+", "_", str(raw or "").strip().upper())
 
 
 def _valid_git_ref(ref):
-    if not isinstance(ref, str) or not re.match(r"^[A-Za-z0-9][A-Za-z0-9._/~^-]{0,127}\Z", ref):
-        return False
-    if ref.endswith(("/", ".", ".lock")) or ".." in ref or any(tok in ref for tok in ("@{", "\\", "//")):
-        return False
-    return not any(not seg or seg.startswith(".") or seg.endswith(".lock") for seg in ref.split("/"))
+    return _wf_mod().valid_git_ref(ref)
 
 
 def _git_safe_flags():
-    return (
-        "--no-optional-locks",
-        "--no-pager",
-        "-c", "core.fsmonitor=false",
-        "-c", "diff.ignoreSubmodules=all",
-        "-c", "status.submoduleSummary=false",
-    )
+    return _wf_mod().git_safe_flags()
 
 
 def _is_safe_changed_path(path):
-    return isinstance(path, str) and bool(path) and not any(ord(ch) < 0x20 or ord(ch) == 0x7f for ch in path)
+    return _wf_mod().is_safe_changed_path(path)
 
 
 def _sanitize_unsafe_path(raw_entry):
-    if isinstance(raw_entry, bytes):
-        try:
-            text = raw_entry.decode("utf-8")
-        except UnicodeDecodeError:
-            return "".join(chr(b) if 0x20 <= b <= 0x7E else f"\\x{b:02x}" for b in raw_entry)
-    else:
-        text = str(raw_entry)
-    return "".join(f"\\x{ord(ch):02x}" if (ord(ch) < 0x20 or ord(ch) == 0x7F) else ch for ch in text)
+    return _wf_mod().sanitize_unsafe_path(raw_entry)
 
 
 def _resolve_commit_sha(ref):
     if not _valid_git_ref(ref):
         return ""
-    git_bin = _wf.resolve_bin("git")
+    wf = _wf_mod()
+    git_bin = wf.resolve_bin("git")
     if not git_bin:
         return ""
     try:
         proc = subprocess.run(
             [git_bin, *_git_safe_flags(), "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"],
-            capture_output=True, text=True, timeout=10, check=False, env=_wf.headless_env(),
+            capture_output=True, text=True, timeout=10, check=False, env=wf.headless_env(),
         )
     except (OSError, subprocess.SubprocessError):
         return ""
@@ -178,19 +171,17 @@ def _resolve_commit_sha(ref):
 
 def _is_living_doc(path):
     norm = str(path or "").replace("\\", "/")
-    living_files = {"README.md", "PRD.md", "ROADMAP.md", "SDD.md", "TDD.md", "TODO.md", "DREAM.md", "LOG.md", "Workflow.md"}
-    living_prefixes = ("docs/", "features/")
-    return norm in living_files or norm.startswith(living_prefixes)
+    living = {"README.md", "PRD.md", "ROADMAP.md", "SDD.md", "TDD.md", "TODO.md", "DREAM.md", "LOG.md", "Workflow.md"}
+    return norm in living or norm.startswith(("docs/", "features/"))
 
 
 def _pick_docs_shard_index(shards):
     for shard in shards:
         if any(_is_living_doc(p) for p in shard["files"]):
             return shard["index"]
-    harness_prefixes = ("skills/", "context/", "agents/")
     for shard in shards:
         if any(
-            str(p or "").replace("\\", "/").startswith(harness_prefixes)
+            str(p or "").replace("\\", "/").startswith(("skills/", "context/", "agents/"))
             and str(p or "").lower().endswith(".md")
             for p in shard["files"]
         ):
@@ -201,7 +192,8 @@ def _pick_docs_shard_index(shards):
 def _scan_changed_files_in_range(base_ref, head_ref):
     if not _valid_git_ref(base_ref) or not _valid_git_ref(head_ref):
         return [], []
-    git_bin = _wf.resolve_bin("git")
+    wf = _wf_mod()
+    git_bin = wf.resolve_bin("git")
     if not git_bin:
         return [], []
     cmd = [
@@ -212,7 +204,7 @@ def _scan_changed_files_in_range(base_ref, head_ref):
     ]
     try:
         proc = subprocess.run(
-            cmd, capture_output=True, timeout=15, check=False, env=_wf.headless_env(),
+            cmd, capture_output=True, timeout=15, check=False, env=wf.headless_env(),
         )
     except (OSError, subprocess.SubprocessError):
         return [], []
@@ -240,213 +232,69 @@ def _changed_files_in_range(base_ref, head_ref):
 
 
 def _dir_bucket(path):
-    parts = [p for p in str(path or "").replace("\\", "/").split("/") if p]
-    if len(parts) >= 3:
-        return f"{parts[0]}/{parts[1]}"
-    if len(parts) == 2:
-        return parts[0]
-    return "root"
+    return _wf_mod().dir_bucket(path)
 
 
 def _is_test_file(path):
-    base = os.path.basename(str(path or "").replace("\\", "/")).lower()
-    if not base:
-        return False
-    if base.startswith("test_") and base.endswith(".py"):
-        return True
-    return base.endswith((
-        "_test.go", "_test.py",
-        ".test.ts", ".test.tsx", ".test.js", ".test.jsx",
-        ".spec.ts", ".spec.tsx", ".spec.js", ".spec.jsx",
-    ))
+    return _wf_mod().is_test_file(path)
+
+
+def _is_security_sensitive_test(path):
+    return _wf_mod().is_security_sensitive_test(path)
 
 
 def _safe_regular_file_stat(path):
-    if not isinstance(path, str) or not path or any(ch in path for ch in ("\x00", "\r", "\n")):
-        return None
-    if not os.path.isabs(path):
-        norm = os.path.normpath(path)
-        parts = norm.split(os.sep)
-        if ".." in parts:
-            return None
-        cur = ""
-        for part in parts:
-            if not part or part == ".":
-                continue
-            cur = os.path.join(cur, part) if cur else part
-            if os.path.islink(cur):
-                return None
-    try:
-        st = os.lstat(path)
-    except OSError:
-        return None
-    return st if stat.S_ISREG(st.st_mode) else None
+    return _wf_mod().safe_regular_file_stat(path)
 
 
 def _file_lines_exceed(path, threshold):
-    if _safe_regular_file_stat(path) is None:
-        return False
-    nofollow = getattr(os, "O_NOFOLLOW", 0)
-    try:
-        fd = os.open(path, os.O_RDONLY | nofollow)
-    except OSError:
-        return False
-    try:
-        with os.fdopen(fd, "rb") as fh:
-            lines = 0
-            for _ in fh:
-                lines += 1
-                if lines > threshold:
-                    return True
-    except OSError:
-        return False
-    return False
+    return _wf_mod().file_lines_exceed(path, threshold)
 
 
 def _diff_byte_weights(base_ref, head_ref, paths):
-    if not paths or not _valid_git_ref(base_ref) or not _valid_git_ref(head_ref):
-        return {}
-    git_bin = _wf.resolve_bin("git")
-    if not git_bin:
-        return {}
-    cmd = [
-        git_bin, *_git_safe_flags(),
-        "-c", "core.quotePath=false",
-        "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames",
-        "--src-prefix=a/", "--dst-prefix=b/",
-        f"{base_ref}..{head_ref}", "--",
-    ]
-    try:
-        proc = subprocess.run(cmd, capture_output=True, timeout=20, check=False, env=_wf.headless_env())
-    except (OSError, subprocess.SubprocessError):
-        return {}
-    if proc.returncode != 0:
-        return {}
-    header_map = {}
-    for p in paths:
-        pb = p.encode("utf-8")
-        header_map[b"diff --git a/" + pb + b" b/" + pb + b"\n"] = p
-    weights = {}
-    cur = None
-    for line in proc.stdout.splitlines(keepends=True):
-        if line.startswith(b"diff --git "):
-            cur = header_map.get(line)
-            if cur is not None:
-                weights[cur] = weights.get(cur, 0) + len(line)
-            continue
-        if cur is not None:
-            weights[cur] = weights.get(cur, 0) + len(line)
-    return weights
+    return _wf_mod().diff_byte_weights(base_ref, head_ref, paths)
 
 
 def _file_byte_weight(path, diff_bytes=None):
-    st = _safe_regular_file_stat(path)
-    disk_size = st.st_size if st is not None else 0
-    if isinstance(diff_bytes, dict) and path in diff_bytes:
-        raw = max(0, int(diff_bytes[path]))
-        if _is_test_file(path) and _file_lines_exceed(path, int(globals().get("LARGE_TEST_FILE_LINES", 400))):
-            if raw <= 0:
-                return 0
-            floor_b = int(globals().get("TEST_FILE_DIFF_FLOOR", 1024))
-            cap_b = int(globals().get("TEST_FILE_DIFF_CAP", 24 * 1024))
-            return max(floor_b, min(raw, cap_b))
-        return raw
-    return disk_size
+    return _wf_mod().file_byte_weight(
+        path,
+        diff_bytes=diff_bytes,
+        large_test_lines=int(globals().get("LARGE_TEST_FILE_LINES", 400)),
+        test_floor=int(globals().get("TEST_FILE_DIFF_FLOOR", 1024)),
+        test_cap=int(globals().get("TEST_FILE_DIFF_CAP", 24 * 1024)),
+    )
 
 
-def _split_bucket_chunks(bucket, bfiles, weights, lim, blim):
-    chunks, cur_files, cur_bytes = [], [], 0
-    for path in bfiles:
-        sz = weights[path]
-        if sz > blim:
-            if cur_files:
-                chunks.append((bucket, cur_files, cur_bytes))
-                cur_files, cur_bytes = [], 0
-            chunks.append((bucket, [path], sz))
-            continue
-        if cur_files and (len(cur_files) + 1 > lim or cur_bytes + sz > blim):
-            chunks.append((bucket, cur_files, cur_bytes))
-            cur_files, cur_bytes = [], 0
-        cur_files.append(path)
-        cur_bytes += sz
-    if cur_files:
-        chunks.append((bucket, cur_files, cur_bytes))
-    return chunks
-
-
-def _pack_chunks_balanced(chunks, lim, blim, max_shards):
-    # First-fit decreasing bin packing across directory chunks keeps small buckets packed tightly.
-    indexed = sorted(enumerate(chunks), key=lambda item: (-item[1][2], -len(item[1][1]), item[0]))
-    bins = []
-    for _, (bucket, cfiles, cbytes) in indexed:
-        if cbytes > blim:
-            bins.append({"labels": [bucket], "files": list(cfiles), "bytes": cbytes, "solo": True})
-            continue
-        chosen = None
-        for b in bins:
-            if not b["solo"] and bucket in b["labels"] and len(b["files"]) + len(cfiles) <= lim and b["bytes"] + cbytes <= blim:
-                chosen = b
-                break
-        if chosen is None:
-            for b in bins:
-                if not b["solo"] and len(b["files"]) + len(cfiles) <= lim and b["bytes"] + cbytes <= blim:
-                    chosen = b
-                    break
-        if chosen is None:
-            bins.append({"labels": [bucket], "files": list(cfiles), "bytes": cbytes, "solo": False})
-        else:
-            if bucket not in chosen["labels"]:
-                chosen["labels"].append(bucket)
-            chosen["files"].extend(cfiles)
-            chosen["bytes"] += cbytes
-    while max_shards >= 1 and len(bins) > max_shards:
-        best_pair = None
-        for i in range(len(bins)):
-            for j in range(i + 1, len(bins)):
-                key = (bins[i]["bytes"] + bins[j]["bytes"], len(bins[i]["files"]) + len(bins[j]["files"]), i, j)
-                if best_pair is None or key < best_pair[0]:
-                    best_pair = (key, i, j)
-        _, i, j = best_pair
-        dst, src = bins[i], bins.pop(j)
-        for lbl in src["labels"]:
-            if lbl not in dst["labels"]:
-                dst["labels"].append(lbl)
-        dst["files"].extend(src["files"])
-        dst["bytes"] += src["bytes"]
-        dst["solo"] = dst["solo"] or src["solo"]
-    for b in bins:
-        b["files"].sort()
-        b["labels"].sort()
-    bins.sort(key=lambda b: b["files"][0])
-    return [(b["labels"], b["files"]) for b in bins]
+def _security_file_byte_weight(path, diff_bytes=None):
+    return _wf_mod().security_file_byte_weight(
+        path,
+        diff_bytes=diff_bytes,
+        routine_test_cap=int(globals().get("SECURITY_ROUTINE_TEST_CAP", 512)),
+    )
 
 
 def _build_file_shards(files, limit=None, byte_limit=None, diff_bytes=None, max_shards=None):
-    lim = SHARD_FILE_THRESHOLD if limit is None else int(limit)
-    blim = SHARD_BYTE_THRESHOLD if byte_limit is None else int(byte_limit)
-    mshards = int(globals().get("MAX_RELEASE_SHARDS", 6)) if max_shards is None else int(max_shards)
-    unsafe = [_sanitize_unsafe_path(f) for f in (files or []) if not _is_safe_changed_path(f)]
-    if unsafe:
-        raise ValueError(f"unsafe changed path(s) cannot be sharded: {', '.join(unsafe[:5])}")
-    ordered = sorted(set(files or []))
-    if lim < 1 or blim < 1 or not ordered:
-        return []
-    weights = {path: _file_byte_weight(path, diff_bytes=diff_bytes) for path in ordered}
-    if len(ordered) <= lim and sum(weights.values()) <= blim:
-        return []
-    buckets = {}
-    for path in ordered:
-        buckets.setdefault(_dir_bucket(path), []).append(path)
-    chunks = []
-    for bucket in sorted(buckets):
-        chunks.extend(_split_bucket_chunks(bucket, buckets[bucket], weights, lim, blim))
-    packed = _pack_chunks_balanced(chunks, lim, blim, mshards)
-    total = len(packed)
-    out = []
-    for idx, (labels, sfiles) in enumerate(packed, 1):
-        label = ", ".join(labels) if len(labels) <= 3 else f"{labels[0]}, {labels[1]} +{len(labels) - 2}"
-        out.append({"index": idx, "total": total, "label": label, "files": sfiles})
-    return out
+    return _wf_mod().build_file_shards(
+        files,
+        limit=SHARD_FILE_THRESHOLD if limit is None else int(limit),
+        byte_limit=SHARD_BYTE_THRESHOLD if byte_limit is None else int(byte_limit),
+        diff_bytes=diff_bytes,
+        max_shards=int(globals().get("MAX_RELEASE_SHARDS", 6)) if max_shards is None else int(max_shards),
+        large_test_lines=int(globals().get("LARGE_TEST_FILE_LINES", 400)),
+        test_floor=int(globals().get("TEST_FILE_DIFF_FLOOR", 1024)),
+        test_cap=int(globals().get("TEST_FILE_DIFF_CAP", 24 * 1024)),
+    )
+
+
+def _build_security_shards(files, limit=None, byte_limit=None, diff_bytes=None, max_shards=None):
+    return _wf_mod().build_security_shards(
+        files,
+        limit=SHARD_FILE_THRESHOLD if limit is None else int(limit),
+        byte_limit=SHARD_BYTE_THRESHOLD if byte_limit is None else int(byte_limit),
+        diff_bytes=diff_bytes,
+        max_shards=int(globals().get("MAX_RELEASE_SHARDS", 6)) if max_shards is None else int(max_shards),
+        routine_test_cap=int(globals().get("SECURITY_ROUTINE_TEST_CAP", 512)),
+    )
 
 
 def _shard_section(shard):
@@ -530,7 +378,8 @@ def _reviewer_spec(scope_text, version, date, shard=None, docs_shard_index=1):
         "- In sharded reviews, files outside your assigned shard belong to sibling shards — never treat them as "
         "unexamined coverage gaps or let them trigger `REQUEST_CHANGES` / `blocking: true`. Keep `Verdict: APPROVE` "
         "(or `APPROVE_WITH_NITS`) and `blocking: false` when zero in-shard blocking findings exist, and log any "
-        "out-of-shard observations as non-blocking advisory notes (routed to `TODO.md` `Backlog`).\n"
+        "out-of-shard observations as non-blocking advisory notes explicitly triaged per 3-bucket review policy "
+        "(never auto-queued to TODO.md for low nits) — only `left: operator` choices enter `Backlog`.\n"
         if shard else ""
     )
     fenced_scope = _wf.fence_data("scope_text", _wf.redact_text(scope_text))
@@ -564,7 +413,8 @@ def _security_spec(scope_text, version, date, shard=None):
     not_exam = "assigned" if shard else "release-diff"
     shard_verdict_note = (
         "- In sharded reviews, keep `Verdict: CLEAR` when zero in-shard findings exist and log any "
-        "out-of-shard observations as a non-blocking advisory note (routed to `TODO.md` `Backlog`); "
+        "out-of-shard observations as a non-blocking advisory note explicitly triaged per 3-bucket review policy "
+        "(never auto-queued to TODO.md for low nits) — only `left: operator` choices enter `Backlog`; "
         "never downgrade in-blast-radius high-severity findings.\n"
         if shard else ""
     )
@@ -1001,16 +851,22 @@ _CONVERSATION_ID = str(globals().get("CONVERSATION_ID") or "").strip()
 run_start = time.monotonic()
 raw_base_ref = args.get("base_ref")
 raw_head_ref = args.get("head_ref")
+raw_delta_from = args.get("delta_from")
 if raw_base_ref is not None and (not isinstance(raw_base_ref, str) or any(ord(ch) < 0x20 or ord(ch) == 0x7f for ch in raw_base_ref)):
     raise ValueError(f"invalid args.base_ref: {raw_base_ref!r}")
 if raw_head_ref is not None and (not isinstance(raw_head_ref, str) or any(ord(ch) < 0x20 or ord(ch) == 0x7f for ch in raw_head_ref)):
     raise ValueError(f"invalid args.head_ref: {raw_head_ref!r}")
+if raw_delta_from is not None and (not isinstance(raw_delta_from, str) or any(ord(ch) < 0x20 or ord(ch) == 0x7f for ch in raw_delta_from)):
+    raise ValueError(f"invalid args.delta_from: {raw_delta_from!r}")
 base_ref = (raw_base_ref or "").strip()
 head_ref = (raw_head_ref or "").strip() or "HEAD"
+delta_from = (raw_delta_from or "").strip()
 if base_ref and not _valid_git_ref(base_ref):
     raise ValueError(f"invalid args.base_ref: {base_ref!r}")
 if head_ref and not _valid_git_ref(head_ref):
     raise ValueError(f"invalid args.head_ref: {head_ref!r}")
+if delta_from and not _valid_git_ref(delta_from):
+    raise ValueError(f"invalid args.delta_from: {delta_from!r}")
 scope_text = str(args.get("scope_text", "")).strip()
 base_sha = _resolve_commit_sha(base_ref) if base_ref else ""
 head_sha = _resolve_commit_sha(head_ref) if head_ref else ""
@@ -1050,18 +906,19 @@ verifier_route = _wf.make_route(
 changed_files, unsafe_changed_paths = _scan_changed_files_in_range(base_ref, head_ref) if base_ref else ([], [])
 diff_weights = _diff_byte_weights(base_ref, head_ref, changed_files) if (base_ref and changed_files and not unsafe_changed_paths) else None
 shards = _build_file_shards(changed_files, diff_bytes=diff_weights) if (changed_files and not unsafe_changed_paths) else []
+security_shards = _build_security_shards(changed_files, diff_bytes=diff_weights) if (changed_files and not unsafe_changed_paths) else []
 docs_shard_index = _pick_docs_shard_index(shards) if shards else 1
 parallel_specs = []
 if not unsafe_changed_paths:
-    if shards:
-        if run_reviewer:
+    if run_reviewer:
+        if shards:
             parallel_specs.extend(_reviewer_spec(scope_text, version, date, shard, docs_shard_index=docs_shard_index) for shard in shards)
-        if run_security:
-            parallel_specs.extend(_security_spec(scope_text, version, date, shard) for shard in shards)
-    else:
-        if run_reviewer:
+        else:
             parallel_specs.append(_reviewer_spec(scope_text, version, date))
-        if run_security:
+    if run_security:
+        if security_shards:
+            parallel_specs.extend(_security_spec(scope_text, version, date, shard) for shard in security_shards)
+        else:
             parallel_specs.append(_security_spec(scope_text, version, date))
 
 
@@ -1166,7 +1023,9 @@ print(json.dumps(_wf.redact_value({
     "version": version,
     "date": date,
     "gate_verdict": gate_verdict,
+    "delta_from": delta_from,
     "shard_count": len(shards),
+    "security_shard_count": len(security_shards),
     "unsafe_changed_paths": unsafe_changed_paths,
     "release_lock": {"status": release_lock["status"], "reason": release_lock["reason"]},
     "model_routing": _wf.routing_summary(route),

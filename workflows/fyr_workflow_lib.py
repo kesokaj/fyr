@@ -75,6 +75,8 @@ _mod_artifacts = _load_sibling_module("fyr_wf_artifacts", "fyr_wf_artifacts.py")
 _mod_artifacts._bind_deps(_mod_redact)
 _mod_headless = _load_sibling_module("fyr_wf_headless", "fyr_wf_headless.py")
 _mod_headless._bind_deps(_mod_redact, _mod_env, _mod_routing, _mod_artifacts)
+_mod_shards = _load_sibling_module("fyr_wf_shards", "fyr_wf_shards.py")
+_mod_shards._bind_deps(_mod_redact, _mod_env)
 
 _REEXPORT_SKIP = frozenset({"_bind_deps", "_unbound_dep", "datetime", "timezone"})
 
@@ -89,7 +91,7 @@ def _reexport_from(mod):
         ns[name] = val
 
 
-for _m in (_mod_redact, _mod_env, _mod_routing, _mod_artifacts, _mod_headless):
+for _m in (_mod_redact, _mod_env, _mod_routing, _mod_artifacts, _mod_headless, _mod_shards):
     _reexport_from(_m)
 
 
