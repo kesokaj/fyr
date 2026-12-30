@@ -43,6 +43,7 @@ esac`
 		res := runWorkflowScriptWithOpts(t, "workflows/phase_loop.py", map[string]any{
 			"plan_id": "PLAN-demo", "phase_name": "Wave 3", "date": "2026-11-22",
 			"slices": disjointSlices(), "exec_cli": true, "cross_family": true, "judge_model": "claude-opus-5-5-high",
+			"wave_land": false,
 		}, workflowExecOpts{
 			workDir: workDir, pathPrefix: binDir, homeDir: homeDir,
 			rawMocks: map[string]any{
@@ -2875,6 +2876,61 @@ assert fn({"judgeVerdict": "FAIL", "findings": [{"check": "judge", "detail": "ju
 `
 		if out, err := exec.Command(pyBin, "-B", "-c", pyUnit, absLoop).CombinedOutput(); err != nil {
 			t.Fatalf("_extract_gate_escalate_reason unit check failed: %v\n%s", err, out)
+		}
+	})
+}
+
+func TestPhaseLoopReadyBranches(t *testing.T) {
+	t.Parallel()
+	t.Run("partial escalation with land_partial=false keeps landed empty and populates ready_branches", func(t *testing.T) {
+		res := runWorkflowScriptWithOpts(t, "workflows/phase_loop.py", map[string]any{
+			"plan_id": "PLAN-ready", "phase_name": "Wave 4", "land_partial": false,
+			"slices": []map[string]any{
+				{"id": "slice-a", "goal": "Alpha", "files": []string{"internal/alpha/*.go"}, "branch": "work/slice-a"},
+				{"id": "slice-b", "goal": "Beta", "files": []string{"internal/beta/*.go"}, "branch": "work/slice-b"},
+				{"id": "slice-c", "goal": "Gamma", "files": []string{"internal/gamma/**"}, "branch": "work/slice-c"},
+			},
+		}, workflowExecOpts{
+			rawMocks: map[string]any{
+				"builder:slice-a": map[string]any{"status": "DONE", "branch": "work/slice-a", "commit": "111aaaa", "files_changed": []string{"internal/alpha/a.go"}, "verify_ok": true},
+				"builder:slice-b": map[string]any{"status": "BLOCKED", "branch": "work/slice-b", "commit": "", "files_changed": []string{}, "verify_ok": false, "summary": "blocked on ADR"},
+				"builder:slice-c": map[string]any{"status": "DONE", "branch": "work/slice-c", "commit": "333cccc", "files_changed": []string{"internal/gamma/g.go"}, "verify_ok": true},
+			},
+		})
+		if res.Output["status"] != "ESCALATE" {
+			t.Fatalf("status = %v, want ESCALATE (%+v)", res.Output["status"], res.Output)
+		}
+		if landed, _ := res.Output["landed"].([]any); len(landed) != 0 {
+			t.Fatalf("landed = %+v, want empty when land_partial=false", landed)
+		}
+		rbs, ok := res.Output["ready_branches"].([]any)
+		if !ok || len(rbs) != 2 {
+			t.Fatalf("ready_branches = %+v, want 2 gate-passing slices", res.Output["ready_branches"])
+		}
+		rb0, _ := rbs[0].(map[string]any)
+		rb1, _ := rbs[1].(map[string]any)
+		if rb0["slice_id"] != "slice-a" || rb0["branch"] != "work/slice-a" || rb0["commit"] != "111aaaa" {
+			t.Fatalf("ready_branches[0] = %+v", rb0)
+		}
+		if f0, _ := rb0["files"].([]any); len(f0) != 1 || f0[0] != "internal/alpha/*.go" {
+			t.Fatalf("ready_branches[0].files = %+v", rb0["files"])
+		}
+		if rb1["slice_id"] != "slice-c" || rb1["branch"] != "work/slice-c" || rb1["commit"] != "333cccc" {
+			t.Fatalf("ready_branches[1] = %+v", rb1)
+		}
+		if f1, _ := rb1["files"].([]any); len(f1) != 1 || f1[0] != "internal/gamma/**" {
+			t.Fatalf("ready_branches[1].files = %+v", rb1["files"])
+		}
+	})
+
+	t.Run("dry_run envelope includes empty ready_branches", func(t *testing.T) {
+		res := runWorkflowScript(t, "workflows/phase_loop.py", map[string]any{
+			"dry_run": true,
+			"slices":  []map[string]any{{"id": "s1", "goal": "g1", "files": []string{"internal/a/**"}}},
+		})
+		rbs, ok := res.Output["ready_branches"].([]any)
+		if !ok || len(rbs) != 0 {
+			t.Fatalf("dry_run ready_branches = %#v, want []", res.Output["ready_branches"])
 		}
 	})
 }

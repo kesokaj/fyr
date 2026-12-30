@@ -5,6 +5,7 @@ import errno
 import json
 import os
 import re
+import secrets
 import stat
 import sys
 
@@ -27,12 +28,16 @@ def _unbound_dep(name):
 
 _has_control_chars = _unbound_dep("_has_control_chars")
 redact_text = _unbound_dep("redact_text")
+safe_err_reason = _unbound_dep("safe_err_reason")
+safe_slug = _unbound_dep("safe_slug")
 
 
 def _bind_deps(redact_mod):
-    global _has_control_chars, redact_text
+    global _has_control_chars, redact_text, safe_err_reason, safe_slug
     _has_control_chars = redact_mod._has_control_chars
     redact_text = redact_mod.redact_text
+    safe_err_reason = redact_mod.safe_err_reason
+    safe_slug = redact_mod.safe_slug
 
 
 def safe_artifact_rel(candidate, default_rel):
@@ -484,3 +489,83 @@ def ensure_agents_gc_marker(root="."):
         return _ensure_agents_gc_marker_fd(agents_fd)
     finally:
         os.close(agents_fd)
+
+
+def close_fd_quiet(fd):
+    if fd is not None:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+
+
+def unlink_scratch_file_fd(scratch_fd, fname, dev_ino):
+    if scratch_fd is None or not fname:
+        return
+    try:
+        st = os.lstat(fname, dir_fd=scratch_fd)
+        if stat.S_ISREG(st.st_mode) and not stat.S_ISLNK(st.st_mode) and (dev_ino is None or (st.st_dev, st.st_ino) == dev_ino):
+            os.unlink(fname, dir_fd=scratch_fd)
+    except OSError:
+        pass
+
+
+def write_scratch_file_fd(prefix, ext, text, *, label="scratch file", base=None, rand_hex_fn=None, open_flags=None):
+    try:
+        root = os.path.realpath(os.getcwd() if base is None else base)
+    except OSError as exc:
+        return None, "", "", None, safe_err_reason(f"cannot resolve workspace root: {exc}")
+    scratch_fd = _open_scratch_dir_fd(root, create=True)
+    if scratch_fd is None:
+        return None, "", "", None, "refusing symlink or invalid scratch dir: .agents/scratch"
+    req_flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    flags = req_flags if open_flags is None else (open_flags | req_flags)
+    ok, created, fd, fname, path, dev_ino = False, False, None, "", "", None
+    hex_fn = secrets.token_hex if rand_hex_fn is None else rand_hex_fn
+    try:
+        for attempt in range(3):
+            fname = f"{prefix}-{os.getpid()}-{hex_fn(4)}{ext}"
+            path = f".agents/scratch/{fname}"
+            try:
+                fd, created = os.open(fname, flags, 0o600, dir_fd=scratch_fd), True
+                break
+            except FileExistsError:
+                st = os.lstat(fname, dir_fd=scratch_fd)
+                if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+                    return None, "", "", None, f"refusing symlink {label}: {path}"
+                if attempt == 2:
+                    return None, "", "", None, f"{label} contention: {path}"
+        fst = os.fstat(fd)
+        if not stat.S_ISREG(fst.st_mode):
+            return None, "", "", None, f"refusing non-regular {label}: {path}"
+        dev_ino = (fst.st_dev, fst.st_ino)
+        if hasattr(os, "fchmod"):
+            os.fchmod(fd, 0o600)
+        fh, fd = os.fdopen(fd, "w", encoding="utf-8"), None
+        with fh:
+            fh.write(text)
+        ok = True
+        return scratch_fd, fname, path, dev_ino, ""
+    except OSError as exc:
+        return None, "", "", None, safe_err_reason(f"{label} write failed: {exc}")
+    finally:
+        close_fd_quiet(fd)
+        if not ok:
+            if created:
+                unlink_scratch_file_fd(scratch_fd, fname, dev_ino)
+            close_fd_quiet(scratch_fd)
+
+
+def write_wave_manifest_fd(phase_slug, entries, *, base=None, rand_hex_fn=None):
+    if not isinstance(entries, list) or not entries:
+        return None, "", "", None, "wave manifest requires at least one entry"
+    slug = safe_slug(phase_slug, "wave")[:32]
+    payload = json.dumps({"entries": entries}, indent=2) + "\n"
+    return write_scratch_file_fd(f"wave-manifest-{slug}", ".json", payload, label="wave manifest", base=base, rand_hex_fn=rand_hex_fn)
+
+
+def unlink_wave_manifest_fd(scratch_fd, fname, dev_ino):
+    if scratch_fd is not None:
+        if dev_ino is not None:
+            unlink_scratch_file_fd(scratch_fd, fname, dev_ino)
+        close_fd_quiet(scratch_fd)

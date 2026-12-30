@@ -560,3 +560,344 @@ esac`
 		}
 	})
 }
+
+func TestPhaseLoopWaveLand(t *testing.T) {
+	t.Parallel()
+	waveSlices := func() []map[string]any {
+		return []map[string]any{
+			{"id": "s1", "goal": "Add alpha", "files": []string{"internal/alpha/**"}, "branch": "work/s1", "max_lines": 800, "max_files": 12},
+			{"id": "s2", "goal": "Add beta", "files": []string{"internal/beta/**"}, "branch": "work/s2", "max_lines": 900},
+		}
+	}
+
+	t.Run("default wave_land stages >=2 passing slices via single fyr land --wave-file with 0600 manifest and cleanup", func(t *testing.T) {
+		binDir, workDir, homeDir := t.TempDir(), t.TempDir(), t.TempDir()
+		logFile := filepath.Join(workDir, "fyr.log")
+		capFile := filepath.Join(workDir, "wave_cap.json")
+		fakeFyr := `echo "$*" >> "` + logFile + `"
+case "$1" in
+  gate) printf '{"ok":true,"findings":[]}\n' ;;
+  land)
+    python3 -B -c 'import json,os,stat,sys
+cap_path, args = sys.argv[1], sys.argv[2:]
+rec = {"args": args}
+if "--wave-file" in args:
+    p = args[args.index("--wave-file") + 1]
+    rec["path"] = p
+    rec["exists"] = os.path.isfile(p)
+    if rec["exists"]:
+        st = os.lstat(p)
+        rec["is_link"] = stat.S_ISLNK(st.st_mode)
+        rec["mode"] = oct(stat.S_IMODE(st.st_mode))
+        with open(p, "r", encoding="utf-8") as fh:
+            rec["manifest"] = json.load(fh)
+with open(cap_path, "w", encoding="utf-8") as out:
+    json.dump(rec, out)
+' "` + capFile + `" "$@"
+    printf '{"ok":true,"mainRoot":"%s","targetBranch":"main","landCommit":"wave9999","slices":[{"branch":"work/s1","stagedCommit":"st1","ok":true},{"branch":"work/s2","stagedCommit":"st2","ok":true}],"finalVerify":{"ok":true,"skipped":""}}\n' "` + workDir + `" ;;
+  verify) echo "redundant verify must not run when LandWave returns finalVerify" >&2; exit 99 ;;
+  metrics) printf '{"id":"ok"}\n' ;;
+  *) echo "unexpected cmd: $*" >&2; exit 2 ;;
+esac`
+		writeFakeBin(t, binDir, "fyr", fakeFyr)
+
+		res := runWorkflowScriptWithOpts(t, "workflows/phase_loop.py", map[string]any{
+			"plan_id": "PLAN-wave", "phase_name": "Wave 4", "date": "2026-12-30",
+			"exec_cli": true, "slices": waveSlices(),
+		}, workflowExecOpts{
+			workDir: workDir, pathPrefix: binDir, homeDir: homeDir,
+			rawMocks: map[string]any{
+				"builder:s1": map[string]any{"status": "DONE", "branch": "work/s1", "commit": "111aaaa", "files_changed": []string{"internal/alpha/a.go"}, "verify_ok": true},
+				"builder:s2": map[string]any{"status": "DONE", "branch": "work/s2", "commit": "222bbbb", "files_changed": []string{"internal/beta/b.go"}, "verify_ok": true},
+			},
+		})
+		if res.Output["status"] != "PASS" {
+			t.Fatalf("status = %v, want PASS (%+v)", res.Output["status"], res.Output)
+		}
+		rawLog, err := os.ReadFile(logFile)
+		if err != nil {
+			t.Fatalf("read fyr.log: %v", err)
+		}
+		var landLines []string
+		for _, ln := range strings.Split(strings.TrimSpace(string(rawLog)), "\n") {
+			if strings.HasPrefix(ln, "land ") {
+				landLines = append(landLines, ln)
+			}
+		}
+		if len(landLines) != 1 || !strings.Contains(landLines[0], "--wave-file ") || !strings.Contains(landLines[0], "--json") {
+			t.Fatalf("expected exactly 1 fyr land --wave-file --json call, got %v", landLines)
+		}
+		rawCap, err := os.ReadFile(capFile)
+		if err != nil {
+			t.Fatalf("read wave capture: %v", err)
+		}
+		var capRec struct {
+			Args     []string `json:"args"`
+			Path     string   `json:"path"`
+			Exists   bool     `json:"exists"`
+			IsLink   bool     `json:"is_link"`
+			Mode     string   `json:"mode"`
+			Manifest struct {
+				Entries []map[string]any `json:"entries"`
+			} `json:"manifest"`
+		}
+		if err := json.Unmarshal(rawCap, &capRec); err != nil {
+			t.Fatalf("decode wave capture: %v (%s)", err, rawCap)
+		}
+		if !capRec.Exists || capRec.IsLink || capRec.Mode != "0o600" {
+			t.Fatalf("wave manifest file checks failed: exists=%v isLink=%v mode=%q path=%q", capRec.Exists, capRec.IsLink, capRec.Mode, capRec.Path)
+		}
+		if !strings.HasPrefix(capRec.Path, ".agents/scratch/wave-manifest-") || !strings.HasSuffix(capRec.Path, ".json") {
+			t.Fatalf("unexpected manifest relpath: %q", capRec.Path)
+		}
+		if len(capRec.Manifest.Entries) != 2 {
+			t.Fatalf("manifest entries len = %d, want 2 (%+v)", len(capRec.Manifest.Entries), capRec.Manifest.Entries)
+		}
+		e0, e1 := capRec.Manifest.Entries[0], capRec.Manifest.Entries[1]
+		if e0["branch"] != "work/s1" || int(e0["maxLines"].(float64)) != 800 || int(e0["maxFiles"].(float64)) != 12 {
+			t.Fatalf("unexpected entry 0: %+v", e0)
+		}
+		if _, hasMF := e1["maxFiles"]; hasMF || e1["branch"] != "work/s2" || int(e1["maxLines"].(float64)) != 900 {
+			t.Fatalf("unexpected entry 1 (maxFiles should omit when 0): %+v", e1)
+		}
+		leftovers, err := filepath.Glob(filepath.Join(workDir, ".agents", "scratch", "wave-manifest-*.json"))
+		if err != nil || len(leftovers) != 0 {
+			t.Fatalf("wave manifest was not unlinked in finally: leftovers=%v err=%v", leftovers, err)
+		}
+		landed, _ := res.Output["landed"].([]any)
+		if len(landed) != 2 {
+			t.Fatalf("landed len = %d, want 2 (%+v)", len(landed), landed)
+		}
+		for i, item := range landed {
+			m, _ := item.(map[string]any)
+			if m["ok"] != true || m["commit"] != "wave9999" {
+				t.Fatalf("landed[%d] = %+v, want ok=true commit=wave9999", i, m)
+			}
+		}
+		if fv, _ := res.Output["final_verify"].(map[string]any); fv == nil || fv["ok"] != true {
+			t.Fatalf("final_verify = %+v, want ok=true from LandWaveReport", res.Output["final_verify"])
+		}
+		if rbs, _ := res.Output["ready_branches"].([]any); len(rbs) != 2 {
+			t.Fatalf("ready_branches len = %d, want 2 (%+v)", len(rbs), rbs)
+		}
+	})
+
+	t.Run("mock land_wave key supports PASS and bisectedBranch recovery without exec_cli", func(t *testing.T) {
+		okRes := runWorkflowScriptWithOpts(t, "workflows/phase_loop.py", map[string]any{
+			"phase_name": "Wave Mock", "slices": waveSlices(),
+		}, workflowExecOpts{
+			rawMocks: map[string]any{
+				"builder:s1": map[string]any{"status": "DONE", "branch": "work/s1", "commit": "111aaaa", "files_changed": []string{"internal/alpha/a.go"}, "verify_ok": true},
+				"builder:s2": map[string]any{"status": "DONE", "branch": "work/s2", "commit": "222bbbb", "files_changed": []string{"internal/beta/b.go"}, "verify_ok": true},
+				"land_wave": map[string]any{
+					"ok": true, "landCommit": "mockwave1",
+					"slices":      []any{map[string]any{"branch": "work/s1", "ok": true}, map[string]any{"branch": "work/s2", "ok": true}},
+					"finalVerify": map[string]any{"ok": true, "source": "mock-wave"},
+				},
+			},
+		})
+		if okRes.Output["status"] != "PASS" {
+			t.Fatalf("mock land_wave PASS status = %v (%+v)", okRes.Output["status"], okRes.Output)
+		}
+		if landed, _ := okRes.Output["landed"].([]any); len(landed) != 2 || landed[0].(map[string]any)["commit"] != "mockwave1" {
+			t.Fatalf("mock land_wave landed = %+v", landed)
+		}
+		if fv, _ := okRes.Output["final_verify"].(map[string]any); fv == nil || fv["source"] != "mock-wave" {
+			t.Fatalf("mock land_wave final_verify = %+v", okRes.Output["final_verify"])
+		}
+
+		failRes := runWorkflowScriptWithOpts(t, "workflows/phase_loop.py", map[string]any{
+			"phase_name": "Wave Mock Fail", "slices": waveSlices(),
+		}, workflowExecOpts{
+			rawMocks: map[string]any{
+				"builder:s1": map[string]any{"status": "DONE", "branch": "work/s1", "commit": "111aaaa", "files_changed": []string{"internal/alpha/a.go"}, "verify_ok": true},
+				"builder:s2": map[string]any{"status": "DONE", "branch": "work/s2", "commit": "222bbbb", "files_changed": []string{"internal/beta/b.go"}, "verify_ok": true},
+				"land_wave": map[string]any{
+					"ok": false, "bisectedBranch": "  work/s2  ",
+					"detail": "final verify failed (bisected work/s2): TestBeta failed",
+					"slices": []any{map[string]any{"branch": "work/s1", "ok": true}, map[string]any{"branch": "work/s2", "ok": true}},
+				},
+			},
+		})
+		if failRes.Output["status"] != "ESCALATE" || failRes.Output["halt_code"] != "LAND_FAIL" {
+			t.Fatalf("expected ESCALATE/LAND_FAIL, got status=%v halt_code=%v (%+v)", failRes.Output["status"], failRes.Output["halt_code"], failRes.Output)
+		}
+		if failRes.Output["final_verify"] != nil {
+			t.Fatalf("expected final_verify=nil on wave land fail, got %+v", failRes.Output["final_verify"])
+		}
+		rbs, _ := failRes.Output["ready_branches"].([]any)
+		if len(rbs) != 1 || rbs[0].(map[string]any)["branch"] != "work/s1" {
+			t.Fatalf("expected ready_branches to exclude bisected work/s2 and keep work/s1, got %+v", rbs)
+		}
+	})
+
+	t.Run("CLI wave_land failure with bisectedBranch excludes bad branch, marks landed ok=false, skips final_verify, sets LAND_FAIL", func(t *testing.T) {
+		binDir, workDir, homeDir := t.TempDir(), t.TempDir(), t.TempDir()
+		fakeFyr := `case "$1" in
+  gate) printf '{"ok":true,"findings":[]}\n' ;;
+  land) printf '{"ok":false,"mainRoot":"%s","targetBranch":"main","bisectedBranch":"work/s2","detail":"final verify failed (bisected work/s2): race in beta","slices":[{"branch":"work/s1","ok":true},{"branch":"work/s2","ok":true},{"branch":"work/s3","ok":true}]}\n' "` + workDir + `"; exit 1 ;;
+  verify) echo "must skip final_verify on wave land failure" >&2; exit 99 ;;
+  metrics) printf '{"id":"ok"}\n' ;;
+  *) echo "unexpected cmd: $*" >&2; exit 2 ;;
+esac`
+		writeFakeBin(t, binDir, "fyr", fakeFyr)
+		three := append(waveSlices(), map[string]any{"id": "s3", "goal": "Add gamma", "files": []string{"internal/gamma/**"}, "branch": "work/s3"})
+		res := runWorkflowScriptWithOpts(t, "workflows/phase_loop.py", map[string]any{
+			"plan_id": "PLAN-bisect", "phase_name": "Wave 4", "exec_cli": true, "slices": three,
+		}, workflowExecOpts{
+			workDir: workDir, pathPrefix: binDir, homeDir: homeDir,
+			rawMocks: map[string]any{
+				"builder:s1": map[string]any{"status": "DONE", "branch": "work/s1", "commit": "111aaaa", "files_changed": []string{"internal/alpha/a.go"}, "verify_ok": true},
+				"builder:s2": map[string]any{"status": "DONE", "branch": "work/s2", "commit": "222bbbb", "files_changed": []string{"internal/beta/b.go"}, "verify_ok": true},
+				"builder:s3": map[string]any{"status": "DONE", "branch": "work/s3", "commit": "333cccc", "files_changed": []string{"internal/gamma/g.go"}, "verify_ok": true},
+			},
+		})
+		if res.Output["status"] != "ESCALATE" || res.Output["halt_code"] != "LAND_FAIL" {
+			t.Fatalf("status=%v halt_code=%v, want ESCALATE/LAND_FAIL (%+v)", res.Output["status"], res.Output["halt_code"], res.Output)
+		}
+		if res.Output["final_verify"] != nil {
+			t.Fatalf("final_verify = %+v, want nil", res.Output["final_verify"])
+		}
+		landed, _ := res.Output["landed"].([]any)
+		if len(landed) != 3 {
+			t.Fatalf("landed len = %d, want 3 (%+v)", len(landed), landed)
+		}
+		for i, item := range landed {
+			m, _ := item.(map[string]any)
+			if m["ok"] != false || m["commit"] != "" {
+				t.Fatalf("landed[%d] = %+v, want ok=false commit=\"\"", i, m)
+			}
+		}
+		escs, _ := res.Output["escalations"].([]any)
+		if len(escs) != 1 || !strings.Contains(escs[0].(map[string]any)["reason"].(string), "work/s2") {
+			t.Fatalf("escalations should name bisected work/s2, got %+v", escs)
+		}
+		rbs, _ := res.Output["ready_branches"].([]any)
+		if len(rbs) != 2 {
+			t.Fatalf("ready_branches len = %d, want 2 (%+v)", len(rbs), rbs)
+		}
+		var gotBranches []string
+		for _, rb := range rbs {
+			gotBranches = append(gotBranches, rb.(map[string]any)["branch"].(string))
+		}
+		if strings.Join(gotBranches, ",") != "work/s1,work/s3" {
+			t.Fatalf("ready_branches = %v, want [work/s1 work/s3]", gotBranches)
+		}
+	})
+
+	t.Run("single passing slice or wave_land=false uses single-branch fyr land", func(t *testing.T) {
+		for _, tc := range []struct {
+			name      string
+			args      map[string]any
+			wantLands []string
+		}{
+			{
+				name: "single slice with default wave_land=true",
+				args: map[string]any{
+					"phase_name": "Single Slice", "exec_cli": true, "slices": waveSlices()[:1],
+				},
+				wantLands: []string{"work/s1"},
+			},
+			{
+				name: "two slices with wave_land=false",
+				args: map[string]any{
+					"phase_name": "Wave Disabled", "exec_cli": true, "wave_land": false, "slices": waveSlices(),
+				},
+				wantLands: []string{"work/s1", "work/s2"},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				binDir, workDir, homeDir := t.TempDir(), t.TempDir(), t.TempDir()
+				logFile := filepath.Join(workDir, "fyr.log")
+				fakeFyr := `echo "$*" >> "` + logFile + `"
+case "$1" in
+  gate) printf '{"ok":true,"findings":[]}\n' ;;
+  land) printf '{"ok":true,"branch":"%s","landCommit":"single123"}\n' "$2" ;;
+  verify) printf '{"ok":true}\n' ;;
+  metrics) printf '{"id":"ok"}\n' ;;
+  *) echo "unexpected cmd: $*" >&2; exit 2 ;;
+esac`
+				writeFakeBin(t, binDir, "fyr", fakeFyr)
+				res := runWorkflowScriptWithOpts(t, "workflows/phase_loop.py", tc.args, workflowExecOpts{
+					workDir: workDir, pathPrefix: binDir, homeDir: homeDir,
+					rawMocks: map[string]any{
+						"builder:s1": map[string]any{"status": "DONE", "branch": "work/s1", "commit": "111aaaa", "files_changed": []string{"internal/alpha/a.go"}, "verify_ok": true},
+						"builder:s2": map[string]any{"status": "DONE", "branch": "work/s2", "commit": "222bbbb", "files_changed": []string{"internal/beta/b.go"}, "verify_ok": true},
+					},
+				})
+				if res.Output["status"] != "PASS" {
+					t.Fatalf("status = %v, want PASS (%+v)", res.Output["status"], res.Output)
+				}
+				rawLog, _ := os.ReadFile(logFile)
+				var gotLands []string
+				var sawVerify bool
+				for _, ln := range strings.Split(strings.TrimSpace(string(rawLog)), "\n") {
+					if strings.HasPrefix(ln, "land ") {
+						if strings.Contains(ln, "--wave-file") {
+							t.Fatalf("must not use --wave-file: %s", ln)
+						}
+						gotLands = append(gotLands, strings.Fields(ln)[1])
+					}
+					if strings.HasPrefix(ln, "verify --json") {
+						sawVerify = true
+					}
+				}
+				if strings.Join(gotLands, ",") != strings.Join(tc.wantLands, ",") || !sawVerify {
+					t.Fatalf("got lands=%v verify=%v, want lands=%v verify=true\nlog:\n%s", gotLands, sawVerify, tc.wantLands, rawLog)
+				}
+			})
+		}
+	})
+
+	t.Run("symlinked .agents/scratch fails closed without invoking fyr land", func(t *testing.T) {
+		binDir, workDir, homeDir, victimDir := t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir()
+		if err := os.MkdirAll(filepath.Join(workDir, ".agents"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(victimDir, filepath.Join(workDir, ".agents", "scratch")); err != nil {
+			t.Fatal(err)
+		}
+		logFile := filepath.Join(workDir, "fyr.log")
+		fakeFyr := `echo "$*" >> "` + logFile + `"
+case "$1" in
+  gate) printf '{"ok":true,"findings":[]}\n' ;;
+  land) echo "fyr land must not run when .agents/scratch is a symlink" >&2; exit 99 ;;
+  verify) echo "fyr verify must not run when wave manifest fails" >&2; exit 99 ;;
+  metrics) printf '{"id":"ok"}\n' ;;
+  *) exit 2 ;;
+esac`
+		writeFakeBin(t, binDir, "fyr", fakeFyr)
+		res := runWorkflowScriptWithOpts(t, "workflows/phase_loop.py", map[string]any{
+			"plan_id": "PLAN-symlink", "phase_name": "Wave Sym", "exec_cli": true, "slices": waveSlices(),
+		}, workflowExecOpts{
+			workDir: workDir, pathPrefix: binDir, homeDir: homeDir,
+			rawMocks: map[string]any{
+				"builder:s1": map[string]any{"status": "DONE", "branch": "work/s1", "commit": "111aaaa", "files_changed": []string{"internal/alpha/a.go"}, "verify_ok": true},
+				"builder:s2": map[string]any{"status": "DONE", "branch": "work/s2", "commit": "222bbbb", "files_changed": []string{"internal/beta/b.go"}, "verify_ok": true},
+			},
+		})
+		if res.Output["status"] != "ESCALATE" || res.Output["halt_code"] != "LAND_FAIL" {
+			t.Fatalf("status=%v halt_code=%v, want ESCALATE/LAND_FAIL (%+v)", res.Output["status"], res.Output["halt_code"], res.Output)
+		}
+		if res.Output["final_verify"] != nil {
+			t.Fatalf("final_verify = %+v, want nil", res.Output["final_verify"])
+		}
+		rawLog, _ := os.ReadFile(logFile)
+		for _, ln := range strings.Split(strings.TrimSpace(string(rawLog)), "\n") {
+			if strings.HasPrefix(ln, "land ") || strings.HasPrefix(ln, "verify ") {
+				t.Fatalf("unexpected CLI invocation on symlinked scratch: %s", ln)
+			}
+		}
+		entries, err := os.ReadDir(victimDir)
+		if err != nil || len(entries) != 0 {
+			t.Fatalf("victim symlink target must remain empty, got entries=%v err=%v", entries, err)
+		}
+		escs, _ := res.Output["escalations"].([]any)
+		if len(escs) != 1 || !strings.Contains(strings.ToLower(escs[0].(map[string]any)["reason"].(string)), "symlink") {
+			t.Fatalf("expected symlink refusal in escalation reason, got %+v", escs)
+		}
+		if rbs, _ := res.Output["ready_branches"].([]any); len(rbs) != 2 {
+			t.Fatalf("ready_branches should still preserve both gate-passing slices, got %+v", rbs)
+		}
+	})
+}

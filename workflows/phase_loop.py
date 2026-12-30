@@ -558,22 +558,10 @@ def _combined_intent_text(s):
     return intent_text
 
 def _close_fd_quiet(fd):
-    if fd is not None:
-        try:
-            os.close(fd)
-        except OSError:
-            pass
-
-def _open_scratch_dir_fd(base=None, create=True):
-    try:
-        root = os.path.realpath(os.getcwd() if base is None else base)
-    except OSError as exc:
-        return None, _wf.safe_err_reason(f"cannot resolve workspace root: {exc}")
-    fd = _wf._open_scratch_dir_fd(root, create=create)
-    return (fd, "") if fd is not None else (None, "refusing symlink or invalid scratch dir: .agents/scratch")
+    _wf.close_fd_quiet(fd)
 
 def _unlink_intent_if_same(scratch_fd, fname, dev_ino):
-    if not fname:
+    if scratch_fd is None or not fname:
         return
     try:
         st = os.lstat(fname, dir_fd=scratch_fd)
@@ -583,43 +571,9 @@ def _unlink_intent_if_same(scratch_fd, fname, dev_ino):
         pass
 
 def _write_intent_file_fd(slice_id, round_num, text):
-    scratch_fd, err = _open_scratch_dir_fd(create=True)
-    if scratch_fd is None:
-        return None, "", "", None, err
-    slug, flags = _wf.safe_slug(slice_id, "slice"), os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
-    redacted, ok, created, fd, fname, path, dev_ino = _wf.redact_text(text), False, False, None, "", "", None
-    try:
-        for attempt in range(3):
-            fname = f"intent-{slug}-r{round_num}-{os.getpid()}-{secrets.token_hex(4)}.txt"
-            path = f".agents/scratch/{fname}"
-            try:
-                fd, created = os.open(fname, flags, 0o600, dir_fd=scratch_fd), True
-                break
-            except FileExistsError:
-                st = os.lstat(fname, dir_fd=scratch_fd)
-                if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
-                    return None, "", "", None, f"refusing symlink intent file: {path}"
-                if attempt == 2:
-                    return None, "", "", None, f"intent file contention: {path}"
-        fst = os.fstat(fd)
-        if not stat.S_ISREG(fst.st_mode):
-            return None, "", "", None, f"refusing non-regular intent file: {path}"
-        dev_ino = (fst.st_dev, fst.st_ino)
-        if hasattr(os, "fchmod"):
-            os.fchmod(fd, 0o600)
-        fh, fd = os.fdopen(fd, "w", encoding="utf-8"), None
-        with fh:
-            fh.write(redacted)
-        ok = True
-        return scratch_fd, fname, path, dev_ino, ""
-    except OSError as exc:
-        return None, "", "", None, _wf.safe_err_reason(f"intent file write failed: {exc}")
-    finally:
-        _close_fd_quiet(fd)
-        if not ok:
-            if created:
-                _unlink_intent_if_same(scratch_fd, fname, dev_ino)
-            _close_fd_quiet(scratch_fd)
+    slug = _wf.safe_slug(slice_id, "slice")
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    return _wf.write_scratch_file_fd(f"intent-{slug}-r{round_num}", ".txt", _wf.redact_text(text), label="intent file", rand_hex_fn=secrets.token_hex, open_flags=flags)
 
 async def _run_fyr_check_intent(s, branch, round_num, cfg):
     mocked = _mock_entry(cfg["mocks"], "check-intent", s["id"], round_num)
@@ -671,6 +625,33 @@ async def _run_fyr_land(s, branch, cfg):
     cli_args = ["land", branch] + _lease_cli_flags(s)
     parsed, rc, err_tail = await _exec_fyr_json(cli_args, cfg, isolate_git_config=False)
     return {**parsed, "ok": parsed.get("ok", rc == 0)} if isinstance(parsed, dict) else {"ok": rc == 0, "branch": branch, "detail": "" if rc == 0 else err_tail}
+
+def _wave_manifest_entries(ok_slices, slice_by_id):
+    entries = []
+    for r in ok_slices:
+        s = slice_by_id[r["slice_id"]]
+        entry = {"branch": r["branch"], "lease": list(s["files"]), "maxLines": s["max_lines"]}
+        if s["max_files"] > 0:
+            entry["maxFiles"] = s["max_files"]
+        entries.append(entry)
+    return entries
+
+async def _run_fyr_land_wave(ok_slices, slice_by_id, cfg):
+    mocked = cfg["mocks"].get("land_wave")
+    if isinstance(mocked, dict):
+        return mocked
+    if not cfg["exec_cli"]:
+        if not cfg["mocks"]:
+            return {"ok": False, "detail": "exec_cli disabled without mocks (missing CONVERSATION_ID)"}
+        return {"ok": True, "landCommit": "mock-wave-land", "slices": [{"branch": r["branch"], "ok": True, "stagedCommit": "mock-wave-land"} for r in ok_slices], "finalVerify": {"ok": True, "source": "mock"}}
+    scratch_fd, m_name, m_path, m_dev_ino, err = _wf.write_wave_manifest_fd(cfg["phase_name"], _wave_manifest_entries(ok_slices, slice_by_id))
+    if err:
+        return {"ok": False, "detail": err}
+    try:
+        parsed, rc, err_tail = await _exec_fyr_json(["land", "--wave-file", m_path, "--json"], cfg, isolate_git_config=False)
+        return {**parsed, "ok": parsed.get("ok", rc == 0)} if isinstance(parsed, dict) else {"ok": rc == 0, "detail": "" if rc == 0 else err_tail}
+    finally:
+        _wf.unlink_wave_manifest_fd(scratch_fd, m_name, m_dev_ino)
 
 async def _run_fyr_verify(cfg):
     mocked = cfg["mocks"].get("verify")
@@ -891,7 +872,7 @@ def _extract_cli_failure_detail(res, fallback):
         return fallback
     if str(res.get("detail") or "").strip():
         return str(res.get("detail")).strip()
-    v_obj = res.get("verify") if isinstance(res.get("verify"), dict) else res
+    v_obj = res.get("verify") if isinstance(res.get("verify"), dict) else (res.get("finalVerify") if isinstance(res.get("finalVerify"), dict) else res)
     parts = [
         f"{str(st.get('name') or 'step').strip()}: {str(st.get('detail') or '').strip().splitlines()[0].strip()}"
         if str(st.get("detail") or "").strip() else f"{str(st.get('name') or 'step').strip()} failed"
@@ -938,6 +919,7 @@ cfg = {
     "plan_id": plan_id, "phase_name": phase_name, "date": date, "max_rounds": _clamp_int(args.get("max_rounds"), 1, 2, 2),
     "run_reviewer": _wf.as_bool(args.get("run_reviewer"), False), "run_security": _wf.as_bool(args.get("run_security"), False),
     "run_verifier": _wf.as_bool(args.get("run_verifier"), False), "land": _wf.as_bool(args.get("land"), True),
+    "wave_land": _wf.as_bool(args.get("wave_land"), True),
     "land_partial": _wf.as_bool(args.get("land_partial"), False), "dry_run": _wf.as_bool(args.get("dry_run"), False),
     "cross_family": _flag_default_live(args, "cross_family"), "exec_cli": _flag_default_live(args, "exec_cli"),
     "check_intent": check_intent, "judge_panel": judge_panel, "panel_consensus": panel_consensus, "caller_model": _wf.valid_model_id(args.get("caller_model")),
@@ -954,31 +936,56 @@ if cfg["exec_cli"] and cfg["judge_model"]:
         _pol_err = f"judge_model {cfg['judge_model']!r} blocked by policy ({_pol_rule}): {_pol_reason}"
 
 if _pol_err:
-    print(json.dumps(_wf.redact_value({"plan_id": plan_id, "phase": phase_name, "status": "ESCALATE", "halt_code": "POLICY_BLOCKED", "max_rounds": cfg["max_rounds"], "cross_family": cfg["cross_family"], "exec_cli": cfg["exec_cli"], "mocked": not cfg["exec_cli"], "escalation_reason": _pol_err, "slices": [], "landed": [], "final_verify": None, "escalations": [{"slice_id": "phase", "reason": _pol_err, "rounds": 0}]}), indent=2))
+    print(json.dumps(_wf.redact_value({"plan_id": plan_id, "phase": phase_name, "status": "ESCALATE", "halt_code": "POLICY_BLOCKED", "max_rounds": cfg["max_rounds"], "cross_family": cfg["cross_family"], "exec_cli": cfg["exec_cli"], "mocked": not cfg["exec_cli"], "escalation_reason": _pol_err, "slices": [], "landed": [], "ready_branches": [], "final_verify": None, "escalations": [{"slice_id": "phase", "reason": _pol_err, "rounds": 0}]}), indent=2))
 elif cfg["dry_run"]:
-    print(json.dumps(_wf.redact_value({"plan_id": plan_id, "phase": phase_name, "status": "DRY_RUN", "max_rounds": cfg["max_rounds"], "cross_family": cfg["cross_family"], "exec_cli": cfg["exec_cli"], "mocked": not cfg["exec_cli"], "slices": [{"slice_id": s["id"], "branch": s["branch"], "files": s["files"], "model": "inherit"} for s in slices], "landed": [], "escalations": []}), indent=2))
+    print(json.dumps(_wf.redact_value({"plan_id": plan_id, "phase": phase_name, "status": "DRY_RUN", "max_rounds": cfg["max_rounds"], "cross_family": cfg["cross_family"], "exec_cli": cfg["exec_cli"], "mocked": not cfg["exec_cli"], "slices": [{"slice_id": s["id"], "branch": s["branch"], "files": s["files"], "model": "inherit"} for s in slices], "landed": [], "ready_branches": [], "escalations": []}), indent=2))
 elif not cfg["exec_cli"] and not cfg["mocks"]:
     reason = "exec_cli disabled without mocks (missing CONVERSATION_ID)"
-    print(json.dumps(_wf.redact_value({"plan_id": plan_id, "phase": phase_name, "status": "ESCALATE", "halt_code": _wf.classify_phase_halt_code(reason), "max_rounds": cfg["max_rounds"], "cross_family": cfg["cross_family"], "exec_cli": cfg["exec_cli"], "mocked": True, "escalation_reason": reason, "slices": [], "landed": [], "final_verify": None, "escalations": [{"slice_id": "phase", "reason": reason, "rounds": 0}]}), indent=2))
+    print(json.dumps(_wf.redact_value({"plan_id": plan_id, "phase": phase_name, "status": "ESCALATE", "halt_code": _wf.classify_phase_halt_code(reason), "max_rounds": cfg["max_rounds"], "cross_family": cfg["cross_family"], "exec_cli": cfg["exec_cli"], "mocked": True, "escalation_reason": reason, "slices": [], "landed": [], "ready_branches": [], "final_verify": None, "escalations": [{"slice_id": "phase", "reason": reason, "rounds": 0}]}), indent=2))
 else:
     phase(f"Parallel build & gate ({phase_name})")
     slice_results = await parallel(slices, lambda s: _run_slice(s, cfg))
     slice_by_id, ok_slices = {s["id"]: s for s in slices}, [r for r in slice_results if r["status"] == "PASS"]
+    ready_branches = [{"slice_id": r["slice_id"], "branch": r["branch"], "commit": r["commit"], "files": list(slice_by_id[r["slice_id"]]["files"])} for r in ok_slices]
     escalations = [{"slice_id": r["slice_id"], "reason": r["escalation_reason"], "rounds": r["rounds"]} for r in slice_results if r["status"] != "PASS"]
     landed, final_verify = [], None
     if cfg["land"] and ok_slices and (not escalations or cfg["land_partial"]):
-        phase("Sequential fyr land")
-        for r in ok_slices:
-            land_res = await _run_fyr_land(slice_by_id[r["slice_id"]], r["branch"], cfg)
-            landed.append({"slice_id": r["slice_id"], "branch": r["branch"], "ok": bool(land_res.get("ok")), "commit": land_res.get("landCommit", "")})
-            if not land_res.get("ok"):
-                escalations.append({"slice_id": r["slice_id"], "reason": f"fyr land failed: {_extract_cli_failure_detail(land_res, 'land failed without detail')}", "rounds": r["rounds"]})
-                break
-        if landed and all(item["ok"] for item in landed):
-            phase("Final main verification")
-            final_verify = await _run_fyr_verify(cfg)
-            if not final_verify.get("ok"):
-                escalations.append({"slice_id": "main", "reason": f"final fyr verify failed: {_extract_cli_failure_detail(final_verify, 'verify failed without detail')}", "rounds": 0})
+        if cfg["wave_land"] and len(ok_slices) >= 2:
+            phase("Wave-staged fyr land")
+            wave_res = await _run_fyr_land_wave(ok_slices, slice_by_id, cfg)
+            if wave_res.get("ok"):
+                land_commit = str(wave_res.get("landCommit") or "").strip()
+                landed = [{"slice_id": r["slice_id"], "branch": r["branch"], "ok": True, "commit": land_commit} for r in ok_slices]
+                if isinstance(wave_res.get("finalVerify"), dict):
+                    final_verify = wave_res["finalVerify"]
+                else:
+                    phase("Final main verification")
+                    final_verify = await _run_fyr_verify(cfg)
+                    if not final_verify.get("ok"):
+                        escalations.append({"slice_id": "main", "reason": f"final fyr verify failed: {_extract_cli_failure_detail(final_verify, 'verify failed without detail')}", "rounds": 0})
+            else:
+                landed = [{"slice_id": r["slice_id"], "branch": r["branch"], "ok": False, "commit": ""} for r in ok_slices]
+                bisected = str(wave_res.get("bisectedBranch") or "").strip()
+                detail = _extract_cli_failure_detail(wave_res, "wave land failed without detail")
+                esc_sid = next((r["slice_id"] for r in ok_slices if bisected and r["branch"] == bisected), "wave")
+                reason = f"fyr land failed (bisected {bisected}): {detail}" if (bisected and bisected not in detail) else f"fyr land failed: {detail}"
+                cfg["slice_halts"][esc_sid] = "LAND_FAIL"
+                escalations.append({"slice_id": esc_sid, "reason": reason, "rounds": 0})
+                if bisected:
+                    ready_branches = [rb for rb in ready_branches if rb["branch"] != bisected]
+        else:
+            phase("Sequential fyr land")
+            for r in ok_slices:
+                land_res = await _run_fyr_land(slice_by_id[r["slice_id"]], r["branch"], cfg)
+                landed.append({"slice_id": r["slice_id"], "branch": r["branch"], "ok": bool(land_res.get("ok")), "commit": land_res.get("landCommit", "")})
+                if not land_res.get("ok"):
+                    escalations.append({"slice_id": r["slice_id"], "reason": f"fyr land failed: {_extract_cli_failure_detail(land_res, 'land failed without detail')}", "rounds": r["rounds"]})
+                    break
+            if landed and all(item["ok"] for item in landed):
+                phase("Final main verification")
+                final_verify = await _run_fyr_verify(cfg)
+                if not final_verify.get("ok"):
+                    escalations.append({"slice_id": "main", "reason": f"final fyr verify failed: {_extract_cli_failure_detail(final_verify, 'verify failed without detail')}", "rounds": 0})
     overall_status = "PASS" if (not escalations and len(ok_slices) == len(slices)) else "ESCALATE"
     for r in slice_results:
         log(f"[{r['slice_id']}] status={r['status']} rounds={r['rounds']} branch={r['branch']}")
@@ -989,5 +996,5 @@ else:
     wm, jm = _wf.resolve_phase_runtime_models(cfg, slices, obs_j, obs_w, allow_pick=cfg["exec_cli"] and cfg["cross_family"] and not inv_branch)
     if not inv_branch:
         await _wf.record_orchestration_run(cfg, _phase_run_row(cfg, overall_status, slice_results, landed, ok_slices, len(slices), run_start, halt_code, wm, jm), conversation_id=_CONVERSATION_ID)
-    out = {"plan_id": plan_id, "phase": phase_name, "status": overall_status, "max_rounds": cfg["max_rounds"], "cross_family": cfg["cross_family"], "exec_cli": cfg["exec_cli"], "mocked": not cfg["exec_cli"], "worker_model": wm, "judge_model": jm, "slices": slice_results, "landed": landed, "final_verify": final_verify, "escalations": escalations, **({"halt_code": halt_code} if halt_code else {})}
+    out = {"plan_id": plan_id, "phase": phase_name, "status": overall_status, "max_rounds": cfg["max_rounds"], "cross_family": cfg["cross_family"], "exec_cli": cfg["exec_cli"], "mocked": not cfg["exec_cli"], "worker_model": wm, "judge_model": jm, "slices": slice_results, "landed": landed, "ready_branches": ready_branches, "final_verify": final_verify, "escalations": escalations, **({"halt_code": halt_code} if halt_code else {})}
     print(json.dumps(_wf.redact_value(out), indent=2))
