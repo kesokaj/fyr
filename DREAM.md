@@ -6,6 +6,7 @@
 ## Auto / Proposals
 
 <!-- fyr:auto-proposals:start -->
+- 2026-12-30 · [harness/proposal] Inline subagent send_message findings and filter thinking blocks in SessionDigest extraction (PROPOSAL-2026-12-30-0416-auto-harness-inline-subagent-send-message-findin)
 - 2026-12-30 · [harness/skill] skills/review-standards/SKILL.md (a6d791a5…) (PROPOSAL-2026-12-30-0301-dream-harness-skills-review-standards-skill-md-a)
 - 2026-12-30 · [harness/procedure] Pin local directory traversals with os.OpenRoot and harden lockfile flock/PID checks (PROPOSAL-2026-12-30-0301-dream-harness-pin-local-directory-traversals-wit)
 - 2026-12-30 · [harness/rule] Use POSIX noclobber lock files instead of bare mkdir spinlocks in shell scripts (PROPOSAL-2026-12-30-0207-dream-harness-use-posix-noclobber-lock-files-ins)
