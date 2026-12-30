@@ -38,13 +38,14 @@ type PanelSeatOutcome struct {
 
 // PanelRoundOutcome summarizes one deliberation round across all panel seats.
 type PanelRoundOutcome struct {
-	Round      int                `json:"round"`
-	Seats      []PanelSeatOutcome `json:"seats"`
-	PassCount  int                `json:"passCount"`
-	FailCount  int                `json:"failCount"`
-	ErrorCount int                `json:"errorCount"`
-	Reached    bool               `json:"reached"`
-	Verdict    string             `json:"verdict,omitempty"`
+	Round         int                `json:"round"`
+	Seats         []PanelSeatOutcome `json:"seats"`
+	PassCount     int                `json:"passCount"`
+	FailCount     int                `json:"failCount"`
+	ErrorCount    int                `json:"errorCount"`
+	CanceledCount int                `json:"canceledCount,omitempty"`
+	Reached       bool               `json:"reached"`
+	Verdict       string             `json:"verdict,omitempty"`
 }
 
 // JudgePanelReport captures the full multi-round outcome of a 3-sandbox judge panel.
@@ -313,6 +314,8 @@ func panelTallyRound(round int, consensus string, seats []PanelSeatOutcome) Pane
 			ro.PassCount++
 		case "FAIL":
 			ro.FailCount++
+		case "CANCELED":
+			ro.CanceledCount++
 		default:
 			ro.ErrorCount++
 		}

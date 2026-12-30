@@ -37,7 +37,7 @@ sequenceDiagram
 |---|---|---|
 | **Flags** | `--judge-panel`, `--panel-consensus` (`2/3` or `3/3`), `--judge-models` | Opt-in on `fyr gate --judge` and `fyr land --judge`; `--judge-models` requires three distinct IDs |
 | **Deliberation cap** | `MaxPanelTries = 2` (`max 2 tries`) | Try `2` shares anonymized fenced peer rationales only when Try `1` misses consensus |
-| **Safety veto** | `denied_actions` to `FAIL` | Any seat attempting a disallowed tool vetoes `PASS` under both `2/3` and `3/3` |
+| **Safety veto** | `denied_actions` to `FAIL` | Any seat attempting a disallowed tool vetoes `PASS` under both `2/3` and `3/3`; under `2/3`, two `FAIL` verdicts early-cancel the third seat (`CANCELED`, omitted from `panel_seat` rows) while two `PASS` verdicts wait for all three seats |
 | **Escalation** | `ESCALATE` (`exit 1`) | Exhausting `2` tries writes a `0600` `O_NOFOLLOW` dissent artifact under `.agents/scratch/agents/` |
 | **Telemetry (`v15`)** | `panel_seat` / `panel_final` | `metrics.db` credits judge seats individually (`panel_seat`) and workers once (`panel_final`) |
 

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/kesokaj/fyr/internal/isolate"
@@ -18,29 +19,25 @@ import (
 	"github.com/kesokaj/fyr/internal/trail"
 )
 
+// panelRunRound executes all panel seats concurrently. Under 2/3 consensus,
+// once 2 seats return FAIL, roundCtx is canceled early to abort the 3rd sandbox
+// (never on 2 PASS, preserving ADR-002's denied_actions PASS veto on all seats).
 func panelRunRound(ctx context.Context, opts GateOptions, agyPath string, seats []models.PanelSeatPick, baseReq JudgeRequest, round int, consensus, priorBlock string) (PanelRoundOutcome, error) {
 	roundCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
 	outcomes := make([]PanelSeatOutcome, len(seats))
 	refusals := make([]error, len(seats))
+	var failCount atomic.Int32
+	var quorumCanceled atomic.Bool
 	var wg sync.WaitGroup
 	for i, seat := range seats {
 		wg.Add(1)
 		go func(idx int, sp models.PanelSeatPick) {
 			defer wg.Done()
 			req := baseReq
-			req.Seat = sp.Seat
-			req.Round = round
-			req.ResolvedModel = sp.Pick.Model
-			req.PriorRoundBlock = priorBlock
-			out, rerr := panelRunSeat(roundCtx, opts, agyPath, sp, req)
-			if rerr != nil {
-				refusals[idx] = rerr
-				cancel()
-				return
-			}
-			outcomes[idx] = out
+			req.Seat, req.Round, req.ResolvedModel, req.PriorRoundBlock = sp.Seat, round, sp.Pick.Model, priorBlock
+			outcomes[idx], refusals[idx] = panelExecSeatWithQuorum(ctx, roundCtx, cancel, opts, agyPath, sp, req, consensus, &failCount, &quorumCanceled)
 		}(i, seat)
 	}
 	wg.Wait()
@@ -50,6 +47,41 @@ func panelRunRound(ctx context.Context, opts GateOptions, agyPath string, seats 
 		}
 	}
 	return panelTallyRound(round, consensus, outcomes), nil
+}
+
+func panelExecSeatWithQuorum(parentCtx, roundCtx context.Context, cancel context.CancelFunc, opts GateOptions, agyPath string, sp models.PanelSeatPick, req JudgeRequest, consensus string, failCount *atomic.Int32, quorumCanceled *atomic.Bool) (PanelSeatOutcome, error) {
+	out, rerr := panelRunSeat(roundCtx, opts, agyPath, sp, req)
+	if rerr != nil {
+		if panelEarlyCanceledErr(parentCtx, quorumCanceled.Load(), rerr) {
+			return panelCanceledSeatOutcome(sp), nil
+		}
+		cancel()
+		return PanelSeatOutcome{}, rerr
+	}
+	if out.Verdict == "FAIL" && consensus == ConsensusTwoOfThree && failCount.Add(1) >= 2 {
+		quorumCanceled.Store(true)
+		cancel()
+	}
+	if out.Verdict == "ERROR" && quorumCanceled.Load() && parentCtx.Err() == nil {
+		return panelCanceledSeatOutcome(sp), nil
+	}
+	return out, nil
+}
+
+func panelEarlyCanceledErr(parentCtx context.Context, quorumCanceled bool, err error) bool {
+	return quorumCanceled && parentCtx.Err() == nil && !errors.Is(err, ErrRefused)
+}
+
+func panelCanceledSeatOutcome(sp models.PanelSeatPick) PanelSeatOutcome {
+	return PanelSeatOutcome{
+		Seat:           sp.Seat,
+		Model:          sp.Pick.Model,
+		Family:         sp.Pick.Family,
+		Subfamily:      sp.Pick.Subfamily,
+		Verdict:        "CANCELED",
+		Reason:         "canceled: 2/3 FAIL quorum reached",
+		FallbackReason: sp.Pick.FallbackReason,
+	}
 }
 
 func panelRunSeat(ctx context.Context, opts GateOptions, agyPath string, sp models.PanelSeatPick, req JudgeRequest) (PanelSeatOutcome, error) {
@@ -147,6 +179,9 @@ func panelEmitVerdictRecords(ctx context.Context, opts GateOptions, tgt gateTarg
 	critHash := panelCriterionHash(opts.Judge)
 	for _, r := range rep.Rounds {
 		for _, s := range r.Seats {
+			if s.Verdict == "CANCELED" {
+				continue
+			}
 			err := opts.RecordVerdict(JudgeVerdictRecord{
 				TS: ts, ProjectRoot: tgt.mainRoot, RepoID: repoID, Target: opts.Target,
 				Model: s.Model, FallbackReason: s.FallbackReason, CriterionHash: critHash,
@@ -226,6 +261,9 @@ func panelFormatReachedSummary(consensus string, ro PanelRoundOutcome) string {
 }
 
 func panelFormatRoundCounts(ro PanelRoundOutcome) string {
+	if ro.CanceledCount > 0 {
+		return fmt.Sprintf("pass=%d fail=%d error=%d canceled=%d", ro.PassCount, ro.FailCount, ro.ErrorCount, ro.CanceledCount)
+	}
 	return fmt.Sprintf("pass=%d fail=%d error=%d", ro.PassCount, ro.FailCount, ro.ErrorCount)
 }
 

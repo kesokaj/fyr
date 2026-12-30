@@ -13,6 +13,9 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
+
+	"github.com/kesokaj/fyr/internal/isolate"
 )
 
 func TestJudgePanelConsensusMatrix(t *testing.T) {
@@ -467,4 +470,118 @@ func TestJudgePanelDeniedActionsVetoesTwoOfThreePassAndSanitizes(t *testing.T) {
 	if strings.Contains(rep.JudgePanel.Summary, fakeTok) || strings.Contains(rep.JudgePanel.Summary, "\x1b") {
 		t.Fatalf("panel summary leaked secret or ANSI control bytes: %q", rep.JudgePanel.Summary)
 	}
+}
+
+func TestJudgePanelTwoOfThreeEarlyCancel(t *testing.T) {
+	t.Parallel()
+	t.Run("cancels_third_seat_on_2_fail", func(t *testing.T) {
+		t.Parallel()
+		repo, wt, home := setupPanelTestRepo(t, "feat-panel-early-cancel")
+		var seat3Canceled atomic.Bool
+		var mu sync.Mutex
+		var recorded []JudgeVerdictRecord
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		rep, err := Gate(ctx, GateOptions{
+			Dir: repo, Target: wt, Home: home, Lease: []string{"pkg/**"},
+			Judge: "Mul ok", JudgePanel: true, PanelConsensus: ConsensusTwoOfThree,
+			PanelResolver: mockPanelResolver(),
+			JudgeRunner: func(reqCtx context.Context, req JudgeRequest) (JudgeResult, error) {
+				if req.Seat == 3 {
+					<-reqCtx.Done()
+					seat3Canceled.Store(true)
+					return JudgeResult{}, reqCtx.Err()
+				}
+				return JudgeResult{Verdict: "FAIL", Reason: fmt.Sprintf("bug-%d", req.Seat)}, nil
+			},
+			RecordVerdict: func(rec JudgeVerdictRecord) error {
+				mu.Lock()
+				recorded = append(recorded, rec)
+				mu.Unlock()
+				return nil
+			},
+		})
+		if !errors.Is(err, ErrFailed) || rep.OK || rep.JudgeVerdict != "FAIL" {
+			t.Fatalf("expected 2/3 early-cancel FAIL, err=%v rep=%+v", err, rep)
+		}
+		if !seat3Canceled.Load() {
+			t.Fatalf("expected seat 3 context to be canceled once 2 seats returned FAIL")
+		}
+		r1 := rep.JudgePanel.Rounds[0]
+		if r1.FailCount != 2 || r1.ErrorCount != 0 || r1.CanceledCount != 1 {
+			t.Fatalf("round 1 counts fail=%d err=%d canceled=%d, want 2/0/1", r1.FailCount, r1.ErrorCount, r1.CanceledCount)
+		}
+		if r1.Seats[2].Verdict != "CANCELED" {
+			t.Fatalf("seat 3 verdict = %q, want CANCELED", r1.Seats[2].Verdict)
+		}
+		if len(recorded) != 3 {
+			t.Fatalf("recorded %d rows, want 3 (2 completed seats + 1 panel_final, omitting canceled seat): %+v", len(recorded), recorded)
+		}
+		for _, rec := range recorded {
+			if rec.RowKind == "panel_seat" && rec.PanelSeat == 3 {
+				t.Errorf("canceled seat 3 must not emit a panel_seat verdict row: %+v", rec)
+			}
+			if rec.RowKind == "panel_final" && (rec.Verdict != "FAIL" || rec.FailureCause != "semantic") {
+				t.Errorf("panel_final = %+v, want FAIL/semantic", rec)
+			}
+		}
+	})
+
+	t.Run("does_not_cancel_third_seat_on_2_pass_preserving_adr002_veto", func(t *testing.T) {
+		t.Parallel()
+		repo, wt, home := setupPanelTestRepo(t, "feat-panel-no-pass-cancel")
+		var seat3SawCancel atomic.Bool
+		rep, err := Gate(context.Background(), GateOptions{
+			Dir: repo, Target: wt, Home: home, Lease: []string{"pkg/**"},
+			Judge: "Mul ok", JudgePanel: true, PanelConsensus: ConsensusTwoOfThree,
+			PanelResolver: mockPanelResolver(),
+			JudgeRunner: func(reqCtx context.Context, req JudgeRequest) (JudgeResult, error) {
+				if req.Seat == 3 {
+					select {
+					case <-reqCtx.Done():
+						seat3SawCancel.Store(true)
+						return JudgeResult{}, reqCtx.Err()
+					case <-time.After(40 * time.Millisecond):
+						return JudgeResult{}, fmt.Errorf("tool blocked: %w", isolate.ErrJudgeDeniedActions)
+					}
+				}
+				return JudgeResult{Verdict: "PASS", Reason: "ok"}, nil
+			},
+		})
+		if seat3SawCancel.Load() {
+			t.Fatalf("seat 3 was canceled on 2 PASS, violating ADR-002 denied_actions PASS veto")
+		}
+		if !errors.Is(err, ErrFailed) || rep.OK || rep.JudgeVerdict != "ESCALATE" {
+			t.Fatalf("2 PASS + delayed denied_actions must veto PASS and ESCALATE: err=%v rep=%+v", err, rep)
+		}
+	})
+
+	t.Run("does_not_cancel_third_seat_on_3_of_3_2_fail", func(t *testing.T) {
+		t.Parallel()
+		repo, wt, home := setupPanelTestRepo(t, "feat-panel-3of3-no-cancel")
+		var seat3SawCancel atomic.Bool
+		rep, err := Gate(context.Background(), GateOptions{
+			Dir: repo, Target: wt, Home: home, Lease: []string{"pkg/**"},
+			Judge: "Mul ok", JudgePanel: true, PanelConsensus: ConsensusThreeOfThree,
+			PanelResolver: mockPanelResolver(),
+			JudgeRunner: func(reqCtx context.Context, req JudgeRequest) (JudgeResult, error) {
+				if req.Seat == 3 {
+					select {
+					case <-reqCtx.Done():
+						seat3SawCancel.Store(true)
+						return JudgeResult{}, reqCtx.Err()
+					case <-time.After(40 * time.Millisecond):
+						return JudgeResult{Verdict: "PASS", Reason: "disagree"}, nil
+					}
+				}
+				return JudgeResult{Verdict: "FAIL", Reason: "bug"}, nil
+			},
+		})
+		if seat3SawCancel.Load() {
+			t.Fatalf("seat 3 must not be canceled on 2 FAIL under 3/3 consensus")
+		}
+		if !errors.Is(err, ErrFailed) || rep.JudgeVerdict != "ESCALATE" || rep.JudgePanel.Tries != MaxPanelTries {
+			t.Fatalf("3/3 2-FAIL 1-PASS must retry and ESCALATE, err=%v rep=%+v", err, rep)
+		}
+	})
 }
