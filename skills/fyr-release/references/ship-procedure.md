@@ -4,11 +4,19 @@ Reference for `skills/fyr-release/SKILL.md` Step 6.
 
 ## NO-SHIP handling
 
-Stop immediately, report blocking findings and the gate report record ID/path, and never override NO-SHIP. Any pre-gate Step 1 commit stays on the branch — name its SHA in the report so the operator can amend or drop it. The follow-up task resolving blocking findings appends `## Outcome` (`fixed`, `rebutted` per `/fyr-review` Step 4, or `left`, one line per finding) in the same commit as the fix.
+Stop immediately, report blocking findings and the gate report record ID/path, and never override NO-SHIP. Any pre-gate Step 1 commit stays on the branch — name its SHA in the report so the operator can amend or drop it. The follow-up task resolving blocking findings runs a mandatory sibling-site sweep for every fixed defect, appends `## Outcome` (`fixed` with commit/`file:line` and sibling-site sweep result, `rebutted` per `/fyr-review` Step 4, `left: accepted (no backlog)` for low nits, or `left: operator — <choice>`, one line per finding) in the same commit as the fix, and re-gates via delta-only Round 2 (`verification-and-gates.md`).
 
 ## Pre-tag checks on SHIP
 
-- **Non-blocking findings:** Decide every low/advisory finding explicitly in the gate report — either fix now (which invalidates prior verification and requires re-running it) or accept with reason (`left: operator` for low findings that would add new flags/refusals/operator steps, queued as dated rows in `TODO.md` `## Backlog` and summarized in handoff `Next Steps` per `ADR-541`). Never ship a known defect silently.
+- **3-bucket review triage (`ADR-551`):** Classify every release-gate finding explicitly in the gate report — never ship a known defect silently and never auto-queue `low nit` findings to `TODO.md`:
+
+  | Bucket | Criteria | Action | Record / `TODO.md` routing |
+  |---|---|---|---|
+  | `defect` | High/medium bug, broken contract, or security issue | Fix in-plan/pre-tag (invalidates prior verification -> re-run) + mandatory sibling-site sweep (`fyr search` / `fyr search --refs` across matching sites/helpers) | Record `fixed` and sibling-site sweep result in `## Outcome` |
+  | `actionable doc` | Stale flag, broken link, or drifted symbol/line citation | Fix in closeout using `path:start-end (Symbol)` citations (`fyr check` verifies symbol spans) | Record `fixed` in `## Outcome`; do not spill into post-release backlog |
+  | `low nit` | Trivial/speculative hygiene, style, or non-blocking polish | Explicitly accept in the review record — never auto-queue to `TODO.md` | Mark `left: accepted (no backlog)` in the review record (`## Outcome`) |
+
+  Only genuine `left: operator` product/architecture decisions (or low findings that would add new flags, refusals, or operator steps; `ADR-541`) enter `TODO.md` `## Backlog` as dated rows and handoff `Next Steps`.
 - **Bridge check:** If the previous release was a bridge release (per its notes, release entry, or an ADR) and installations only jump to latest, ask in the operator's own turn whether every deployment has crossed the bridge; stop before committing or tagging without a `yes`. Unattended runs never tag past a bridge.
 
 ## Release commit, tag, push, artifacts, and deploy

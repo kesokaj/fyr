@@ -2,6 +2,18 @@
 
 Reference for `skills/fyr-review/SKILL.md` Steps 4–5. Load on `--fix`, Round 2, or when acting on findings (`rebutted`/`## Outcome`).
 
+## 3-bucket review triage (`ADR-551`)
+
+Classify every finding into one of three buckets before acting or writing `## Outcome`:
+
+| Bucket | Criteria | Action | `## Outcome` / `TODO.md` routing |
+|---|---|---|---|
+| `defect` | High/medium bug, broken contract, or security issue | Fix in-plan/pre-tag + mandatory **sibling-site sweep** (`fyr search` / `fyr search --refs` across matching call sites, sister helpers, and mirrored scripts) | Record `fixed` (`commit`/`file:line`) + sibling-site sweep result in `## Outcome` |
+| `actionable doc` | Stale flag, broken link, or drifted symbol/line citation | Fix in closeout using `path:start-end (Symbol)` citations (`fyr check` verifies symbol spans) | Record `fixed` in `## Outcome`; do not spill into `TODO.md` |
+| `low nit` | Trivial/speculative hygiene, style, or non-blocking polish | Explicitly accept in the review record — never auto-queue to `TODO.md` | Mark `left: accepted (no backlog)` in the review record (`## Outcome`) |
+
+Only genuine `left: operator — <choice>` product/architecture decisions (including low findings whose fix adds a flag, refusal, or operator step) enter `TODO.md` `## Backlog` (and handoff `Next Steps`). Never auto-queue `low nit` findings to `TODO.md`.
+
 ## Rounds, settled findings, and escalation (Step 4)
 
 - **Settled findings (Round 2):** Pass only already-settled findings (prior-round verified fixes, accepted `left` dispositions, or contested `rebutted` items) in a `Settled findings:` list when dispatching Round 2 — **exclude unverified current-round `fixed` items** so Round 2 verifies them. Settled findings are never re-raised.
@@ -13,7 +25,7 @@ Reference for `skills/fyr-review/SKILL.md` Steps 4–5. Load on `--fix`, Round 2
 - **Record shapes:**
   - Single lens (`--code --docs` alone or `--judge` alone) without `--fix`: store the agent's single draft directly as the `review` record.
   - Multi-lens or `--fix`: store a merged `review` record drafted in `.agents/scratch/` (`fyr record add review --title "Review — <scope> (merged)" --body-file <draft>`): `FAIL` first, one verdict per lens, findings with severity + confidence (collapsing same `file:line` hits from multiple lenses into one row), links to every draft, and `Not checked`.
-  - **`## Outcome`:** When acted on, the main agent appends `## Outcome` (`fyr record get <ID> --out <scratch>`, append, `fyr record edit <ID> --body-file <scratch>`): one line per finding (`fixed` with commit/`file:line`; `rebutted` with checkable `file:line`/ADR/`AGENTS.md`/user-quote; or `left` with owner) in the same commit as the fix (include `fyr search --refs <path>` for `documentation` handoffs). Reviewers never amend stored reports.
+  - **`## Outcome`:** When acted on, the main agent appends `## Outcome` (`fyr record get <ID> --out <scratch>`, append, `fyr record edit <ID> --body-file <scratch>`): one line per finding (`fixed` with commit/`file:line` plus mandatory sibling-site sweep result for defects; `rebutted` with checkable `file:line`/ADR/`AGENTS.md`/user-quote; `left: accepted (no backlog)` for low nits; or `left: operator — <choice>` for genuine product/architecture choices) in the same commit as the fix (include `fyr search --refs <path>` for `documentation` handoffs). Reviewers never amend stored reports.
 
 ## `--fix` round mechanics (Step 5)
 
