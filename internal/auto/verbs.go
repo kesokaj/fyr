@@ -52,6 +52,7 @@ type Options struct {
 	// TestRO, TestRW and TestUnconfined let tests expose stub paths to Landlock.
 	TestRO, TestRW []string
 	TestUnconfined bool
+	timerLookPath  func(string) (string, error)
 	// Apply squashes an applied class's PASS branch onto the checkout (Phase 4); nil runs the apply step.
 	Apply func(root, branch, class string) (bool, error)
 	// TestRunner runs one `# auto: test` command in the apply worktree; nil runs runMarkedTest.
@@ -192,7 +193,11 @@ func prepareOn(o Options, r Request) (Config, error) {
 	if err := ValidConversationIdle(c.ConversationIdle); err != nil {
 		return Config{}, &ExitError{2, "fyr auto on: " + err.Error()}
 	}
-	if err := unit.Check(o.Home, o.path(), o.goos()); err != nil {
+	tm := unit
+	if o.timerLookPath != nil {
+		tm.LookPath = o.timerLookPath
+	}
+	if err := tm.Check(o.Home, o.path(), o.goos()); err != nil {
 		if o.DryRun {
 			return Config{}, &ExitError{2, err.Error()}
 		}

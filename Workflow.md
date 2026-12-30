@@ -125,7 +125,7 @@ flowchart LR
 4. **Judge across families:** Give a cross-family judge only the diff and test output. Route defect packets back to the same worker for at most `2` rounds.
    - **Single judge (`--judge`):** Passes one criterion (`fyr gate --judge` or `fyr land --judge`) to one confined sandbox.
    - **3-sandbox panel (`--judge-panel`):** Adds `--panel-consensus 2/3|3/3` (`2/3` default) and optional `--judge-models m1,m2,m3`.
-   - **Cap & escalation:** Caps at `MaxPanelTries = 2` (`max 2 tries`), sharing fenced peer rationales on try `2`. Any `denied_actions` vetoes `PASS` across both `2/3` and `3/3`. Unresolved splits fail closed (`ESCALATE`), write a `0600` dissent artifact under `.agents/scratch/agents/`, and halt `workflows/phase_loop.py`.
+   - **Cap & escalation:** Caps at `MaxPanelTries = 2` (`max 2 tries`), sharing fenced peer rationales on try `2`. Any `denied_actions` vetoes `PASS` across both `2/3` and `3/3`; under `2/3`, two `FAIL` verdicts early-cancel the third seat (`CANCELED`, omitted from `panel_seat` rows) while two `PASS` verdicts wait for all three seats. Unresolved splits fail closed (`ESCALATE`), write a `0600` dissent artifact under `.agents/scratch/agents/`, and halt `workflows/phase_loop.py`.
 5. **Land sequentially and audit:** Run `fyr land` one branch at a time. Each land squash-verifies in a detached worktree, fast-forwards `main`, deletes the branch, and refreshes `verify.stamp`. Finish with `fyr metrics ingest` and `fyr metrics trajectory`.
 
 ### 4.3 Bugs and releases

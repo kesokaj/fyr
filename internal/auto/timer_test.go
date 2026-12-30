@@ -135,11 +135,13 @@ func TestAutoTimerRefusalNamesAuto(t *testing.T) {
 	if err := os.WriteFile(service, []byte("edited by hand\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	err := unit.Check(home, "/p", "linux")
+	tm := unit
+	tm.LookPath = func(file string) (string, error) { return "/fake/" + file, nil }
+	err := tm.Check(home, "/p", "linux")
 	if err == nil || !strings.Contains(err.Error(), "fyr auto on:") || !strings.Contains(err.Error(), "fyr auto off") || strings.Contains(err.Error(), "dream") {
 		t.Errorf("refusal: %v", err)
 	}
-	if err := unit.Check(t.TempDir(), "/p", "linux"); err == nil || !strings.Contains(err.Error(), "fyr auto on: no binary at") {
+	if err := tm.Check(t.TempDir(), "/p", "linux"); err == nil || !strings.Contains(err.Error(), "fyr auto on: no binary at") {
 		t.Errorf("no binary: %v", err)
 	}
 }

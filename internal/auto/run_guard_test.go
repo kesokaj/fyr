@@ -393,12 +393,13 @@ func TestAutoPortsReadablePathParallelSeam(t *testing.T) {
 
 	t.Run("concurrent-options-path-isolation-and-fallback", func(t *testing.T) {
 		t.Parallel()
+		fakeLook := func(file string) (string, error) { return "/fake/" + file, nil }
 
 		t.Run("valid-custom-path", func(t *testing.T) {
 			t.Parallel()
 			home := homeWithBinary(t)
 			var out bytes.Buffer
-			o := Options{Home: home, Out: &out, GOOS: "linux", Path: "/custom/a:/custom/b", DryRun: true}
+			o := Options{Home: home, Out: &out, GOOS: "linux", Path: "/custom/a:/custom/b", DryRun: true, timerLookPath: fakeLook}
 			if got := o.path(); got != "/custom/a:/custom/b" {
 				t.Fatalf("o.path() = %q, want %q", got, "/custom/a:/custom/b")
 			}
@@ -411,12 +412,13 @@ func TestAutoPortsReadablePathParallelSeam(t *testing.T) {
 			t.Parallel()
 			home := homeWithBinary(t)
 			var out bytes.Buffer
-			o := Options{Home: home, Out: &out, GOOS: "linux", Path: `/bad"quote`, DryRun: true}
+			o := Options{Home: home, Out: &out, GOOS: "linux", Path: `/bad"quote`, DryRun: true, timerLookPath: fakeLook}
 			if got := o.path(); got != `/bad"quote` {
 				t.Fatalf("o.path() = %q, want %q", got, `/bad"quote`)
 			}
-			if err := On(o, Request{}); exit(err) != 2 {
-				t.Fatalf("On dry-run with quoted Options.Path = %v (exit %d), want exit 2", err, exit(err))
+			err := On(o, Request{})
+			if exit(err) != 2 || err == nil || strings.Contains(err.Error(), "no systemctl") {
+				t.Fatalf("On dry-run with quoted Options.Path = %v (exit %d), want exit 2 PATH refusal", err, exit(err))
 			}
 		})
 
