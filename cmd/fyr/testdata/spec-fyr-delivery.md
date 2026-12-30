@@ -18,11 +18,11 @@ Experience stays on each machine in `~/.config/fyr/`. Five outbound flows leave 
 
 ## Where things stand
 
-**Built and shipped** at newest tag v12.0.1, `cmd/fyr` ships 37 action verbs plus `help`: `install`, `update`, `status`, `diff`, `uninstall`, `list`, `render`, `adopt`, `record`, `memory`, `state`, `resume`, `search`, `ast`, `vet`, `hook`, `index`, `graph`, `dream`, `auto`, `conversations`, `continue`, `gc`, `metrics`, `report`, `models`, `eval`, `verify`, `gate`, `land`, `close`, `checkpoint`, `check`, `check-intent`, `git-check`, `watch`, and `version`.
+**Built and shipped** at newest tag v12.1.0, `cmd/fyr` ships 37 action verbs plus `help`: `install`, `update`, `status`, `diff`, `uninstall`, `list`, `render`, `adopt`, `record`, `memory`, `state`, `resume`, `search`, `ast`, `vet`, `hook`, `index`, `graph`, `dream`, `auto`, `conversations`, `continue`, `gc`, `metrics`, `report`, `models`, `eval`, `verify`, `gate`, `land`, `close`, `checkpoint`, `check`, `check-intent`, `git-check`, `watch`, and `version`.
 
 ## Interfaces
 
-Primary code surfaces: `embed.go`, `cmd/fyr/ctx_verbs.go`, `cmd/fyr/realhome_guard.go`, `internal/harness/apply.go`, `internal/gate/gate.go`, `internal/state/export.go`, `internal/state/import.go`.
+Primary code surfaces: `embed.go`, `cmd/fyr/ctx_verbs.go`, `cmd/fyr/realhome_guard.go`, `internal/harness/apply.go`, `internal/gate/gate.go`, `internal/gate/verify.go`, `internal/gate/land_wave.go`, `internal/gate/land_wave_manifest.go`, `internal/state/export.go`, `internal/state/import.go`.
 
 ```text
 fyr install [--repo DIR] [--home DIR] [--dry-run] [--json]
@@ -33,6 +33,7 @@ fyr uninstall [--home DIR] [--dry-run] [--json]
 fyr verify [--if-fresh] [--test CMD] [--json]
 fyr gate [--base REF] [--judge PROMPT [--judge-panel [--panel-consensus 2/3|3/3] [--judge-models M1,M2,M3]]] [REF]
 fyr land [--judge PROMPT [--judge-panel [--panel-consensus 2/3|3/3] [--judge-models M1,M2,M3]]] BRANCH
+fyr land --wave-file FILE [--test CMD] [--timeout D] [--json]
 fyr close --id ID --title TITLE --body-file FILE
 fyr state export|import ...
 ```
@@ -45,6 +46,8 @@ fyr state export|import ...
 | Release artifacts | `fyr-linux-amd64`, `fyr-darwin-arm64`, `fyr-linux-arm64`, `fyr-vX.Y.Z.zip`, unsigned `SHA256SUMS` |
 | `fyr close` | Verifies `.agents/scratch/verify.stamp`, stores the closing handoff, syncs fenced `DREAM.md` proposals, and appends the closing entry to `brain.db` `activity_log` without creating `LOG.md` (`ADR-549`) |
 | `judge-panel` | Opt-in 3-sandbox confined judge panel (`ADR-001`, `ADR-002`): `2/3` default or `3/3` consensus, hard cap `<= 2` tries with anonymized fenced peer rationales on retry round 2, distinct explicit `--judge-models`, `denied_actions` PASS veto + sanitized reasons, fail-closed `ESCALATE` + `0600` `O_NOFOLLOW` dissent artifact under `.agents/scratch/agents/` |
+| `fyr verify` concurrency | Caps Go test concurrency automatically (`-p <N>` with `FYR_VERIFY_TEST_P` override in `[1..64]` plus intra-package `-parallel <M>`) while leaving `GOMAXPROCS` unthrottled (`ADR-551`) |
+| `fyr land --wave-file` | Multi-stack Wave-Staging Integration Branch (`ADR-551`): reads `os.OpenRoot`-confined JSON wave manifest (`<= 256 KiB`, disjoint leases), stages slices in `.agents/scratch/land-wt` with fast per-slice verification, runs one authoritative full `Verify`, fast-forwards `main` once + deletes landed branches, or leaves `main` untouched and bisects `bisectedBranch` on failure; rejects combining `--wave-file` with `<branch>`/`--lease`/`--lease-file`/`--message`/`--judge`/`--judge-panel` (exit `2`) |
 
 ## Compatibility
 
@@ -66,6 +69,8 @@ Additive flags and new harness files prune cleanly via `~/.config/fyr/state.json
 | Skill/agent lint fails (unknown tool, empty/missing `tools:` / `tools: []` per `BUG-008`, `> 140`-char description, disallowed key) | Exit `1` before writing `~/.gemini/config/` | no | Fix offending frontmatter or `knownTools` mismatch and rerun |
 | Embedded tree disagrees with git-tracked files | `TestEmbedHoldsOnlyTrackedFiles` fails | no | Remove untracked/ignored files under embedded dirs before building |
 | `fyr gate --judge` / `--judge-panel` diff exceeds `96 KiB` | `readGateJudgeDiff` refuses at preflight before model resolution or sandbox launch | no | Narrow the diff range or split into smaller slices before re-running |
+| `fyr land --wave-file` manifest invalid (symlink, traversal, `> 256 KiB`, overlapping leases) or conflicting flags | Exit `2` refusal before mutating worktrees or `main` | no | Fix manifest path/entries or drop incompatible single-branch flags |
+| `fyr land --wave-file` final `Verify` fails | Exit `1`; `main` untouched and `bisectedBranch` identifies the failing slice | yes | Fix or exclude `bisectedBranch` and re-land remaining `ready_branches` |
 
 ## Non-goals
 
@@ -74,8 +79,8 @@ Additive flags and new harness files prune cleanly via `~/.config/fyr/state.json
 ## Verification
 
 - `cmd/fyr/delivery_test.go`: `TestDeliverySpecCurrent`, `TestDeliverySpecBounded`, `TestNewestVersion`
-- `cmd/fyr/flags_test.go`, `cmd/fyr/verb_gate_test.go`: `TestOneRepositoryName`, `TestReorder`, `TestVerbRefusesAnotherVerbsFlag`, `TestCloseWritesLogAndSyncsTodo`
+- `cmd/fyr/flags_test.go`, `cmd/fyr/verb_gate_test.go`, `cmd/fyr/verb_land_wave_test.go`: `TestOneRepositoryName`, `TestReorder`, `TestVerbRefusesAnotherVerbsFlag`, `TestCloseWritesLogAndSyncsTodo`, `TestVerbLandWaveHappyPath`, `TestVerbLandWaveInvalidFlags`, `TestVerbLandWaveManifestRefusal`, `TestVerbLandWaveVerifyFailureBisect`
 - `internal/harness`: `TestInstallStatusResyncUninstall`, `TestUninstallKeepsModelsPolicy`, `TestLintPermissionKeysByKind`
-- `internal/gate`: `TestVerifyHappyAndMustFail`, `TestVerifyGoWorkSafeTestCmdAndNonGoDigest`, `TestGateChecksAndMustFail`, `TestLandAndCloseE2E`, `TestGateJudgeOversizedDiffPreflight`, `TestGateJudgeOversizedDiffRefusesBeforeModelResolution`, `TestJudgePanelRefusesOversizedDiffBeforeModelResolution`
+- `internal/gate`: `TestVerifyHappyAndMustFail`, `TestVerifyTestParallelism`, `TestVerifyGoWorkSafeTestCmdAndNonGoDigest`, `TestGateChecksAndMustFail`, `TestLandAndCloseE2E`, `TestLoadWaveManifest`, `TestLoadWaveManifestSecurityAndSymlinkRoot`, `TestLandWaveGoHappyPath`, `TestLandWaveNonGoHappyPath`, `TestLandWavePerSliceGateFailureLeavesMainUntouched`, `TestLandWaveFinalVerifyFailureBisectsOffendingSlice`, `TestLandWaveMidRunMainMutationRefused`, `TestLandWaveBranchOnlyIgnoresShadowDir`, `TestGateJudgeOversizedDiffPreflight`, `TestGateJudgeOversizedDiffRefusesBeforeModelResolution`, `TestJudgePanelRefusesOversizedDiffBeforeModelResolution`
 - `internal/state`: `TestExportDefaultExcludesMemoryAndWritesAtomic0600Manifest`, `TestStateSIMRoundTrip`, `TestStateCLIRejectsCorruptZipSlipAndFutureSchema`
 - Root package: `TestEmbedHoldsOnlyTrackedFiles`, `TestHarnessMap`
