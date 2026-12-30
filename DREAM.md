@@ -6,6 +6,8 @@
 ## Auto / Proposals
 
 <!-- fyr:auto-proposals:start -->
+- 2026-12-30 · [harness/skill] skills/review-standards/SKILL.md (a6d791a5…) (PROPOSAL-2026-12-30-0301-dream-harness-skills-review-standards-skill-md-a)
+- 2026-12-30 · [harness/procedure] Pin local directory traversals with os.OpenRoot and harden lockfile flock/PID checks (PROPOSAL-2026-12-30-0301-dream-harness-pin-local-directory-traversals-wit)
 - 2026-12-30 · [harness/rule] Use POSIX noclobber lock files instead of bare mkdir spinlocks in shell scripts (PROPOSAL-2026-12-30-0207-dream-harness-use-posix-noclobber-lock-files-ins)
 - 2026-12-30 · [project/memory] Ubuntu 26.04 uutils mkdir breaks concurrent shell directory locks (PROPOSAL-2026-12-30-0104-dream-project-ubuntu-26-04-uutils-mkdir-breaks-c)
 - 2026-12-30 · [project/proposal] Fix shadowed prompt-grant test assertion and fail closed on zero-match test filters (PROPOSAL-2026-12-30-0012-auto-project-fix-shadowed-prompt-grant-test-asse)
