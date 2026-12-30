@@ -1,0 +1,427 @@
+package gate
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestLoadWaveManifest(t *testing.T) {
+	t.Parallel()
+
+	t.Run("valid array manifest", func(t *testing.T) {
+		t.Parallel()
+		root := t.TempDir()
+		raw := `[
+			{"branch":"work/slice-a","message":"squash: slice a","lease":["internal/gate/land_*.go"],"maxFiles":5,"maxLines":200},
+			{"branch":"work/slice-b","lease":["internal/gate/verify_*.go","internal/gate/*.md"]}
+		]`
+		writeFile(t, filepath.Join(root, ".agents", "scratch", "wave.json"), raw)
+
+		entries, err := LoadWaveManifest(root, ".agents/scratch/wave.json")
+		if err != nil {
+			t.Fatalf("LoadWaveManifest valid failed: %v", err)
+		}
+		if len(entries) != 2 || entries[0].Branch != "work/slice-a" || entries[1].Branch != "work/slice-b" {
+			t.Fatalf("unexpected entries: %+v", entries)
+		}
+		if entries[0].Message != "squash: slice a" || entries[0].MaxFiles != 5 || entries[0].MaxLines != 200 {
+			t.Fatalf("unexpected entry[0] fields: %+v", entries[0])
+		}
+	})
+
+	t.Run("valid object manifest", func(t *testing.T) {
+		t.Parallel()
+		root := t.TempDir()
+		writeFile(t, filepath.Join(root, "wave.json"), `{"entries":[{"branch":"work/a","lease":["a/"]},{"branch":"work/b","lease":["b/"]}]}`)
+		entries, err := LoadWaveManifest(root, "wave.json")
+		if err != nil {
+			t.Fatalf("LoadWaveManifest object failed: %v", err)
+		}
+		if len(entries) != 2 {
+			t.Fatalf("got %d entries, want 2", len(entries))
+		}
+	})
+
+	t.Run("refuses symlink manifest and symlink parent dir", func(t *testing.T) {
+		t.Parallel()
+		root := t.TempDir()
+		realPath := filepath.Join(root, "real.json")
+		writeFile(t, realPath, `[{"branch":"work/a","lease":["a.go"]}]`)
+		linkPath := filepath.Join(root, "link.json")
+		if err := os.Symlink(realPath, linkPath); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := LoadWaveManifest(root, "link.json"); !errors.Is(err, ErrRefused) {
+			t.Fatalf("symlink file: got %v, want ErrRefused", err)
+		}
+
+		realDir := filepath.Join(root, "realdir")
+		writeFile(t, filepath.Join(realDir, "wave.json"), `[{"branch":"work/a"}]`)
+		linkDir := filepath.Join(root, "linkdir")
+		if err := os.Symlink(realDir, linkDir); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := LoadWaveManifest(root, "linkdir/wave.json"); !errors.Is(err, ErrRefused) {
+			t.Fatalf("symlink parent dir: got %v, want ErrRefused", err)
+		}
+	})
+
+	t.Run("refuses dotdot traversal and out-of-root absolute paths", func(t *testing.T) {
+		t.Parallel()
+		outer := t.TempDir()
+		root := filepath.Join(outer, "repo")
+		writeFile(t, filepath.Join(outer, "escape.json"), `[{"branch":"work/a"}]`)
+		writeFile(t, filepath.Join(root, "wave.json"), `[{"branch":"work/a"}]`)
+
+		for _, bad := range []string{"../escape.json", "sub/../wave.json", filepath.Join(outer, "escape.json")} {
+			if _, err := LoadWaveManifest(root, bad); !errors.Is(err, ErrRefused) {
+				t.Fatalf("path %q: got %v, want ErrRefused", bad, err)
+			}
+		}
+	})
+
+	t.Run("refuses manifest exceeding 256 KiB", func(t *testing.T) {
+		t.Parallel()
+		root := t.TempDir()
+		big := make([]byte, (256<<10)+1)
+		for i := range big {
+			big[i] = ' '
+		}
+		if err := os.WriteFile(filepath.Join(root, "big.json"), big, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := LoadWaveManifest(root, "big.json"); !errors.Is(err, ErrRefused) {
+			t.Fatalf("oversize manifest: got %v, want ErrRefused", err)
+		}
+	})
+
+	t.Run("refuses empty list and duplicate branches", func(t *testing.T) {
+		t.Parallel()
+		root := t.TempDir()
+		writeFile(t, filepath.Join(root, "empty.json"), `[]`)
+		if _, err := LoadWaveManifest(root, "empty.json"); !errors.Is(err, ErrRefused) {
+			t.Fatalf("empty list: got %v, want ErrRefused", err)
+		}
+		writeFile(t, filepath.Join(root, "dup.json"), `[{"branch":"work/a","lease":["a.go"]},{"branch":"work/a","lease":["b.go"]}]`)
+		if _, err := LoadWaveManifest(root, "dup.json"); !errors.Is(err, ErrRefused) {
+			t.Fatalf("duplicate branch: got %v, want ErrRefused", err)
+		}
+	})
+
+	t.Run("refuses invalid branch refs", func(t *testing.T) {
+		t.Parallel()
+		root := t.TempDir()
+		badBranches := []string{"", "-bad", "a..b", "a b", "HEAD", "a.lock", "a@{1}", "a:b", "/a", "a/", "a//b", ".hidden"}
+		for _, br := range badBranches {
+			data, _ := json.Marshal([]WaveEntry{{Branch: br}})
+			writeFile(t, filepath.Join(root, "bad.json"), string(data))
+			if _, err := LoadWaveManifest(root, "bad.json"); !errors.Is(err, ErrRefused) {
+				t.Fatalf("branch %q: got %v, want ErrRefused", br, err)
+			}
+		}
+	})
+
+	t.Run("refuses pairwise-overlapping leases", func(t *testing.T) {
+		t.Parallel()
+		root := t.TempDir()
+		cases := []struct {
+			name string
+			l1   []string
+			l2   []string
+		}{
+			{"identical file", []string{"a.go"}, []string{"a.go"}},
+			{"dir prefix and file", []string{"internal/gate/"}, []string{"internal/gate/land.go"}},
+			{"recursive glob and file", []string{"internal/**"}, []string{"internal/gate/land.go"}},
+			{"overlapping globs", []string{"internal/gate/*.go"}, []string{"internal/gate/land_*.go"}},
+		}
+		for _, tc := range cases {
+			entries := []WaveEntry{
+				{Branch: "work/a", Lease: tc.l1},
+				{Branch: "work/b", Lease: tc.l2},
+			}
+			data, _ := json.Marshal(entries)
+			writeFile(t, filepath.Join(root, "overlap.json"), string(data))
+			if _, err := LoadWaveManifest(root, "overlap.json"); !errors.Is(err, ErrRefused) {
+				t.Fatalf("%s: got %v, want ErrRefused", tc.name, err)
+			}
+		}
+	})
+}
+
+func makeWaveBranch(t *testing.T, repo, branch string, files map[string]string, commitMsg string) {
+	t.Helper()
+	wt := filepath.Join(t.TempDir(), "wt-"+strings.ReplaceAll(branch, "/", "-"))
+	runGit(t, repo, "worktree", "add", "-b", branch, wt, "main")
+	for rel, body := range files {
+		writeFile(t, filepath.Join(wt, filepath.FromSlash(rel)), body)
+	}
+	runGit(t, wt, "add", ".")
+	runGit(t, wt, "commit", "-m", commitMsg)
+	runGit(t, repo, "worktree", "remove", wt)
+}
+
+func branchExists(repo, branch string) bool {
+	return exec.Command("git", "-C", repo, "show-ref", "--verify", "--quiet", "refs/heads/"+branch).Run() == nil
+}
+
+func initWaveNonGoRepo(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	runGit(t, dir, "init", "-b", "main")
+	runGit(t, dir, "config", "user.name", "Test Operator")
+	runGit(t, dir, "config", "user.email", "test@example.com")
+	writeFile(t, filepath.Join(dir, "README.md"), "# Non-Go Repo\n")
+	writeFile(t, filepath.Join(dir, "check.sh"), "#!/bin/sh\ntest -f a.txt && test -f b.txt\n")
+	runGit(t, dir, "add", ".")
+	runGit(t, dir, "commit", "-m", "initial non-go commit")
+	return dir
+}
+
+func TestLandWaveGoHappyPath(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	repo := initTestGoRepo(t)
+	home := t.TempDir()
+	baseHead := runGit(t, repo, "rev-parse", "HEAD")
+
+	makeWaveBranch(t, repo, "work/slice-a", map[string]string{
+		"pkg/a/a.go":      "package a\n\nfunc One() int { return 1 }\n",
+		"pkg/a/a_test.go": "package a\n\nimport \"testing\"\n\nfunc TestOne(t *testing.T) {\n\tif One() != 1 {\n\t\tt.Fatal(\"bad\")\n\t}\n}\n",
+	}, "add pkg/a")
+	makeWaveBranch(t, repo, "work/slice-b", map[string]string{
+		"pkg/b/b.go":      "package b\n\nfunc Two() int { return 2 }\n",
+		"pkg/b/b_test.go": "package b\n\nimport \"testing\"\n\nfunc TestTwo(t *testing.T) {\n\tif Two() != 2 {\n\t\tt.Fatal(\"bad\")\n\t}\n}\n",
+	}, "add pkg/b")
+
+	rep, err := LandWave(ctx, LandWaveOptions{
+		Dir:  repo,
+		Home: home,
+		Entries: []WaveEntry{
+			{Branch: "work/slice-a", Message: "feat: add pkg/a", Lease: []string{"pkg/a/"}},
+			{Branch: "work/slice-b", Message: "feat: add pkg/b", Lease: []string{"pkg/b/"}},
+		},
+	})
+	if err != nil {
+		t.Fatalf("LandWave Go happy failed: %v\nreport=%+v", err, rep)
+	}
+	if !rep.OK || rep.Target != "main" || rep.LandCommit == "" || rep.BisectedBranch != "" {
+		t.Fatalf("unexpected report: %+v", rep)
+	}
+	if len(rep.Slices) != 2 || !rep.Slices[0].OK || !rep.Slices[1].OK {
+		t.Fatalf("unexpected slices: %+v", rep.Slices)
+	}
+	if rep.FinalVerify == nil || !rep.FinalVerify.OK {
+		t.Fatalf("expected passing FinalVerify, got %+v", rep.FinalVerify)
+	}
+	if got := runGit(t, repo, "rev-parse", "HEAD"); got != rep.LandCommit || got == baseHead {
+		t.Fatalf("main HEAD = %q, want %q (base=%q)", got, rep.LandCommit, baseHead)
+	}
+	if count := runGit(t, repo, "rev-list", "--count", baseHead+"..HEAD"); count != "2" {
+		t.Fatalf("commits landed on main = %s, want 2", count)
+	}
+	for _, br := range []string{"work/slice-a", "work/slice-b"} {
+		if branchExists(repo, br) {
+			t.Fatalf("branch %s should have been deleted", br)
+		}
+	}
+	st, err := ReadStamp(repo)
+	if err != nil || !st.OK || st.Head != rep.LandCommit {
+		t.Fatalf("verify.stamp mismatch: st=%+v err=%v", st, err)
+	}
+	if _, err := os.Stat(filepath.Join(repo, ".agents", "scratch", "land-wt")); err != nil {
+		t.Fatalf("expected persistent land-wt to exist: %v", err)
+	}
+}
+
+func TestLandWaveNonGoHappyPath(t *testing.T) {
+	ctx := context.Background()
+	repo := initWaveNonGoRepo(t)
+	home := t.TempDir()
+	baseHead := runGit(t, repo, "rev-parse", "HEAD")
+
+	makeWaveBranch(t, repo, "work/doc-a", map[string]string{"a.txt": "alpha\n"}, "add a.txt")
+	makeWaveBranch(t, repo, "work/doc-b", map[string]string{"b.txt": "beta\n"}, "add b.txt")
+
+	// Poison go and gofmt on PATH to prove non-Go wave landing never invokes Go toolchain.
+	poisonBin := filepath.Join(t.TempDir(), "poison-go")
+	if err := os.MkdirAll(poisonBin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, bin := range []string{"go", "gofmt"} {
+		if err := os.WriteFile(filepath.Join(poisonBin, bin), []byte("#!/bin/sh\necho 'forbidden go toolchain call' >&2\nexit 99\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", poisonBin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	rep, err := LandWave(ctx, LandWaveOptions{
+		Dir:     repo,
+		Home:    home,
+		TestCmd: "sh check.sh",
+		Entries: []WaveEntry{
+			{Branch: "work/doc-a", Lease: []string{"a.txt"}},
+			{Branch: "work/doc-b", Lease: []string{"b.txt"}},
+		},
+	})
+	if err != nil {
+		t.Fatalf("LandWave non-Go happy failed: %v\nreport=%+v", err, rep)
+	}
+	if !rep.OK || rep.FinalVerify == nil || !rep.FinalVerify.OK {
+		t.Fatalf("unexpected non-Go report: %+v", rep)
+	}
+	if got := runGit(t, repo, "rev-parse", "HEAD"); got != rep.LandCommit || got == baseHead {
+		t.Fatalf("main HEAD = %q, want %q", got, rep.LandCommit)
+	}
+	if _, err := os.Stat(filepath.Join(repo, "a.txt")); err != nil {
+		t.Fatalf("missing a.txt on main: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(repo, "b.txt")); err != nil {
+		t.Fatalf("missing b.txt on main: %v", err)
+	}
+	for _, br := range []string{"work/doc-a", "work/doc-b"} {
+		if branchExists(repo, br) {
+			t.Fatalf("branch %s should have been deleted", br)
+		}
+	}
+}
+
+func TestLandWavePerSliceGateFailureLeavesMainUntouched(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	repo := initTestGoRepo(t)
+	home := t.TempDir()
+	baseHead := runGit(t, repo, "rev-parse", "HEAD")
+
+	makeWaveBranch(t, repo, "work/ok", map[string]string{
+		"pkg/ok/ok.go": "package ok\n\nfunc OK() bool { return true }\n",
+	}, "add ok")
+	makeWaveBranch(t, repo, "work/out-of-lease", map[string]string{
+		"pkg/unleased/bad.go": "package unleased\n",
+	}, "touch unleased file")
+
+	rep, err := LandWave(ctx, LandWaveOptions{
+		Dir:  repo,
+		Home: home,
+		Entries: []WaveEntry{
+			{Branch: "work/ok", Lease: []string{"pkg/ok/"}},
+			{Branch: "work/out-of-lease", Lease: []string{"pkg/other/"}},
+		},
+	})
+	if !errors.Is(err, ErrFailed) {
+		t.Fatalf("expected ErrFailed on lease violation, got %v", err)
+	}
+	if rep.OK || len(rep.Slices) != 2 || !rep.Slices[0].OK || rep.Slices[1].OK {
+		t.Fatalf("unexpected slices on gate failure: %+v", rep)
+	}
+	if got := runGit(t, repo, "rev-parse", "HEAD"); got != baseHead {
+		t.Fatalf("main HEAD moved on per-slice failure: got %q want %q", got, baseHead)
+	}
+	for _, br := range []string{"work/ok", "work/out-of-lease"} {
+		if !branchExists(repo, br) {
+			t.Fatalf("branch %s must be preserved on failure", br)
+		}
+	}
+}
+
+func TestLandWaveFinalVerifyFailureBisectsOffendingSlice(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	repo := initTestGoRepo(t)
+	home := t.TempDir()
+
+	// Seed pkg/b and cmd/fyr (which imports pkg/b and asserts b.Val() == 42).
+	// Per-slice fast verify excludes cmd/fyr as a direct dependent, so slice 1
+	// passes fast verify but breaks final authoritative Verify (`go test -race ./...`).
+	writeFile(t, filepath.Join(repo, "pkg", "b", "b.go"), "package b\n\nfunc Val() int { return 42 }\n")
+	writeFile(t, filepath.Join(repo, "pkg", "b", "b_test.go"), "package b\n\nimport \"testing\"\n\nfunc TestVal(t *testing.T) {\n\tif Val() != 42 {\n\t\tt.Fatal(\"bad\")\n\t}\n}\n")
+	writeFile(t, filepath.Join(repo, "cmd", "fyr", "main.go"), "package main\n\nimport \"example.com/testmod/pkg/b\"\n\nfunc ReadVal() int {\n\treturn b.Val()\n}\n\nfunc main() {}\n")
+	writeFile(t, filepath.Join(repo, "cmd", "fyr", "main_test.go"), "package main\n\nimport \"testing\"\n\nfunc TestReadVal(t *testing.T) {\n\tif ReadVal() != 42 {\n\t\tt.Fatalf(\"got %d, want 42\", ReadVal())\n\t}\n}\n")
+	runGit(t, repo, "add", ".")
+	runGit(t, repo, "commit", "-m", "seed pkg/b and cmd/fyr")
+	baseHead := runGit(t, repo, "rev-parse", "HEAD")
+
+	makeWaveBranch(t, repo, "work/s0-good", map[string]string{
+		"pkg/a/a.go": "package a\n\nfunc A() int { return 1 }\n",
+	}, "slice 0 good")
+	makeWaveBranch(t, repo, "work/s1-bad", map[string]string{
+		"pkg/b/b.go":      "package b\n\nfunc Val() int { return 99 }\n",
+		"pkg/b/b_test.go": "package b\n\nimport \"testing\"\n\nfunc TestVal(t *testing.T) {\n\tif Val() != 99 {\n\t\tt.Fatal(\"bad\")\n\t}\n}\n",
+	}, "slice 1 breaks cmd/fyr")
+	makeWaveBranch(t, repo, "work/s2-good", map[string]string{
+		"pkg/c/c.go": "package c\n\nfunc C() int { return 3 }\n",
+	}, "slice 2 good")
+
+	rep, err := LandWave(ctx, LandWaveOptions{
+		Dir:  repo,
+		Home: home,
+		Entries: []WaveEntry{
+			{Branch: "work/s0-good", Lease: []string{"pkg/a/"}},
+			{Branch: "work/s1-bad", Lease: []string{"pkg/b/"}},
+			{Branch: "work/s2-good", Lease: []string{"pkg/c/"}},
+		},
+	})
+	if !errors.Is(err, ErrFailed) {
+		t.Fatalf("expected ErrFailed on final verify failure, got %v", err)
+	}
+	if rep.OK || rep.FinalVerify == nil || rep.FinalVerify.OK {
+		t.Fatalf("unexpected report: %+v", rep)
+	}
+	if rep.BisectedBranch != "work/s1-bad" {
+		t.Fatalf("BisectedBranch = %q, want %q (report=%+v)", rep.BisectedBranch, "work/s1-bad", rep)
+	}
+	if got := runGit(t, repo, "rev-parse", "HEAD"); got != baseHead {
+		t.Fatalf("main HEAD moved on final verify failure: got %q want %q", got, baseHead)
+	}
+	for _, br := range []string{"work/s0-good", "work/s1-bad", "work/s2-good"} {
+		if !branchExists(repo, br) {
+			t.Fatalf("branch %s must be preserved on final verify failure", br)
+		}
+	}
+}
+
+func TestLandWaveMidRunMainMutationRefused(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	repo := initWaveNonGoRepo(t)
+	home := t.TempDir()
+
+	// Script mutates the main checkout while final Verify runs inside land-wt.
+	mutateScript := "#!/bin/sh\necho stray > '" + repo + "/stray.txt'\n"
+	writeFile(t, filepath.Join(repo, "mutate.sh"), mutateScript)
+	runGit(t, repo, "add", "mutate.sh")
+	runGit(t, repo, "commit", "-m", "add mutate script")
+	baseHead := runGit(t, repo, "rev-parse", "HEAD")
+
+	makeWaveBranch(t, repo, "work/m1", map[string]string{"m1.txt": "1\n"}, "add m1")
+	makeWaveBranch(t, repo, "work/m2", map[string]string{"m2.txt": "2\n"}, "add m2")
+
+	rep, err := LandWave(ctx, LandWaveOptions{
+		Dir:     repo,
+		Home:    home,
+		TestCmd: "sh mutate.sh",
+		Entries: []WaveEntry{
+			{Branch: "work/m1", Lease: []string{"m1.txt"}},
+			{Branch: "work/m2", Lease: []string{"m2.txt"}},
+		},
+	})
+	if !errors.Is(err, ErrRefused) {
+		t.Fatalf("expected ErrRefused on mid-run main mutation, got %v (report=%+v)", err, rep)
+	}
+	if rep.OK {
+		t.Fatalf("report must not be OK on mutation refusal: %+v", rep)
+	}
+	if got := runGit(t, repo, "rev-parse", "HEAD"); got != baseHead {
+		t.Fatalf("main HEAD moved despite mid-run mutation: got %q want %q", got, baseHead)
+	}
+	for _, br := range []string{"work/m1", "work/m2"} {
+		if !branchExists(repo, br) {
+			t.Fatalf("branch %s must be preserved on mutation refusal", br)
+		}
+	}
+}

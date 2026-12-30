@@ -121,12 +121,20 @@ func Land(ctx context.Context, opts LandOptions) (LandReport, error) {
 }
 
 func prepareLand(ctx context.Context, opts LandOptions) (landCtx, error) {
-	dir := opts.Dir
-	if dir == "" {
-		dir = "."
-	}
 	if strings.TrimSpace(opts.Branch) == "" {
 		return landCtx{}, refusef("missing branch name")
+	}
+	lc, err := prepareMainLandCtx(ctx, opts.Dir, opts.Branch)
+	if err != nil {
+		return landCtx{}, err
+	}
+	lc.msg, err = resolveLandMessage(opts)
+	return lc, err
+}
+
+func prepareMainLandCtx(ctx context.Context, dir string, branches ...string) (landCtx, error) {
+	if dir == "" {
+		dir = "."
 	}
 	mainRoot, top, err := trail.Roots(dir)
 	if err != nil {
@@ -135,40 +143,31 @@ func prepareLand(ctx context.Context, opts LandOptions) (landCtx, error) {
 	if mainRoot != "" && top != mainRoot {
 		return landCtx{}, refusef("land must run from main checkout %s, not %s", mainRoot, top)
 	}
-	return validateLandState(ctx, top, opts)
-}
-
-func validateLandState(ctx context.Context, root string, opts LandOptions) (landCtx, error) {
-	branch, err := gitLine(ctx, root, "symbolic-ref", "--short", "-q", "HEAD")
+	branch, err := gitLine(ctx, top, "symbolic-ref", "--short", "-q", "HEAD")
 	if err != nil || branch == "" {
 		return landCtx{}, refusef("main checkout HEAD is detached")
 	}
-	if branch == opts.Branch {
-		return landCtx{}, refusef("cannot land current branch %s onto itself", branch)
+	for _, b := range branches {
+		if b == branch {
+			return landCtx{}, refusef("cannot land current branch %s onto itself", branch)
+		}
 	}
-	dirty, err := landCheckoutDirty(ctx, root)
-	if err != nil {
+	if dirty, err := landCheckoutDirty(ctx, top); err != nil {
 		return landCtx{}, err
-	}
-	if dirty {
+	} else if dirty {
 		return landCtx{}, refusef("main checkout is dirty; commit or clean before landing")
 	}
-	if err := checkBranchPreconditions(ctx, root, opts.Branch); err != nil {
-		return landCtx{}, err
+	for _, b := range branches {
+		if err := checkBranchPreconditions(ctx, top, b); err != nil {
+			return landCtx{}, err
+		}
 	}
-	msg, err := resolveLandMessage(opts)
+	snap, err := takeSnapshot(ctx, top)
 	if err != nil {
 		return landCtx{}, err
 	}
-	snap, err := takeSnapshot(ctx, root)
-	if err != nil {
-		return landCtx{}, err
-	}
-	statusHash, err := landFilteredStatusHash(ctx, root)
-	if err != nil {
-		return landCtx{}, err
-	}
-	return landCtx{root: root, mainBranch: branch, baseHead: snap.head, msg: msg, snap: snap, landStatusHash: statusHash}, nil
+	statusHash, err := landFilteredStatusHash(ctx, top)
+	return landCtx{root: top, mainBranch: branch, baseHead: snap.head, snap: snap, landStatusHash: statusHash}, err
 }
 
 func checkBranchPreconditions(ctx context.Context, root, branch string) error {
