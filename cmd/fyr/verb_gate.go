@@ -22,7 +22,7 @@ import (
 
 // gateOpts holds parsed flags for `fyr verify`, `gate`, `land`, and `close`.
 type gateOpts struct {
-	base, leaseFile, landMessage, closeID, closeTitle, closeBodyFile                    string
+	base, leaseFile, landMessage, waveFile, closeID, closeTitle, closeBodyFile          string
 	lease                                                                               stringSliceFlag
 	maxFiles, maxLines                                                                  int
 	timeout                                                                             time.Duration
@@ -31,10 +31,8 @@ type gateOpts struct {
 }
 
 func gateOptsOf(c *runtimeCtx) *gateOpts {
-	if o, ok := c.opts.(*gateOpts); ok {
-		return o
-	}
-	return &gateOpts{}
+	o, _ := c.opts.(*gateOpts)
+	return cmp.Or(o, &gateOpts{})
 }
 
 func registerGateVerbs(m map[string]verb) {
@@ -92,6 +90,8 @@ func registerLandFlags(c *runtimeCtx) {
 	o := newGateOpts(c)
 	c.fs.StringVar(&o.landMessage, "message", "", "squash commit subject/body `TEXT`")
 	c.fs.DurationVar(&o.timeout, "timeout", 0, "per-command verify timeout `D` (default 30m)")
+	c.fs.StringVar(&o.waveFile, "wave-file", "", "stage and land slices from JSON manifest `FILE`")
+	c.fs.StringVar(&o.testCmd, "test", "", "explicit verify test command `CMD` (with --wave-file)")
 	registerGateCommonFlags(c.fs, o)
 }
 
@@ -135,31 +135,77 @@ func runGate(c *runtimeCtx) error {
 		return err
 	}
 	rep, err := gate.Gate(context.Background(), gate.GateOptions{
-		Dir: wd, Target: c.fs.Arg(0), Base: o.base, Home: c.home, RealHome: realUserHomeFor(c.home),
-		AgyPath: cliAgyPath(c.home), Env: cliEnvFunc(c.home),
-		Lease: o.lease, LeaseFile: o.leaseFile, MaxFiles: o.maxFiles, MaxLines: o.maxLines,
-		Judge: o.judge, JudgeModel: o.judgeModel, JudgePanel: o.judgePanel,
-		PanelConsensus: strings.TrimSpace(o.panelConsensus), JudgeModels: judgeModels,
-		WorkerModel: strings.TrimSpace(o.workerModel), WorkerSessionID: strings.TrimSpace(o.workerSession),
-		RecordVerdict: recordGateJudgeVerdict(c.home),
+		Dir: wd, Target: c.fs.Arg(0), Base: o.base, Home: c.home, RealHome: realUserHomeFor(c.home), AgyPath: cliAgyPath(c.home), Env: cliEnvFunc(c.home),
+		Lease: o.lease, LeaseFile: o.leaseFile, MaxFiles: o.maxFiles, MaxLines: o.maxLines, Judge: o.judge, JudgeModel: o.judgeModel, JudgePanel: o.judgePanel,
+		PanelConsensus: strings.TrimSpace(o.panelConsensus), JudgeModels: judgeModels, WorkerModel: strings.TrimSpace(o.workerModel),
+		WorkerSessionID: strings.TrimSpace(o.workerSession), RecordVerdict: recordGateJudgeVerdict(c.home),
 	})
 	return emitGateOutcome(c, rep, rep.MainRoot != "", err, printGateText)
 }
 
+var landWaveFlags = map[string]bool{"wave-file": true, "timeout": true, "test": true, "json": true}
+
+func visitFlags(fs *flag.FlagSet, allow map[string]bool) (map[string]bool, string) {
+	given, stray := map[string]bool{}, ""
+	fs.Visit(func(f *flag.Flag) {
+		given[f.Name] = true
+		if !isGlobalFlag(f.Name) && !allow[f.Name] && stray == "" {
+			stray = f.Name
+		}
+	})
+	return given, stray
+}
+
+func landWaveCheck(c *runtimeCtx) (bool, error) {
+	given, stray := visitFlags(c.fs, landWaveFlags)
+	if !given["wave-file"] {
+		if given["test"] {
+			return false, usageErr(c.out, "land", "fyr land: --test requires --wave-file")
+		}
+		return false, nil
+	}
+	switch {
+	case strings.TrimSpace(gateOptsOf(c).waveFile) == "":
+		return false, usageErr(c.out, "land", "fyr land: --wave-file requires a manifest path")
+	case c.fs.NArg() > 0:
+		return false, usageErr(c.out, "land", "fyr land --wave-file takes no <branch> argument")
+	case stray != "":
+		return false, usageErr(c.out, "land", "fyr land --wave-file cannot be combined with --"+stray)
+	}
+	return true, nil
+}
+
 func runLand(c *runtimeCtx) error {
+	if wave, err := landWaveCheck(c); err != nil {
+		return err
+	} else if wave {
+		return runLandWave(c)
+	}
 	o, judgeModels, wd, err := prepareGateRun(c, "land", "fyr land requires <branch>")
 	if err != nil {
 		return err
 	}
 	rep, err := gate.Land(context.Background(), gate.LandOptions{
-		Dir: wd, Branch: c.fs.Arg(0), Message: o.landMessage, Home: c.home, RealHome: realUserHomeFor(c.home),
-		Vocab: vocabulary(), Timeout: o.timeout, Lease: o.lease, LeaseFile: o.leaseFile,
-		MaxFiles: o.maxFiles, MaxLines: o.maxLines, Judge: o.judge, JudgeModel: o.judgeModel,
-		JudgePanel: o.judgePanel, PanelConsensus: strings.TrimSpace(o.panelConsensus), JudgeModels: judgeModels,
-		WorkerModel: strings.TrimSpace(o.workerModel), WorkerSessionID: strings.TrimSpace(o.workerSession),
-		RecordVerdict: recordGateJudgeVerdict(c.home),
+		Dir: wd, Branch: c.fs.Arg(0), Message: o.landMessage, Home: c.home, RealHome: realUserHomeFor(c.home), Vocab: vocabulary(), Timeout: o.timeout,
+		Lease: o.lease, LeaseFile: o.leaseFile, MaxFiles: o.maxFiles, MaxLines: o.maxLines, Judge: o.judge, JudgeModel: o.judgeModel, JudgePanel: o.judgePanel,
+		PanelConsensus: strings.TrimSpace(o.panelConsensus), JudgeModels: judgeModels, WorkerModel: strings.TrimSpace(o.workerModel),
+		WorkerSessionID: strings.TrimSpace(o.workerSession), RecordVerdict: recordGateJudgeVerdict(c.home),
 	})
 	return emitGateOutcome(c, rep, rep.MainRoot != "", err, printLandText)
+}
+
+func runLandWave(c *runtimeCtx) error {
+	wd, err := c.projectDir()
+	if err != nil {
+		return err
+	}
+	o := gateOptsOf(c)
+	entries, err := gate.LoadWaveManifest(wd, o.waveFile)
+	if err != nil {
+		return gateErrCode(c, err)
+	}
+	rep, err := gate.LandWave(context.Background(), gate.LandWaveOptions{Dir: wd, Entries: entries, Home: c.home, RealHome: realUserHomeFor(c.home), Vocab: vocabulary(), Timeout: o.timeout, TestCmd: o.testCmd})
+	return emitGateOutcome(c, rep, rep.MainRoot != "", err, printLandWaveText)
 }
 
 func validateGatePanelFlags(out io.Writer, verb string, o *gateOpts) ([]string, error) {
@@ -183,9 +229,7 @@ func validateGatePanelFlags(out io.Writer, verb string, o *gateOpts) ([]string, 
 
 func judgePanelFlagError(o *gateOpts) string {
 	noJudge, hasModel := strings.TrimSpace(o.judge) == "", strings.TrimSpace(o.judgeModel) != ""
-	hasCons, hasModels := o.panelConsensus != "", o.judgeModels != ""
-	cons := strings.TrimSpace(o.panelConsensus)
-	badCons := hasCons && cons != gate.ConsensusTwoOfThree && cons != gate.ConsensusThreeOfThree
+	hasCons, hasModels, cons := o.panelConsensus != "", o.judgeModels != "", strings.TrimSpace(o.panelConsensus)
 	rules := []struct {
 		bad bool
 		msg string
@@ -197,7 +241,7 @@ func judgePanelFlagError(o *gateOpts) string {
 		{hasModel && (o.judgePanel || hasModels), "--judge-model cannot be combined with --judge-panel or --judge-models"},
 		{!o.judgePanel && hasCons, "--panel-consensus requires --judge-panel"},
 		{!o.judgePanel && hasModels, "--judge-models requires --judge-panel"},
-		{badCons, "--panel-consensus must be 2/3 or 3/3"},
+		{hasCons && cons != gate.ConsensusTwoOfThree && cons != gate.ConsensusThreeOfThree, "--panel-consensus must be 2/3 or 3/3"},
 	}
 	for _, r := range rules {
 		if r.bad {
@@ -255,31 +299,26 @@ func runClose(c *runtimeCtx) error {
 	}
 	search.RefreshIndexCleanTree(wd, c.home)
 	if o.jsonOut {
-		return writeJSONLine(c.out, rep)
+		return writeVerbJSON(c.out, rep)
 	}
 	fmt.Fprintln(c.out, rep.ID)
 	return nil
 }
 
 func readCloseBody(c *runtimeCtx) (string, error) {
-	bodySet := false
-	c.fs.Visit(func(f *flag.Flag) { bodySet = bodySet || f.Name == "body-file" })
+	given, _ := visitFlags(c.fs, nil)
 	var r io.Reader
 	cleanup, err := func() {}, error(nil)
-	if !bodySet {
+	if !given["body-file"] {
 		var ok bool
-		r, ok = peekCloseStdin(cliStdin(c.home))
-		if !ok {
+		if r, ok = peekCloseStdin(cliStdin(c.home)); !ok {
 			return "", fmt.Errorf("%w: no body on stdin; pass --body-file <file> or pipe a handoff body on stdin", gate.ErrRefused)
 		}
-	} else {
-		r, cleanup, err = openBodyReaderFor(c.home, gateOptsOf(c).closeBodyFile, true)
-		if err != nil {
-			if brain.IsRefusal(err) || brain.IsUsage(err) {
-				return "", fmt.Errorf("%w: %v", gate.ErrRefused, err)
-			}
-			return "", err
+	} else if r, cleanup, err = openBodyReaderFor(c.home, gateOptsOf(c).closeBodyFile, true); err != nil {
+		if brain.IsRefusal(err) || brain.IsUsage(err) {
+			return "", fmt.Errorf("%w: %v", gate.ErrRefused, err)
 		}
+		return "", err
 	}
 	defer cleanup()
 	raw, err := io.ReadAll(io.LimitReader(r, brain.MaxBodyBytes+1))
@@ -299,11 +338,9 @@ func peekCloseStdin(r io.Reader) (io.Reader, bool) {
 		return nil, false
 	}
 	if f, ok := r.(*os.File); ok {
-		fi, err := f.Stat()
-		if err != nil || fi.Mode()&os.ModeCharDevice != 0 {
+		if fi, err := f.Stat(); err != nil || fi.Mode()&os.ModeCharDevice != 0 {
 			return nil, false
-		}
-		if fi.Mode().IsRegular() {
+		} else if fi.Mode().IsRegular() {
 			return peekOneByte(f)
 		}
 		return peekNonBlockPipe(f)
@@ -313,11 +350,10 @@ func peekCloseStdin(r io.Reader) (io.Reader, bool) {
 
 func peekOneByte(r io.Reader) (io.Reader, bool) {
 	var b [1]byte
-	n, _ := r.Read(b[:])
-	if n == 0 {
-		return nil, false
+	if n, _ := r.Read(b[:]); n > 0 {
+		return io.MultiReader(bytes.NewReader(b[:n]), r), true
 	}
-	return io.MultiReader(bytes.NewReader(b[:n]), r), true
+	return nil, false
 }
 
 const closePipeReadyWindow = 150 * time.Millisecond
@@ -336,16 +372,11 @@ func peekPipeSyscallConn(f *os.File) (io.Reader, bool) {
 		return nil, false
 	}
 	var b [1]byte
-	var got int
-	var readErr error
+	got, readErr := 0, error(nil)
 	deadline := time.Now().Add(closePipeReadyWindow)
 	cerr := raw.Control(func(fd uintptr) {
 		for {
-			rem := time.Until(deadline)
-			if rem < 0 {
-				rem = 0
-			}
-			if !waitPipeReady(fd, rem) {
+			if !waitPipeReady(fd, max(time.Until(deadline), 0)) {
 				return
 			}
 			n, rerr := syscall.Read(int(fd), b[:])
@@ -367,20 +398,18 @@ func peekPipeSyscallConn(f *os.File) (io.Reader, bool) {
 }
 
 func emitGateOutcome[T any](c *runtimeCtx, rep T, hasReport bool, err error, printText func(io.Writer, T)) error {
-	if err == nil || (hasReport && errors.Is(err, gate.ErrFailed)) {
-		if gateOptsOf(c).jsonOut {
-			if jerr := writeJSONLine(c.out, rep); jerr != nil {
-				return jerr
-			}
-		} else {
-			printText(c.out, rep)
-		}
-		if err != nil {
-			return exitCode(1)
-		}
-		return nil
+	if err != nil && (!hasReport || !errors.Is(err, gate.ErrFailed)) {
+		return gateErrCode(c, err)
 	}
-	return gateErrCode(c, err)
+	if !gateOptsOf(c).jsonOut {
+		printText(c.out, rep)
+	} else if jerr := writeJSONLine(c.out, rep); jerr != nil {
+		return jerr
+	}
+	if err != nil {
+		return exitCode(1)
+	}
+	return nil
 }
 
 func writeJSONLine(w io.Writer, v any) error {
@@ -412,13 +441,11 @@ func printGateText(w io.Writer, rep gate.GateReport) {
 		base := fmt.Sprintf("gate: PASS (%d file(s), +%d/-%d", rep.FilesChanged, rep.LinesAdded, rep.LinesDeleted)
 		if rep.JudgePanel != nil {
 			fmt.Fprintf(w, "%s; judge %s=%s, %d/%d tries)\n", base, cmp.Or(rep.JudgeModel, "panel:"+rep.JudgePanel.Consensus), cmp.Or(rep.JudgeVerdict, rep.JudgePanel.Verdict), rep.JudgePanel.Tries, rep.JudgePanel.MaxTries)
-			return
-		}
-		if rep.JudgeModel != "" {
+		} else if rep.JudgeModel != "" {
 			fmt.Fprintf(w, "%s; judge %s=%s)\n", base, rep.JudgeModel, rep.JudgeVerdict)
-			return
+		} else {
+			fmt.Fprintln(w, base+")")
 		}
-		fmt.Fprintln(w, base+")")
 		return
 	}
 	for _, f := range rep.Findings {
@@ -427,10 +454,9 @@ func printGateText(w io.Writer, rep gate.GateReport) {
 			loc = fmt.Sprintf("%s:%d", f.Path, f.Line)
 		}
 		if loc != "" {
-			fmt.Fprintf(w, "[%s] %s: %s\n", f.Check, loc, search.Printable(f.Detail))
-		} else {
-			fmt.Fprintf(w, "[%s] %s\n", f.Check, search.Printable(f.Detail))
+			loc += ": "
 		}
+		fmt.Fprintf(w, "[%s] %s%s\n", f.Check, loc, search.Printable(f.Detail))
 	}
 }
 
@@ -453,6 +479,19 @@ func printLandText(w io.Writer, rep gate.LandReport) {
 	}
 }
 
+func printLandWaveText(w io.Writer, rep gate.LandWaveReport) {
+	if rep.OK {
+		fmt.Fprintf(w, "land: PASS wave (%d slice(s)) -> %s (%s)\n", len(rep.Slices), rep.Target, shortHash(rep.LandCommit, 12))
+		return
+	}
+	if rep.FinalVerify != nil && len(rep.FinalVerify.Steps) > 0 {
+		printVerifyText(w, *rep.FinalVerify)
+	}
+	if rep.Detail != "" {
+		fmt.Fprintf(w, "land: FAIL wave: %s\n", search.Printable(rep.Detail))
+	}
+}
+
 type checkpointOpts struct {
 	conv, plan, base, next string
 	decisions, deadEnds    stringSliceFlag
@@ -466,10 +505,8 @@ var checkpointFlags = map[string]map[string]bool{
 }
 
 func checkpointOptsOf(c *runtimeCtx) *checkpointOpts {
-	if o, ok := c.opts.(*checkpointOpts); ok {
-		return o
-	}
-	return &checkpointOpts{}
+	o, _ := c.opts.(*checkpointOpts)
+	return cmp.Or(o, &checkpointOpts{})
 }
 
 func registerCheckpointFlags(c *runtimeCtx) {
@@ -497,63 +534,41 @@ func runCheckpoint(c *runtimeCtx) error {
 	var rep gate.CheckpointResult
 	switch sub {
 	case "save":
-		rep, err = gate.SaveCheckpoint(gate.CheckpointSaveOptions{
-			Dir: wd, Home: c.home, ConvID: co.conv, PlanID: co.plan, Base: co.base,
-			Next: co.next, Decisions: co.decisions, DeadEnds: co.deadEnds,
-		})
+		rep, err = gate.SaveCheckpoint(gate.CheckpointSaveOptions{Dir: wd, Home: c.home, ConvID: co.conv, PlanID: co.plan, Base: co.base, Next: co.next, Decisions: co.decisions, DeadEnds: co.deadEnds})
 	case "show":
 		rep, err = gate.ShowCheckpoint(wd, co.conv)
 	case "clear":
 		rep, err = gate.ClearCheckpoint(wd, co.conv)
 	}
-	return emitCheckpointOutcome(c, co.jsonOut, rep, err)
-}
-
-func checkpointParseSub(c *runtimeCtx, co *checkpointOpts) (string, error) {
-	args := c.fs.Args()
-	if len(args) != 1 {
-		return "", usageErr(c.out, "checkpoint", "")
-	}
-	sub := args[0]
-	own, ok := checkpointFlags[sub]
-	if !ok {
-		return "", usageErr(c.out, "checkpoint", fmt.Sprintf("fyr checkpoint: unknown subcommand %q", sub))
-	}
-	given, stray := map[string]bool{}, ""
-	c.fs.Visit(func(f *flag.Flag) {
-		given[f.Name] = true
-		if !isGlobalFlag(f.Name) && !own[f.Name] && stray == "" {
-			stray = f.Name
-		}
-	})
-	if stray != "" {
-		return "", usageErr(c.out, "checkpoint", fmt.Sprintf("fyr checkpoint %s takes no --%s", sub, stray))
-	}
-	if err := checkpointValidateSubFlags(c, co, given); err != nil {
-		return "", err
-	}
-	return sub, nil
-}
-
-func checkpointValidateSubFlags(c *runtimeCtx, co *checkpointOpts, given map[string]bool) error {
-	if given["plan"] && strings.TrimSpace(co.plan) == "" {
-		return usageErr(c.out, "checkpoint", "fyr checkpoint save: --plan requires a record ID")
-	}
-	if given["base"] && strings.TrimSpace(co.base) == "" {
-		return usageErr(c.out, "checkpoint", "fyr checkpoint save: --base requires a commit or branch ref")
-	}
-	return nil
-}
-
-func emitCheckpointOutcome(c *runtimeCtx, jsonOut bool, rep gate.CheckpointResult, err error) error {
 	if err != nil {
 		return gateErrCode(c, err)
 	}
-	if jsonOut {
+	if co.jsonOut {
 		return writeVerbJSON(c.out, rep)
 	}
 	printCheckpointText(c.out, rep)
 	return nil
+}
+
+func checkpointParseSub(c *runtimeCtx, co *checkpointOpts) (string, error) {
+	if c.fs.NArg() != 1 {
+		return "", usageErr(c.out, "checkpoint", "")
+	}
+	sub := c.fs.Arg(0)
+	own, ok := checkpointFlags[sub]
+	if !ok {
+		return "", usageErr(c.out, "checkpoint", fmt.Sprintf("fyr checkpoint: unknown subcommand %q", sub))
+	}
+	given, stray := visitFlags(c.fs, own)
+	switch {
+	case stray != "":
+		return "", usageErr(c.out, "checkpoint", fmt.Sprintf("fyr checkpoint %s takes no --%s", sub, stray))
+	case given["plan"] && strings.TrimSpace(co.plan) == "":
+		return "", usageErr(c.out, "checkpoint", "fyr checkpoint save: --plan requires a record ID")
+	case given["base"] && strings.TrimSpace(co.base) == "":
+		return "", usageErr(c.out, "checkpoint", "fyr checkpoint save: --base requires a commit or branch ref")
+	}
+	return sub, nil
 }
 
 func printCheckpointText(w io.Writer, rep gate.CheckpointResult) {

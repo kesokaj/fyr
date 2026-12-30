@@ -751,10 +751,11 @@ usage: fyr land <branch> [--message TEXT] [--timeout D] [--lease GLOB]
                 [--judge TEXT [--judge-model ID] [--judge-panel
                 [--panel-consensus P] [--judge-models IDS]]]
                 [--worker-model ID] [--worker-session ID] [--json]
+       fyr land --wave-file FILE [--timeout D] [--test CMD] [--json]
 ```
 
 <details>
-<summary>Flags (14)</summary>
+<summary>Flags (16)</summary>
 
 | Flag | Argument | Description |
 |---|---|---|
@@ -769,7 +770,9 @@ usage: fyr land <branch> [--message TEXT] [--timeout D] [--lease GLOB]
 | `fyr land --max-lines` | `N` | maximum changed lines N (default 1500) |
 | `fyr land --message` | `TEXT` | squash commit subject/body TEXT |
 | `fyr land --panel-consensus` | `POLICY` | judge panel consensus POLICY: 2/3 or 3/3 (with --judge-panel) |
+| `fyr land --test` | `CMD` | explicit verify test command CMD (with --wave-file) |
 | `fyr land --timeout` | `D` | per-command verify timeout D (default 30m) |
+| `fyr land --wave-file` | `FILE` | stage and land slices from JSON manifest FILE |
 | `fyr land --worker-model` | `ID` | worker model ID attributed on judge verdict |
 | `fyr land --worker-session` | `ID` | worker session ID attributed on judge verdict |
 

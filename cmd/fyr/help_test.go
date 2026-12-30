@@ -592,8 +592,14 @@ func TestHelpStateSchemaCapsAndGateLandSynopses(t *testing.T) {
 			}
 		}
 	}
-	if !strings.Contains(strings.Join(pages["land"].synopsis, " "), "--timeout") {
-		t.Errorf("land synopsis missing --timeout")
+	landSyn := strings.Join(pages["land"].synopsis, " ")
+	for _, flagName := range []string{"--timeout", "--wave-file", "--test"} {
+		if !strings.Contains(landSyn, flagName) {
+			t.Errorf("land synopsis missing %q:\n%s", flagName, landSyn)
+		}
+	}
+	if !strings.Contains(verbHelp("land"), "--wave-file") {
+		t.Errorf("land help missing --wave-file")
 	}
 }
 
