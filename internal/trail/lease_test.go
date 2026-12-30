@@ -106,3 +106,21 @@ func TestLeaseParseNormalizeAndMatch(t *testing.T) {
 		}
 	}
 }
+
+func TestLeaseMatchDoubleStarLinearTime(t *testing.T) {
+	t.Parallel()
+	// Collapsed consecutive ** still matches 0 or more segments.
+	if !MatchLeasePattern("a/**/**/**/x.go", "a/x.go") || !MatchLeasePattern("a/**/**/**/x.go", "a/b/c/x.go") {
+		t.Fatal("collapsed ** pattern failed positive match")
+	}
+	// Pathological backtracking inputs must finish immediately via DP instead of exponential recursion.
+	deepPath := strings.Repeat("d/", 40) + "miss.go"
+	for _, pat := range []string{
+		strings.Repeat("**/", 84) + "z.go",
+		strings.Repeat("**/*/", 15) + "z.go",
+	} {
+		if MatchLeasePattern(pat, deepPath) {
+			t.Fatalf("MatchLeasePattern(%q, deepPath) = true, want false", pat)
+		}
+	}
+}

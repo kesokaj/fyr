@@ -385,4 +385,29 @@ for req in ("diff.relative=false", "log.showSignature=false", "gpg.program=", "g
     assert req in flags, f"git_safe_flags missing {req}"
 `
 	runPyInline(t, pyConfinement, absLib, tmp)
+
+	absGate, err := filepath.Abs("workflows/release_gate.py")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const pyLabel = `
+import ast, importlib.util, re, sys
+sys.dont_write_bytecode = True
+spec = importlib.util.spec_from_file_location("fyr_workflow_lib", sys.argv[1])
+wf = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(wf)
+with open(sys.argv[2], "r", encoding="utf-8") as fh:
+    tree = ast.parse(fh.read(), filename=sys.argv[2])
+fn = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_safe_shard_label")
+ns = {"re": re, "_wf": wf}
+exec(compile(ast.Module(body=[fn], type_ignores=[]), sys.argv[2], "exec"), ns)
+safe_label = ns["_safe_shard_label"]
+assert safe_label("internal/gate + 2 dirs") == "internal/gate + 2 dirs"
+dirty = safe_label("foo\nbar\x1b[31m\x60rm -rf\x60\t" + "x" * 120)
+assert len(dirty) <= 80 and "\n" not in dirty and "\x1b" not in dirty and "\x60" not in dirty
+assert safe_label("   ") == "shard" and safe_label("!!!") == "___"
+fake_tok = "gh" + "p_" + "A" * 36
+assert fake_tok not in safe_label(fake_tok)
+`
+	runPyInline(t, pyLabel, absLib, absGate)
 }

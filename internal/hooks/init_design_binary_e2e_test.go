@@ -169,12 +169,12 @@ func copyInitRootDocs(t *testing.T, assetsDir, repo string) {
 		if rel == "SDD.md" {
 			// Per fyr-init-project Step 3: keep Satisfies as "—" and omit placeholder R1
 			// rows from SDD.md ## Trace while PRD.md example R# items stay fenced.
-			if !strings.Contains(text, "| R1 |") {
-				t.Fatalf("SDD.md template missing expected | R1 | anchor")
+			if !strings.Contains(text, "| R1 | M1 |") || !strings.Contains(text, "| R1 |") {
+				t.Fatalf("SDD.md template missing expected | R1 | M1 | / | R1 | anchors")
 			}
-			text = strings.ReplaceAll(text, "| R1 |", "| — |")
 			text = strings.ReplaceAll(text, "| R1 | M1 |\n", "")
 			text = strings.ReplaceAll(text, "| R1 | M1 |", "")
+			text = strings.ReplaceAll(text, "| R1 |", "| — |")
 		}
 		dst := filepath.Join(repo, filepath.FromSlash(rel))
 		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {

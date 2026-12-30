@@ -19,8 +19,8 @@ const (
 	maxWavePatternSegments = 32
 )
 
-// LoadWaveManifest reads and validates a JSON wave manifest confined under root via os.OpenRoot.
-func LoadWaveManifest(root, manifestPath string) ([]WaveEntry, error) {
+// loadWaveManifest reads and validates a JSON wave manifest confined under root via os.OpenRoot.
+func loadWaveManifest(root, manifestPath string) ([]WaveEntry, error) {
 	rel, err := waveResolveRelPath(root, manifestPath)
 	if err != nil {
 		return nil, err
@@ -62,16 +62,52 @@ func waveRelFromRoot(root, manifestPath string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	rel, err := filepath.Rel(absRoot, manifestPath)
-	if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+	if rel, ok := waveRelWithin(absRoot, manifestPath); ok {
 		return rel, nil
 	}
-	if evalRoot, rerr := filepath.EvalSymlinks(absRoot); rerr == nil && evalRoot != "" && evalRoot != absRoot {
-		if erel, eerr := filepath.Rel(evalRoot, manifestPath); eerr == nil && erel != ".." && !strings.HasPrefix(erel, ".."+string(filepath.Separator)) {
-			return erel, nil
+	evalRoot, rerr := filepath.EvalSymlinks(absRoot)
+	if rerr != nil || evalRoot == "" {
+		return "", refusef("wave manifest path %q escapes root", manifestPath)
+	}
+	if evalRoot != absRoot {
+		if rel, ok := waveRelWithin(evalRoot, manifestPath); ok {
+			return rel, nil
 		}
 	}
+	if rel, ok := waveRelViaSymlinkPrefix(evalRoot, manifestPath); ok {
+		return rel, nil
+	}
 	return "", refusef("wave manifest path %q escapes root", manifestPath)
+}
+
+// waveRelViaSymlinkPrefix walks manifest ancestors shallowest-first so an external
+// symlinked root prefix (e.g. macOS /var -> /private/var) matches evalRoot while any
+// in-repo symlink remains in the returned relative path for waveLstatNoSymlinks to refuse.
+func waveRelViaSymlinkPrefix(evalRoot, manifestPath string) (string, bool) {
+	var ancestors []string
+	for cur := filepath.Dir(filepath.Clean(manifestPath)); ; cur = filepath.Dir(cur) {
+		ancestors = append(ancestors, cur)
+		if filepath.Dir(cur) == cur {
+			break
+		}
+	}
+	for i := len(ancestors) - 1; i >= 0; i-- {
+		evalCur, cerr := filepath.EvalSymlinks(ancestors[i])
+		if cerr == nil && evalCur == evalRoot {
+			if rel, ok := waveRelWithin(ancestors[i], manifestPath); ok {
+				return rel, true
+			}
+		}
+	}
+	return "", false
+}
+
+func waveRelWithin(base, target string) (string, bool) {
+	rel, err := filepath.Rel(base, target)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", false
+	}
+	return rel, true
 }
 
 func waveReadConfinedFile(root, rel string) ([]byte, error) {
@@ -197,7 +233,11 @@ func waveValidateLeaseBounds(branch string, pats []string) error {
 		if len(pat) > maxWavePatternLen {
 			return refusef("lease pattern for %q exceeds %d bytes", branch, maxWavePatternLen)
 		}
-		if len(wavePatternSegments(pat)) > maxWavePatternSegments {
+		rawSegments := len(strings.Split(strings.TrimSuffix(pat, "/"), "/"))
+		if strings.HasSuffix(pat, "/") {
+			rawSegments++
+		}
+		if rawSegments > maxWavePatternSegments {
 			return refusef("lease pattern for %q exceeds %d path segments", branch, maxWavePatternSegments)
 		}
 	}

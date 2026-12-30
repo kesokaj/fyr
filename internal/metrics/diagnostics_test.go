@@ -881,5 +881,15 @@ func TestDiagnosticRejectedProposalSuppression(t *testing.T) {
 		if !ok || sigB.Severity != "high" || strings.Contains(sigB.Summary, wantSuffix) {
 			t.Fatalf("projB hidden_coupling = (%+v, %v), want unsuppressed high", sigB, ok)
 		}
+		sumGlobal := newSummary(now.AddDate(0, 0, -7), now)
+		sumGlobal.Health.Structural = search.StructuralSignals{HiddenCouplingEditPairs: 9, TotalCodeFiles: 20, TotalProdPkgs: 8}
+		sumGlobal.Deltas = &WindowDeltas{Metrics: map[string]MetricDelta{"H.structural.hidden_coupling_edit_pairs": {Current: 9, Previous: 9, Delta: 0}}}
+		if err := s.populateDiagnostics(sumGlobal, ShowOptions{Home: home}, now); err != nil {
+			t.Fatalf("populateDiagnostics global: %v", err)
+		}
+		sigG, ok := findDiagSignal(sumGlobal.Diagnostics.Signals, "hidden_coupling")
+		if !ok || sigG.Severity != "high" || strings.Contains(sigG.Summary, wantSuffix) {
+			t.Fatalf("global hidden_coupling = (%+v, %v), want unsuppressed high (project rejection must not leak)", sigG, ok)
+		}
 	})
 }

@@ -111,7 +111,7 @@ func initLandWave(ctx context.Context, opts LandWaveOptions) (int, landCtx, []Wa
 		if mainRoot != "" && top != mainRoot {
 			return 0, landCtx{}, nil, refusef("land must run from main checkout %s, not %s", mainRoot, top)
 		}
-		if entries, err = LoadWaveManifest(top, opts.WaveFile); err != nil {
+		if entries, err = loadWaveManifest(top, opts.WaveFile); err != nil {
 			return 0, landCtx{}, nil, err
 		}
 	}

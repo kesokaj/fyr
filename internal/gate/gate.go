@@ -197,6 +197,9 @@ func resolveWorktreeTarget(ctx context.Context, wtPath string, tgt *gateTarget) 
 }
 
 func resolveBranchTarget(ctx context.Context, dir, branch string, branchOnly bool, tgt *gateTarget) error {
+	if branchOnly && !validLocalBranchRef(branch) {
+		return refusef("invalid local branch %q", branch)
+	}
 	mainRoot, top, err := trail.Roots(dir)
 	if err != nil {
 		return refusef("resolve repo root: %v", err)

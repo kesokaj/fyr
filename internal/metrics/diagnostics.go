@@ -113,7 +113,8 @@ func loadRejectedSignalRules(metricsPath, scope, projectRoot string, now time.Ti
 	}
 	nowUTC := now.UTC()
 	cutoff := nowUTC.AddDate(0, 0, -rejectedProposalMaxAgeDays-1).Format("2006-01-02")
-	q, args := buildRejectedProposalQuery(scope, projectRoot, cutoff)
+	ceiling := nowUTC.AddDate(0, 0, 2).Format("2006-01-02")
+	q, args := buildRejectedProposalQuery(scope, projectRoot, cutoff, ceiling)
 	rows, err := db.Query(q, args...)
 	if err != nil {
 		return nil
@@ -136,12 +137,14 @@ func loadRejectedSignalRules(metricsPath, scope, projectRoot string, now time.Ti
 	return out
 }
 
-func buildRejectedProposalQuery(scope, projectRoot, cutoff string) (string, []any) {
-	q := `SELECT substr(body, 1, ?), updated FROM records WHERE scope = '' AND kind = 'proposal' AND status = 'rejected' AND updated >= ?`
-	args := []any{maxRejectedProposalBodyBytes, cutoff}
+func buildRejectedProposalQuery(scope, projectRoot, cutoff, ceiling string) (string, []any) {
+	q := `SELECT substr(body, 1, ?), updated FROM records WHERE scope = '' AND kind = 'proposal' AND status = 'rejected' AND updated >= ? AND updated <= ?`
+	args := []any{maxRejectedProposalBodyBytes, cutoff, ceiling}
 	if strings.EqualFold(strings.TrimSpace(scope), "project") && strings.TrimSpace(projectRoot) != "" {
 		q += ` AND (project = '' OR project = ?)`
 		args = append(args, filepath.Clean(strings.TrimSpace(projectRoot)))
+	} else {
+		q += ` AND project = ''`
 	}
 	return q + ` ORDER BY updated DESC LIMIT ?`, append(args, maxRejectedProposalRows)
 }

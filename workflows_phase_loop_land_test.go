@@ -937,4 +937,162 @@ esac`
 			t.Fatalf("ready_branches = %v, want [work/s1 work/s3]", gotBranches)
 		}
 	})
+
+	t.Run("fail-closed on non-JSON CLI stdout, rc!=0 with ok:true, finalVerify ok:false, and non-list slices", func(t *testing.T) {
+		for _, tc := range []struct {
+			name        string
+			fakeFyr     string
+			wantStatus  string
+			wantHalt    string
+			wantReason  string
+			wantSubstr2 string
+		}{
+			{
+				name: "gate rc!=0 with ok:true fails closed",
+				fakeFyr: `case "$1" in
+  gate) printf '{"ok":true,"findings":[]}\n'; exit 1 ;;
+  metrics) printf '{"id":"ok"}\n' ;;
+  *) exit 99 ;;
+esac`,
+				wantStatus: "ESCALATE",
+			},
+			{
+				name: "gate rc==0 with non-JSON stdout fails closed",
+				fakeFyr: `case "$1" in
+  gate) printf 'not-json\n'; exit 0 ;;
+  metrics) printf '{"id":"ok"}\n' ;;
+  *) exit 99 ;;
+esac`,
+				wantStatus: "ESCALATE",
+			},
+			{
+				name: "wave land rc==0 with non-JSON stdout fails closed",
+				fakeFyr: `case "$1" in
+  gate) printf '{"ok":true,"findings":[]}\n' ;;
+  land) printf 'truncated\n'; exit 0 ;;
+  metrics) printf '{"id":"ok"}\n' ;;
+  *) exit 99 ;;
+esac`,
+				wantStatus: "ESCALATE",
+				wantHalt:   "LAND_FAIL",
+				wantReason: "truncated",
+			},
+			{
+				name: "wave land rc==0 with empty stdout fails closed with invalid JSON",
+				fakeFyr: `case "$1" in
+  gate) printf '{"ok":true,"findings":[]}\n' ;;
+  land) exit 0 ;;
+  metrics) printf '{"id":"ok"}\n' ;;
+  *) exit 99 ;;
+esac`,
+				wantStatus: "ESCALATE",
+				wantHalt:   "LAND_FAIL",
+				wantReason: "exit 0",
+			},
+			{
+				name: "wave land rc!=0 with ok:true fails closed",
+				fakeFyr: `case "$1" in
+  gate) printf '{"ok":true,"findings":[]}\n' ;;
+  land) printf '{"ok":true,"landCommit":"abc","finalVerify":{"ok":true}}\n'; exit 1 ;;
+  metrics) printf '{"id":"ok"}\n' ;;
+  *) exit 99 ;;
+esac`,
+				wantStatus: "ESCALATE",
+				wantHalt:   "LAND_FAIL",
+			},
+			{
+				name: "wave land finalVerify ok:false escalates main",
+				fakeFyr: `case "$1" in
+  gate) printf '{"ok":true,"findings":[]}\n' ;;
+  land) printf '{"ok":true,"landCommit":"abc","finalVerify":{"ok":false,"detail":"verify red"}}\n' ;;
+  metrics) printf '{"id":"ok"}\n' ;;
+  *) exit 99 ;;
+esac`,
+				wantStatus: "ESCALATE",
+				wantReason: "verify red",
+			},
+			{
+				name: "wave land non-list slices does not raise TypeError",
+				fakeFyr: `case "$1" in
+  gate) printf '{"ok":true,"findings":[]}\n' ;;
+  land) printf '{"ok":false,"detail":"bad slices","slices":"not-a-list"}\n'; exit 1 ;;
+  metrics) printf '{"id":"ok"}\n' ;;
+  *) exit 99 ;;
+esac`,
+				wantStatus: "ESCALATE",
+				wantHalt:   "LAND_FAIL",
+				wantReason: "bad slices",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				binDir, workDir, homeDir := t.TempDir(), t.TempDir(), t.TempDir()
+				writeFakeBin(t, binDir, "fyr", tc.fakeFyr)
+				res := runWorkflowScriptWithOpts(t, "workflows/phase_loop.py", map[string]any{
+					"plan_id": "PLAN-fc", "phase_name": "Fail Closed", "exec_cli": true, "max_rounds": 1, "slices": waveSlices(),
+				}, workflowExecOpts{
+					workDir: workDir, pathPrefix: binDir, homeDir: homeDir,
+					rawMocks: map[string]any{
+						"builder:s1": map[string]any{"status": "DONE", "branch": "work/s1", "commit": "111aaaa", "files_changed": []string{"internal/alpha/a.go"}, "verify_ok": true},
+						"builder:s2": map[string]any{"status": "DONE", "branch": "work/s2", "commit": "222bbbb", "files_changed": []string{"internal/beta/b.go"}, "verify_ok": true},
+					},
+				})
+				if res.Output["status"] != tc.wantStatus {
+					t.Fatalf("status=%v, want %s (%+v)", res.Output["status"], tc.wantStatus, res.Output)
+				}
+				if tc.wantHalt != "" && res.Output["halt_code"] != tc.wantHalt {
+					t.Fatalf("halt_code=%v, want %s (%+v)", res.Output["halt_code"], tc.wantHalt, res.Output)
+				}
+				if tc.wantReason != "" {
+					rawEsc, _ := json.Marshal(res.Output["escalations"])
+					if !strings.Contains(string(rawEsc), tc.wantReason) {
+						t.Fatalf("escalations=%s missing %q", rawEsc, tc.wantReason)
+					}
+				}
+			})
+		}
+	})
+
+	t.Run("scratch filename guard refuses traversal in artifacts and intent unlink", func(t *testing.T) {
+		absLib, err := filepath.Abs("workflows/fyr_workflow_lib.py")
+		if err != nil {
+			t.Fatal(err)
+		}
+		absPhase, err := filepath.Abs("workflows/phase_loop.py")
+		if err != nil {
+			t.Fatal(err)
+		}
+		tmp := t.TempDir()
+		const pyGuard = `
+import ast, importlib.util, os, sys
+sys.dont_write_bytecode = True
+spec = importlib.util.spec_from_file_location("fyr_workflow_lib", sys.argv[1])
+wf = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(wf)
+
+base = sys.argv[3]
+os.makedirs(os.path.join(base, ".agents", "scratch"), exist_ok=True)
+victim = os.path.join(base, ".agents", "victim.txt")
+with open(victim, "w", encoding="utf-8") as fh:
+    fh.write("keep")
+scratch_fd = os.open(os.path.join(base, ".agents", "scratch"), os.O_RDONLY | os.O_DIRECTORY)
+try:
+    for bad in ("../victim.txt", "sub/a.txt", ".hidden", "-dash", "a..b", ""):
+        assert not wf._is_safe_scratch_name(bad), f"expected unsafe scratch name: {bad!r}"
+        wf.unlink_scratch_file_fd(scratch_fd, bad, None)
+    assert os.path.exists(victim), "unlink_scratch_file_fd escaped scratch dir"
+    fd, fname, path, dev_ino, err = wf.write_scratch_file_fd("../bad", ".json", "{}", base=base)
+    assert fd is None and err, f"write_scratch_file_fd accepted unsafe prefix: {(fd, fname, err)}"
+
+    with open(sys.argv[2], "r", encoding="utf-8") as fh:
+        tree = ast.parse(fh.read(), filename=sys.argv[2])
+    unlink_fn = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_unlink_intent_if_same")
+    ns = {"os": os, "stat": __import__("stat"), "_wf": wf}
+    exec(compile(ast.Module(body=[unlink_fn], type_ignores=[]), sys.argv[2], "exec"), ns)
+    ns["_unlink_intent_if_same"](scratch_fd, "../victim.txt", None)
+    assert os.path.exists(victim), "_unlink_intent_if_same escaped scratch dir"
+finally:
+    os.close(scratch_fd)
+`
+		runPyInline(t, pyGuard, absLib, absPhase, tmp)
+	})
 }

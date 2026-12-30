@@ -23,7 +23,7 @@ func TestLoadWaveManifest(t *testing.T) {
 		]`
 		writeFile(t, filepath.Join(root, ".agents", "scratch", "wave.json"), raw)
 
-		entries, err := LoadWaveManifest(root, ".agents/scratch/wave.json")
+		entries, err := loadWaveManifest(root, ".agents/scratch/wave.json")
 		if err != nil {
 			t.Fatalf("LoadWaveManifest valid failed: %v", err)
 		}
@@ -39,7 +39,7 @@ func TestLoadWaveManifest(t *testing.T) {
 		t.Parallel()
 		root := t.TempDir()
 		writeFile(t, filepath.Join(root, "wave.json"), `{"entries":[{"branch":"work/a","lease":["a/"]},{"branch":"work/b","lease":["b/"]}]}`)
-		entries, err := LoadWaveManifest(root, "wave.json")
+		entries, err := loadWaveManifest(root, "wave.json")
 		if err != nil {
 			t.Fatalf("LoadWaveManifest object failed: %v", err)
 		}
@@ -57,7 +57,7 @@ func TestLoadWaveManifest(t *testing.T) {
 		if err := os.Symlink(realPath, linkPath); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := LoadWaveManifest(root, "link.json"); !errors.Is(err, ErrRefused) {
+		if _, err := loadWaveManifest(root, "link.json"); !errors.Is(err, ErrRefused) {
 			t.Fatalf("symlink file: got %v, want ErrRefused", err)
 		}
 
@@ -67,7 +67,7 @@ func TestLoadWaveManifest(t *testing.T) {
 		if err := os.Symlink(realDir, linkDir); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := LoadWaveManifest(root, "linkdir/wave.json"); !errors.Is(err, ErrRefused) {
+		if _, err := loadWaveManifest(root, "linkdir/wave.json"); !errors.Is(err, ErrRefused) {
 			t.Fatalf("symlink parent dir: got %v, want ErrRefused", err)
 		}
 	})
@@ -80,7 +80,7 @@ func TestLoadWaveManifest(t *testing.T) {
 		writeFile(t, filepath.Join(root, "wave.json"), `[{"branch":"work/a"}]`)
 
 		for _, bad := range []string{"../escape.json", "sub/../wave.json", filepath.Join(outer, "escape.json")} {
-			if _, err := LoadWaveManifest(root, bad); !errors.Is(err, ErrRefused) {
+			if _, err := loadWaveManifest(root, bad); !errors.Is(err, ErrRefused) {
 				t.Fatalf("path %q: got %v, want ErrRefused", bad, err)
 			}
 		}
@@ -96,7 +96,7 @@ func TestLoadWaveManifest(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(root, "big.json"), big, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := LoadWaveManifest(root, "big.json"); !errors.Is(err, ErrRefused) {
+		if _, err := loadWaveManifest(root, "big.json"); !errors.Is(err, ErrRefused) {
 			t.Fatalf("oversize manifest: got %v, want ErrRefused", err)
 		}
 	})
@@ -105,11 +105,11 @@ func TestLoadWaveManifest(t *testing.T) {
 		t.Parallel()
 		root := t.TempDir()
 		writeFile(t, filepath.Join(root, "empty.json"), `[]`)
-		if _, err := LoadWaveManifest(root, "empty.json"); !errors.Is(err, ErrRefused) {
+		if _, err := loadWaveManifest(root, "empty.json"); !errors.Is(err, ErrRefused) {
 			t.Fatalf("empty list: got %v, want ErrRefused", err)
 		}
 		writeFile(t, filepath.Join(root, "dup.json"), `[{"branch":"work/a","lease":["a.go"]},{"branch":"work/a","lease":["b.go"]}]`)
-		if _, err := LoadWaveManifest(root, "dup.json"); !errors.Is(err, ErrRefused) {
+		if _, err := loadWaveManifest(root, "dup.json"); !errors.Is(err, ErrRefused) {
 			t.Fatalf("duplicate branch: got %v, want ErrRefused", err)
 		}
 	})
@@ -121,7 +121,7 @@ func TestLoadWaveManifest(t *testing.T) {
 		for _, br := range badBranches {
 			data, _ := json.Marshal([]WaveEntry{{Branch: br}})
 			writeFile(t, filepath.Join(root, "bad.json"), string(data))
-			if _, err := LoadWaveManifest(root, "bad.json"); !errors.Is(err, ErrRefused) {
+			if _, err := loadWaveManifest(root, "bad.json"); !errors.Is(err, ErrRefused) {
 				t.Fatalf("branch %q: got %v, want ErrRefused", br, err)
 			}
 		}
@@ -147,7 +147,7 @@ func TestLoadWaveManifest(t *testing.T) {
 			}
 			data, _ := json.Marshal(entries)
 			writeFile(t, filepath.Join(root, "overlap.json"), string(data))
-			if _, err := LoadWaveManifest(root, "overlap.json"); !errors.Is(err, ErrRefused) {
+			if _, err := loadWaveManifest(root, "overlap.json"); !errors.Is(err, ErrRefused) {
 				t.Fatalf("%s: got %v, want ErrRefused", tc.name, err)
 			}
 		}
@@ -441,7 +441,7 @@ func TestLoadWaveManifestSecurityAndSymlinkRoot(t *testing.T) {
 			{"blank lease entry", `[{"branch":"work/a","lease":["a.go"]},{"branch":"work/b","lease":[""]}]`},
 		} {
 			writeFile(t, filepath.Join(root, "wave.json"), tc.raw)
-			if _, err := LoadWaveManifest(root, "wave.json"); !errors.Is(err, ErrRefused) {
+			if _, err := loadWaveManifest(root, "wave.json"); !errors.Is(err, ErrRefused) {
 				t.Fatalf("%s: got %v, want ErrRefused", tc.name, err)
 			}
 		}
@@ -451,13 +451,20 @@ func TestLoadWaveManifestSecurityAndSymlinkRoot(t *testing.T) {
 		t.Parallel()
 		root := t.TempDir()
 		deepGlob := strings.Repeat("a/", maxWavePatternSegments) + "x.go"
-		raw, _ := json.Marshal([]WaveEntry{
-			{Branch: "work/a", Lease: []string{deepGlob}},
-			{Branch: "work/b", Lease: []string{"b.go"}},
-		})
-		writeFile(t, filepath.Join(root, "deep.json"), string(raw))
-		if _, err := LoadWaveManifest(root, "deep.json"); !errors.Is(err, ErrRefused) {
-			t.Fatalf("deep glob segments: got %v, want ErrRefused", err)
+		for _, tc := range []struct {
+			name, pat string
+		}{
+			{"deep literal segments", deepGlob},
+			{"raw uncollapsed double-star segments", strings.Repeat("**/", maxWavePatternSegments) + "z.go"},
+		} {
+			raw, _ := json.Marshal([]WaveEntry{
+				{Branch: "work/a", Lease: []string{tc.pat}},
+				{Branch: "work/b", Lease: []string{"b.go"}},
+			})
+			writeFile(t, filepath.Join(root, "deep.json"), string(raw))
+			if _, err := loadWaveManifest(root, "deep.json"); !errors.Is(err, ErrRefused) {
+				t.Fatalf("%s: got %v, want ErrRefused", tc.name, err)
+			}
 		}
 		// Repeated ** segments collapse cleanly and still detect overlap without blowing up.
 		if !waveLeasePatternsOverlap("a/**/**/**/**/x.go", "a/**/x.go") {
@@ -465,7 +472,7 @@ func TestLoadWaveManifestSecurityAndSymlinkRoot(t *testing.T) {
 		}
 	})
 
-	t.Run("accepts canonical absolute manifest path under symlinked root", func(t *testing.T) {
+	t.Run("accepts canonical or symlinked root with symlinked or canonical manifest while refusing in-repo loop", func(t *testing.T) {
 		t.Parallel()
 		base := t.TempDir()
 		realRoot := filepath.Join(base, "real-repo")
@@ -475,13 +482,29 @@ func TestLoadWaveManifestSecurityAndSymlinkRoot(t *testing.T) {
 		if err := os.Symlink(realRoot, symRoot); err != nil {
 			t.Fatal(err)
 		}
+		if err := os.Symlink(realRoot, filepath.Join(realRoot, "loop")); err != nil {
+			t.Fatal(err)
+		}
+		canonRoot, err := filepath.EvalSymlinks(realRoot)
+		if err != nil {
+			t.Fatal(err)
+		}
 		canonManifest, err := filepath.EvalSymlinks(manifest)
 		if err != nil {
 			t.Fatal(err)
 		}
-		entries, err := LoadWaveManifest(symRoot, canonManifest)
+		entries, err := loadWaveManifest(symRoot, canonManifest)
 		if err != nil || len(entries) != 1 || entries[0].Branch != "work/a" {
-			t.Fatalf("LoadWaveManifest(symlinkRoot, canonAbs) = (%+v, %v), want 1 entry", entries, err)
+			t.Fatalf("loadWaveManifest(symlinkRoot, canonAbs) = (%+v, %v), want 1 entry", entries, err)
+		}
+		symManifest := filepath.Join(symRoot, ".agents", "scratch", "wave.json")
+		entries, err = loadWaveManifest(canonRoot, symManifest)
+		if err != nil || len(entries) != 1 || entries[0].Branch != "work/a" {
+			t.Fatalf("loadWaveManifest(canonRoot, symlinkAbs) = (%+v, %v), want 1 entry", entries, err)
+		}
+		loopManifest := filepath.Join(symRoot, "loop", ".agents", "scratch", "wave.json")
+		if _, err := loadWaveManifest(canonRoot, loopManifest); !errors.Is(err, ErrRefused) {
+			t.Fatalf("in-repo loop symlink via symlinked root: got %v, want ErrRefused", err)
 		}
 	})
 }
@@ -492,6 +515,10 @@ func TestLandWaveBranchOnlyIgnoresShadowDir(t *testing.T) {
 	repo := initWaveNonGoRepo(t)
 	home := t.TempDir()
 	makeWaveBranch(t, repo, "slice-real", map[string]string{"real.txt": "ok\n"}, "add real")
+	// Direct BranchOnly Gate call refuses non-branch revision syntax (defense in depth).
+	if _, err := Gate(ctx, GateOptions{Dir: repo, Home: home, Target: "main~0", BranchOnly: true}); !errors.Is(err, ErrRefused) {
+		t.Fatalf("Gate(BranchOnly, main~0) = %v, want ErrRefused", err)
+	}
 	// Create a nested decoy directory with the same name as the branch containing a .git marker.
 	writeFile(t, filepath.Join(repo, "slice-real", ".git"), "gitdir: /nonexistent\n")
 	if err := os.WriteFile(filepath.Join(repo, ".gitignore"), []byte("slice-real/\n"), 0o644); err != nil {

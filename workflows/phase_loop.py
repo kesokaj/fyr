@@ -548,7 +548,7 @@ async def _run_fyr_gate(s, branch, round_num, cfg):
         return {"ok": True, "findings": [], "judgeVerdict": "PASS" if (s["judge_criterion"] and not _intent_active(s, cfg)) else ""}
     cli_args = ["gate", branch] + _lease_cli_flags(s) + (["--base", s["base_ref"]] if s["base_ref"] else []) + _judge_and_worker_cli_flags(s, cfg)
     parsed, rc, err_tail = await _exec_fyr_json(cli_args, cfg)
-    return {**parsed, "ok": parsed.get("ok", rc == 0)} if isinstance(parsed, dict) else {"ok": rc == 0, "findings": [] if rc == 0 else [{"check": "gate", "detail": err_tail}]}
+    return {**parsed, "ok": (rc == 0) and (parsed.get("ok") is True)} if isinstance(parsed, dict) else {"ok": False, "findings": [{"check": "gate", "detail": err_tail or f"fyr gate returned invalid JSON (exit {rc})"}]}
 
 def _combined_intent_text(s):
     intent_text = (s.get("intent_criterion") or s["goal"]).strip()
@@ -561,7 +561,7 @@ def _close_fd_quiet(fd):
     _wf.close_fd_quiet(fd)
 
 def _unlink_intent_if_same(scratch_fd, fname, dev_ino):
-    if scratch_fd is None or not fname:
+    if scratch_fd is None or not _wf._is_safe_scratch_name(fname):
         return
     try:
         st = os.lstat(fname, dir_fd=scratch_fd)
@@ -624,7 +624,7 @@ async def _run_fyr_land(s, branch, cfg):
         return {"ok": True, "branch": branch, "landCommit": "mock-land"}
     cli_args = ["land", branch] + _lease_cli_flags(s)
     parsed, rc, err_tail = await _exec_fyr_json(cli_args, cfg, isolate_git_config=False)
-    return {**parsed, "ok": (rc == 0) and (parsed.get("ok") is True)} if isinstance(parsed, dict) else {"ok": rc == 0, "branch": branch, "detail": "" if rc == 0 else err_tail}
+    return {**parsed, "ok": (rc == 0) and (parsed.get("ok") is True)} if isinstance(parsed, dict) else {"ok": False, "branch": branch, "detail": err_tail or f"fyr land returned invalid JSON (exit {rc})"}
 
 def _wave_manifest_entries(ok_slices, slice_by_id):
     entries = []
@@ -649,7 +649,7 @@ async def _run_fyr_land_wave(ok_slices, slice_by_id, cfg):
         return {"ok": False, "detail": err}
     try:
         parsed, rc, err_tail = await _exec_fyr_json(["land", "--wave-file", m_path, "--json"], cfg, isolate_git_config=False)
-        return {**parsed, "ok": (rc == 0) and (parsed.get("ok") is True)} if isinstance(parsed, dict) else {"ok": rc == 0, "detail": "" if rc == 0 else err_tail}
+        return {**parsed, "ok": (rc == 0) and (parsed.get("ok") is True)} if isinstance(parsed, dict) else {"ok": False, "detail": err_tail or f"fyr land --wave-file returned invalid JSON (exit {rc})"}
     finally:
         _wf.unlink_wave_manifest_fd(scratch_fd, m_name, m_dev_ino)
 
@@ -662,7 +662,7 @@ async def _run_fyr_verify(cfg):
             return {"ok": False, "detail": "exec_cli disabled without mocks (missing CONVERSATION_ID)"}
         return {"ok": True, "source": "mock"}
     parsed, rc, err_tail = await _exec_fyr_json(["verify", "--json", "--if-fresh"], cfg)
-    return {**parsed, "ok": (rc == 0) and (parsed.get("ok") is True)} if isinstance(parsed, dict) else {"ok": rc == 0, "detail": "" if rc == 0 else err_tail}
+    return {**parsed, "ok": (rc == 0) and (parsed.get("ok") is True)} if isinstance(parsed, dict) else {"ok": False, "detail": err_tail or f"fyr verify returned invalid JSON (exit {rc})"}
 
 async def _run_audit(spec):
     rk = spec["role_kind"]
@@ -953,7 +953,7 @@ else:
         if cfg["wave_land"] and len(ok_slices) >= 2:
             phase("Wave-staged fyr land")
             wave_res = await _run_fyr_land_wave(ok_slices, slice_by_id, cfg)
-            if wave_res.get("ok"):
+            if wave_res.get("ok") is True:
                 land_commit = str(wave_res.get("landCommit") or "").strip()
                 landed = [{"slice_id": r["slice_id"], "branch": r["branch"], "ok": True, "commit": land_commit} for r in ok_slices]
                 if isinstance(wave_res.get("finalVerify"), dict):
@@ -966,7 +966,8 @@ else:
             else:
                 landed = [{"slice_id": r["slice_id"], "branch": r["branch"], "ok": False, "commit": ""} for r in ok_slices]
                 bisected = str(wave_res.get("bisectedBranch") or "").strip()
-                stage_failed = [str(it.get("branch") or "").strip() for it in (wave_res.get("slices") or []) if isinstance(it, dict) and not it.get("ok") and str(it.get("branch") or "").strip()]
+                raw_slices = wave_res.get("slices")
+                stage_failed = [str(it.get("branch") or "").strip() for it in (raw_slices if isinstance(raw_slices, list) else []) if isinstance(it, dict) and it.get("ok") is not True and str(it.get("branch") or "").strip()]
                 fail_branches = [bisected] if bisected else stage_failed
                 detail = _extract_cli_failure_detail(wave_res, "wave land failed without detail")
                 esc_sid = next((r["slice_id"] for r in ok_slices if fail_branches and r["branch"] == fail_branches[0]), "wave")
@@ -980,14 +981,15 @@ else:
             phase("Sequential fyr land")
             for r in ok_slices:
                 land_res = await _run_fyr_land(slice_by_id[r["slice_id"]], r["branch"], cfg)
-                landed.append({"slice_id": r["slice_id"], "branch": r["branch"], "ok": bool(land_res.get("ok")), "commit": land_res.get("landCommit", "")})
-                if not land_res.get("ok"):
+                land_ok = land_res.get("ok") is True
+                landed.append({"slice_id": r["slice_id"], "branch": r["branch"], "ok": land_ok, "commit": land_res.get("landCommit", "")})
+                if not land_ok:
                     escalations.append({"slice_id": r["slice_id"], "reason": f"fyr land failed: {_extract_cli_failure_detail(land_res, 'land failed without detail')}", "rounds": r["rounds"]})
                     break
             if landed and all(item["ok"] for item in landed):
                 phase("Final main verification")
                 final_verify = await _run_fyr_verify(cfg)
-                if not final_verify.get("ok"):
+                if final_verify.get("ok") is not True:
                     escalations.append({"slice_id": "main", "reason": f"final fyr verify failed: {_extract_cli_failure_detail(final_verify, 'verify failed without detail')}", "rounds": 0})
     overall_status = "PASS" if (not escalations and len(ok_slices) == len(slices)) else "ESCALATE"
     for r in slice_results:

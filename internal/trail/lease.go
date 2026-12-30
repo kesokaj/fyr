@@ -249,21 +249,42 @@ func leaseMatchesForbiddenTrail(pat string) bool {
 	return MatchLeasePattern(low, leaseForbiddenTrailPath)
 }
 
-func leaseMatchSegments(pats, segs []string) bool {
-	if len(pats) == 0 {
-		return len(segs) == 0
-	}
-	if pats[0] == "**" {
-		for i := 0; i <= len(segs); i++ {
-			if leaseMatchSegments(pats[1:], segs[i:]) {
-				return true
-			}
+func collapseLeaseDoubleStars(pats []string) []string {
+	out := make([]string, 0, len(pats))
+	for _, seg := range pats {
+		if seg == "**" && len(out) > 0 && out[len(out)-1] == "**" {
+			continue
 		}
-		return false
+		out = append(out, seg)
 	}
-	if len(segs) == 0 {
-		return false
+	return out
+}
+
+func leaseMatchSegments(pats, segs []string) bool {
+	prev := make([]bool, len(segs)+1)
+	prev[0] = true
+	for _, pat := range collapseLeaseDoubleStars(pats) {
+		prev = leaseStepSegment(pat, segs, prev)
 	}
-	ok, err := path.Match(pats[0], segs[0])
-	return err == nil && ok && leaseMatchSegments(pats[1:], segs[1:])
+	return prev[len(segs)]
+}
+
+func leaseStepSegment(pat string, segs []string, prev []bool) []bool {
+	curr := make([]bool, len(segs)+1)
+	if pat == "**" {
+		matched := false
+		for j := 0; j <= len(segs); j++ {
+			matched = matched || prev[j]
+			curr[j] = matched
+		}
+		return curr
+	}
+	for j := 1; j <= len(segs); j++ {
+		if !prev[j-1] {
+			continue
+		}
+		ok, err := path.Match(pat, segs[j-1])
+		curr[j] = err == nil && ok
+	}
+	return curr
 }
