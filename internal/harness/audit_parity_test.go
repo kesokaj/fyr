@@ -328,3 +328,246 @@ func TestAuditParityTestHasNoSecretLiterals(t *testing.T) {
 		t.Errorf("redact.Redact modified audit_parity_test.go (secret pattern present)")
 	}
 }
+
+var sharedPreflightPureHelpers = []string{
+	"load_vendored_fork_skills",
+	"_normalize_atx_heading_title",
+	"_parse_vendored_fork_skills",
+	"_find_closing_backticks",
+	"_strip_md_comments_and_code",
+	"_is_placeholder_md_target",
+	"extract_inline_md_targets",
+	"_is_vendored_fork_reference",
+	"check_markdown_links",
+	"compute_workspace_fingerprint",
+}
+
+const preflightHelperASTParityPy = `
+import ast, copy, json, sys
+from pathlib import Path
+
+def dump(node):
+  return ast.dump(node, include_attributes=False)
+
+def parse_loop_body(src):
+  indented = "\n".join("  " + ln if ln else "" for ln in src.strip().splitlines())
+  return ast.parse("for _ in ():\n" + indented + "\n").body[0].body
+
+def load_funcs(path):
+  tree = ast.parse(Path(path).read_text(encoding="utf-8"), filename=path)
+  return {
+      n.name: n
+      for n in tree.body
+      if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
+  }
+
+FYR_LINK_CONFINEMENT = [dump(s) for s in parse_loop_body("""
+raw_dest = (root / clean.lstrip("/")) if clean.startswith("/") else (path.parent / clean)
+lexical = Path(os.path.normpath(str(raw_dest)))
+try:
+  lexical.relative_to(root_resolved)
+except ValueError:
+  broken.append({"doc": rel, "line": lineno, "target": target, "reason": "outside_repo"})
+  continue
+try:
+  resolved = raw_dest.resolve()
+except (OSError, ValueError):
+  broken.append({"doc": rel, "line": lineno, "target": target, "reason": "invalid_target"})
+  continue
+try:
+  resolved.relative_to(root_resolved)
+except ValueError:
+  broken.append({"doc": rel, "line": lineno, "target": target, "reason": "outside_repo"})
+  continue
+try:
+  if resolved.exists():
+    continue
+except (OSError, ValueError):
+  broken.append({"doc": rel, "line": lineno, "target": target, "reason": "invalid_target"})
+  continue
+""")]
+
+PROJ_LINK_CONFINEMENT = [dump(s) for s in parse_loop_body("""
+root_resolved = root.resolve()
+if clean.startswith("/"):
+  candidate = Path(os.path.normpath(str(root_resolved / clean.lstrip("/"))))
+else:
+  candidate = Path(os.path.normpath(str(path.parent / clean)))
+if not _is_within(candidate, root_resolved):
+  broken.append({"doc": rel, "line": lineno, "target": target, "reason": "escapes_repo_root"})
+  continue
+try:
+  resolved = candidate.resolve()
+  if not _is_within(resolved, root_resolved):
+    broken.append({"doc": rel, "line": lineno, "target": target, "reason": "escapes_repo_root"})
+    continue
+  if resolved.exists():
+    continue
+except (OSError, ValueError):
+  broken.append({"doc": rel, "line": lineno, "target": target, "reason": "invalid_target"})
+  continue
+""")]
+
+HOISTED_ROOT_RESOLVED = dump(ast.parse("root_resolved = root.resolve()").body[0])
+
+def normalize_fingerprint(f_fn, p_fn):
+  f_copy = copy.deepcopy(f_fn)
+  stripped = 0
+  for node in ast.walk(f_copy):
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "git_cmd":
+      kept = []
+      for kw in node.keywords:
+        if kw.arg == "git_top" and isinstance(kw.value, ast.Name) and kw.value.id == "git_top":
+          stripped += 1
+        else:
+          kept.append(kw)
+      node.keywords = kept
+  if stripped != 2:
+    return f_fn, p_fn
+  return f_copy, p_fn
+
+def find_inner_for(fn):
+  outer = [s for s in fn.body if isinstance(s, ast.For)]
+  if len(outer) != 1:
+    return None
+  inner = [s for s in outer[0].body if isinstance(s, ast.For)]
+  return inner[0] if len(inner) == 1 else None
+
+def normalize_check_markdown_links(f_fn, p_fn):
+  f_copy, p_copy = copy.deepcopy(f_fn), copy.deepcopy(p_fn)
+  if len(f_copy.body) < 2 or dump(f_copy.body[1]) != HOISTED_ROOT_RESOLVED:
+    return f_fn, p_fn
+  f_copy.body.pop(1)
+  f_in, p_in = find_inner_for(f_copy), find_inner_for(p_copy)
+  if f_in is None or p_in is None:
+    return f_fn, p_fn
+  if [dump(s) for s in f_in.body[6:12]] != FYR_LINK_CONFINEMENT:
+    return f_fn, p_fn
+  if [dump(s) for s in p_in.body[6:10]] != PROJ_LINK_CONFINEMENT:
+    return f_fn, p_fn
+  marker = ast.Expr(value=ast.Constant(value="__CONFINEMENT_SEAM__"))
+  f_in.body[6:12] = [marker]
+  p_in.body[6:10] = [copy.deepcopy(marker)]
+  return f_copy, p_copy
+
+NORMALIZERS = {
+    "compute_workspace_fingerprint": normalize_fingerprint,
+    "check_markdown_links": normalize_check_markdown_links,
+}
+
+fyr_fns = load_funcs(sys.argv[1])
+proj_fns = load_funcs(sys.argv[2])
+helpers = sys.argv[3:]
+failures = []
+for name in helpers:
+  f_fn = fyr_fns.get(name)
+  p_fn = proj_fns.get(name)
+  if f_fn is None or p_fn is None:
+    missing = [lbl for lbl, fn in (("fyr-audit", f_fn), ("project-audit", p_fn)) if fn is None]
+    failures.append(f"{name}: missing in {', '.join(missing)}")
+    continue
+  if dump(f_fn) == dump(p_fn):
+    continue
+  norm = NORMALIZERS.get(name)
+  if norm is not None:
+    f_norm, p_norm = norm(f_fn, p_fn)
+    if dump(f_norm) == dump(p_norm):
+      continue
+  failures.append(f"{name}: AST drift between fyr-audit and project-audit")
+
+print(json.dumps({"checked": helpers, "failures": failures}))
+sys.exit(1 if failures else 0)
+`
+
+type preflightASTParityResult struct {
+	Checked  []string `json:"checked"`
+	Failures []string `json:"failures"`
+}
+
+func runPreflightHelperASTParity(t *testing.T, fyrScript, projScript string, helpers []string) (preflightASTParityResult, error) {
+	t.Helper()
+	args := append([]string{"-B", "-c", preflightHelperASTParityPy, fyrScript, projScript}, helpers...)
+	cmd := exec.Command("python3", args...)
+	raw, runErr := cmd.CombinedOutput()
+	var res preflightASTParityResult
+	if err := json.Unmarshal(raw, &res); err != nil {
+		t.Fatalf("parse python3 AST parity JSON (runErr=%v): %v\nraw:\n%s", runErr, err, string(raw))
+	}
+	return res, runErr
+}
+
+func writeMutatedCopy(t *testing.T, srcPath, oldSubstr, newSubstr string) string {
+	t.Helper()
+	data, err := os.ReadFile(srcPath)
+	if err != nil {
+		t.Fatalf("read %s: %v", srcPath, err)
+	}
+	src := string(data)
+	if n := strings.Count(src, oldSubstr); n != 1 {
+		t.Fatalf("%s matched mutation anchor %q %d times, want 1", srcPath, oldSubstr, n)
+	}
+	dst := filepath.Join(t.TempDir(), "preflight_scan.py")
+	if err := os.WriteFile(dst, []byte(strings.Replace(src, oldSubstr, newSubstr, 1)), 0o600); err != nil {
+		t.Fatalf("write mutated copy: %v", err)
+	}
+	return dst
+}
+
+// TestAuditPreflightSharedHelperASTParity pins AST parity across the shared
+// pure helpers duplicated between skills/fyr-audit/scripts/preflight_scan.py
+// and skills/project-audit/scripts/preflight_scan.py while preserving
+// project-audit's standalone portability.
+func TestAuditPreflightSharedHelperASTParity(t *testing.T) {
+	t.Parallel()
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("python3 not installed")
+	}
+
+	fyrScript := filepath.Join(fyrAuditDir(t), "scripts", "preflight_scan.py")
+	projScript := filepath.Join(projectAuditDir(t), "scripts", "preflight_scan.py")
+
+	res, err := runPreflightHelperASTParity(t, fyrScript, projScript, sharedPreflightPureHelpers)
+	if err != nil || len(res.Failures) > 0 {
+		t.Fatalf("shared preflight helper AST parity failed (err=%v):\n%s", err, strings.Join(res.Failures, "\n"))
+	}
+	if !slices.Equal(res.Checked, sharedPreflightPureHelpers) {
+		t.Fatalf("checked helpers = %v, want %v", res.Checked, sharedPreflightPureHelpers)
+	}
+	assertPreflightHelperASTParityNegativeControls(t, fyrScript, projScript)
+}
+
+func assertPreflightHelperASTParityNegativeControls(t *testing.T, fyrScript, projScript string) {
+	t.Helper()
+	cases := []struct {
+		name       string
+		mutateFyr  bool
+		oldSubstr  string
+		newSubstr  string
+		wantHelper string
+		wantDetail string
+	}{
+		{"mutated_verbatim_helper", false, "depth += 1", "depth += 2", "extract_inline_md_targets", "AST drift"},
+		{"mutated_confinement_seam", false, "if not _is_within(candidate, root_resolved):", "if not _is_within(candidate, root):", "check_markdown_links", "AST drift"},
+		{"mutated_fingerprint_git_top_seam", true, `["status", "--porcelain", "-uall", "--ignored", "-z"], root, git_top=git_top`, `["status", "--porcelain", "-uall", "--ignored", "-z"], root, git_top=None`, "compute_workspace_fingerprint", "AST drift"},
+		{"missing_helper_definition", false, "def load_vendored_fork_skills(", "def renamed_vendored_fork_skills(", "load_vendored_fork_skills", "missing in project-audit"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			fPath, pPath := fyrScript, projScript
+			if tc.mutateFyr {
+				fPath = writeMutatedCopy(t, fyrScript, tc.oldSubstr, tc.newSubstr)
+			} else {
+				pPath = writeMutatedCopy(t, projScript, tc.oldSubstr, tc.newSubstr)
+			}
+			got, runErr := runPreflightHelperASTParity(t, fPath, pPath, sharedPreflightPureHelpers)
+			if runErr == nil || len(got.Failures) == 0 {
+				t.Fatalf("expected AST parity failure for %s, got err=%v failures=%v", tc.wantHelper, runErr, got.Failures)
+			}
+			joined := strings.Join(got.Failures, "\n")
+			if !strings.Contains(joined, tc.wantHelper) || !strings.Contains(joined, tc.wantDetail) {
+				t.Errorf("failures = %q, want %q and %q", joined, tc.wantHelper, tc.wantDetail)
+			}
+		})
+	}
+}
