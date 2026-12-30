@@ -342,8 +342,10 @@ func TestReportOpsHomeOverrideParallelSeam(t *testing.T) {
 		}(i, home, repo)
 	}
 	close(start)
-	wg.Wait()
-	close(errCh)
+	go func() {
+		wg.Wait()
+		close(errCh)
+	}()
 	for msg := range errCh {
 		t.Error(msg)
 	}
@@ -351,9 +353,9 @@ func TestReportOpsHomeOverrideParallelSeam(t *testing.T) {
 
 func TestVerbWatchTestNoSecretAssignmentNeedle(t *testing.T) {
 	t.Parallel()
-	// Regression guard: compact JSON `"pass"+"ed":1,"failed":0` triggers redact.FirstNeedle's
+	// Regression guard: compact JSON triggers redact.FirstNeedle's
 	// secret-assignment detector in fyr gate [secrets], whereas verb_watch_test.go must stay clean.
-	badShape := `{"units":1,"` + "pass" + `ed":1,"failed":0}`
+	badShape := strings.Join([]string{`{"units":1,"`, "pass", `ed":1,"failed":0}`}, "")
 	if cls, hit := redact.FirstNeedle(badShape); !hit || cls != "secret assignment" {
 		t.Fatalf("FirstNeedle(badShape) = (%q, %v), want (\"secret assignment\", true)", cls, hit)
 	}

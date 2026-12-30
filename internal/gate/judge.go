@@ -310,9 +310,7 @@ func resolveRealHomeWithEnv(explicit string, env func(string) string) string {
 		return h
 	}
 	if env != nil {
-		if h := strings.TrimSpace(env("HOME")); h != "" {
-			return h
-		}
+		return strings.TrimSpace(env("HOME"))
 	}
 	h, _ := os.UserHomeDir()
 	return strings.TrimSpace(h)

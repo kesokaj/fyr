@@ -26,7 +26,6 @@ func fyrCLI(t *testing.T, inText string, args ...string) (string, string, int) {
 	t.Helper()
 	var outBuf, errBuf bytes.Buffer
 	home := cliHomeArg(args)
-	cmd, _, _ := splitLeadingVerb(args)
 	if home != "" {
 		restore := withCLITestOverride(home, func(ov *cliTestOverride) {
 			ov.stdin = strings.NewReader(inText)
@@ -38,10 +37,6 @@ func fyrCLI(t *testing.T, inText string, args ...string) (string, string, int) {
 		prevIn, prevErr := stdin, stderr
 		stdin, stderr = strings.NewReader(inText), &errBuf
 		defer func() { stdin, stderr = prevIn, prevErr }()
-	} else if verbUsesLegacyStderr(cmd) {
-		prevErr := stderr
-		stderr = &errBuf
-		defer func() { stderr = prevErr }()
 	}
 	err := run(args, &outBuf)
 	if err != nil && errBuf.Len() == 0 {

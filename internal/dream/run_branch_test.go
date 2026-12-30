@@ -38,19 +38,6 @@ func makeFakeBranchAgyBin(t *testing.T, conf, out string) (binDir, rec string) {
 	return binDir, rec
 }
 
-// fakeBranchAgy is an agy on PATH for a whole run: it answers the oracle
-// from $HOME/oracle/<name>.json, or once from <name>.once, which it then
-// removes (the settings changed between two projects), and for a call it
-// appends the HOME, the number of private homes under conf at that moment
-// and the stdin under rec, writes that call's environment to rec/env.<n>,
-// and prints out.
-func fakeBranchAgy(t *testing.T, conf, out string) (rec string) {
-	t.Helper()
-	bin, rec := makeFakeBranchAgyBin(t, conf, out)
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	return rec
-}
-
 // branchHome gives home a login and the oracle's answers: variant's saved
 // reports (testdata/oracle), and once, for the first project that asks,
 // first's /config instead when it is not "".

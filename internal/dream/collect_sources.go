@@ -41,9 +41,13 @@ func brainDBExists(home string) bool {
 // addRecords adds a project's records from the brain store under
 // brainHome: memory, the global feedback about it, and its trail.
 func addRecords(brainHome, root string, since, now time.Time, add func(kind, label, text string, t time.Time)) error {
+	return addRecordsWith(forDream, brainHome, root, since, now, add)
+}
+
+func addRecordsWith(load func(string, string, time.Time, time.Time) (brain.DreamInput, error), brainHome, root string, since, now time.Time, add func(kind, label, text string, t time.Time)) error {
 	// The run's clock, not the wall's, so a test clock reaches "never a
 	// record dated after now" (SD32 of the 2026-10-27 audit).
-	in, err := forDream(brainHome, root, since, now)
+	in, err := load(brainHome, root, since, now)
 	if err != nil {
 		return fmt.Errorf("reading the brain store: %w", err)
 	}

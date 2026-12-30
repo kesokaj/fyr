@@ -647,7 +647,7 @@ def extract_inline_md_targets(line: str) -> list[str]:
 
 
 _VENDORED_SKILL_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*\Z")
-_VENDORED_TABLE_SEP_RE = re.compile(r"^\|[\s:-]+\|")
+_VENDORED_TABLE_SEP_RE = re.compile(r"^\|(?:[\s:-]+\|)+[ \t]*\Z")
 _VENDORED_MD_MAX_BYTES = 256 * 1024
 
 
@@ -712,11 +712,11 @@ def _parse_vendored_fork_skills(text: str) -> frozenset[str]:
       continue
     if fence_char:
       continue
-    m_head = re.match(r"^(#{1,6})\s+(.*)$", s)
+    m_head = re.match(r"^(#{1,6})(?:[ \t]+(.*))?\Z", s)
     if m_head:
       seen_separator = False
       level = len(m_head.group(1))
-      title = _normalize_atx_heading_title(m_head.group(2))
+      title = _normalize_atx_heading_title(m_head.group(2) or "")
       if level == 2 and title == "forks":
         in_forks = True
       elif level <= 2:
@@ -731,7 +731,7 @@ def _parse_vendored_fork_skills(text: str) -> frozenset[str]:
     if len(parts) < 3:
       seen_separator = False
       continue
-    if _VENDORED_TABLE_SEP_RE.match(s) and "-" in parts[1]:
+    if _VENDORED_TABLE_SEP_RE.match(s) and all("-" in cell for cell in parts[1:-1]):
       seen_separator = True
       continue
     if not seen_separator:

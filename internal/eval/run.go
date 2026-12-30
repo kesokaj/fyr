@@ -42,6 +42,7 @@ type Options struct {
 	BrainWatch        func(dbPath, scratchDir string, scopes []string) (string, bool) // check c per-scope brain.db watch (ADR-506)
 	TrialTokens       func(Result) int64                                              // optional token reader for live trial result lines
 	HostOS            string                                                          // optional GOOS override for tests; "" uses runtime.GOOS
+	AgyPath           string                                                          // optional agy binary path override for tests; "" uses exec.LookPath("agy")
 	TestRO            []string
 	TestRW            []string
 	TestUnconfined    bool
@@ -194,7 +195,11 @@ func prepareEvalRunner(ctx context.Context, o *Options) (agy, tok string, cleanu
 	if _, err = isolate.CheckWorkLogin(o.Home, o.RealHome, goos); err != nil {
 		return "", "", cleanup, err
 	}
-	agy, err = exec.LookPath("agy")
+	agyLookup := "agy"
+	if p := strings.TrimSpace(o.AgyPath); p != "" {
+		agyLookup = p
+	}
+	agy, err = exec.LookPath(agyLookup)
 	if err != nil {
 		return "", "", cleanup, errors.New("agy not found on PATH")
 	}

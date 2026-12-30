@@ -77,8 +77,11 @@ func TestDryRunWritesNothing(t *testing.T) {
 
 	f := newFixture(t)
 	var out bytes.Buffer
+	bin, _ := makeFakeCLIBin(t, "agy", "", 0)
 	o := Options{Home: f.home, All: true, DryRun: true, Out: &out, Now: func() time.Time { return now }, Active: idle, Scopes: noScopes,
-		Projects: func(string) ([]search.Project, error) { return []search.Project{project(f)}, nil }}
+		Session:  session(true, nil),
+		Projects: func(string) ([]search.Project, error) { return []search.Project{project(f)}, nil },
+		hooks:    &dreamHooks{RealHome: makeAgyLoginDir(t), LookPath: lookPathInDir(bin)}}
 	before := tree(t, f.home)
 	if err := Run(o); err != nil {
 		t.Fatal(err)
@@ -103,10 +106,13 @@ func TestDryRunLines(t *testing.T) {
 	later := now.Add(time.Hour)
 	write(t, statePath(f.home), `{"projects":{"`+calm.root+`":"`+later.Format(time.RFC3339)+`"}}`, old)
 	var out bytes.Buffer
+	bin, _ := makeFakeCLIBin(t, "agy", "", 0)
 	o := Options{Home: f.home, All: true, DryRun: true, Out: &out, Now: func() time.Time { return now }, Active: idle, Scopes: noScopes,
+		Session: session(true, nil),
 		Projects: func(string) ([]search.Project, error) {
 			return []search.Project{project(f), project(calm), {Root: filepath.Join(f.root, "gone")}}, nil
-		}}
+		},
+		hooks: &dreamHooks{RealHome: makeAgyLoginDir(t), LookPath: lookPathInDir(bin)}}
 	if err := Run(o); err != nil {
 		t.Fatal(err)
 	}
@@ -138,8 +144,11 @@ func TestDryRunOverCapAndDropped(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out bytes.Buffer
+	bin, _ := makeFakeCLIBin(t, "agy", "", 0)
 	o := Options{Home: f.home, All: true, DryRun: true, Out: &out, Now: func() time.Time { return now }, Active: idle, Scopes: noScopes,
-		Projects: func(string) ([]search.Project, error) { return []search.Project{project(f)}, nil }}
+		Session:  session(true, nil),
+		Projects: func(string) ([]search.Project, error) { return []search.Project{project(f)}, nil },
+		hooks:    &dreamHooks{RealHome: makeAgyLoginDir(t), LookPath: lookPathInDir(bin)}}
 	if err := Run(o); err != nil {
 		t.Fatal(err)
 	}
@@ -166,8 +175,10 @@ func TestDryRunSummarisesDropped(t *testing.T) {
 		t.Fatalf("the fixture drops %d inputs, not more than %d, so it proves nothing", len(c.Dropped), shownDropped)
 	}
 	var out bytes.Buffer
+	bin, _ := makeFakeCLIBin(t, "agy", "", 0)
 	o := Options{Home: f.home, Project: f.root, DryRun: true, Out: &out, Now: func() time.Time { return now },
-		Projects: func(string) ([]search.Project, error) { return []search.Project{project(f)}, nil }}
+		Projects: func(string) ([]search.Project, error) { return []search.Project{project(f)}, nil },
+		hooks:    &dreamHooks{RealHome: makeAgyLoginDir(t), LookPath: lookPathInDir(bin)}}
 	if err := Run(o); err != nil {
 		t.Fatal(err)
 	}

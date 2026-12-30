@@ -413,13 +413,20 @@ func TestCommandWithModelAndPrepareAgyCatalogPick(t *testing.T) {
 	if err := models.SaveCatalog(catHome, cat); err != nil {
 		t.Fatalf("SaveCatalog: %v", err)
 	}
+	bin, _ := makeFakeCLIBin(t, "agy", "", 0)
+	real := makeAgyLoginDir(t)
+	t.Cleanup(registerHomeHooks(catHome, &dreamHooks{
+		RealHome: real,
+		LookPath: lookPathInDir(bin),
+	}))
 	r := &dreamRun{o: Options{Home: catHome}}
 	if err := r.prepareAgy(); err != nil {
 		t.Fatalf("prepareAgy: %v", err)
 	}
 	wantPicked := commandWithModel("gemini-4-pro-high")
-	if !equalSlice(r.argv, wantPicked) {
-		t.Fatalf("prepareAgy argv = %v, want %v", r.argv, wantPicked)
+	wantBin := filepath.Join(bin, "agy")
+	if len(r.argv) != len(wantPicked) || r.argv[0] != wantBin || !equalSlice(r.argv[1:], wantPicked[1:]) {
+		t.Fatalf("prepareAgy argv = %v, want [%s %v]", r.argv, wantBin, wantPicked[1:])
 	}
 }
 

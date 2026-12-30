@@ -4,15 +4,10 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"go/ast"
-	"go/parser"
-	"go/token"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
-	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -73,90 +68,16 @@ func withCLITestOverride(home string, mutate func(*cliTestOverride)) func() {
 	}
 }
 
-var (
-	legacyStderrOnce sync.Once
-	legacyStderrMap  map[string]bool
-)
-
-func verbUsesLegacyStderr(cmd string) bool {
-	legacyStderrOnce.Do(func() {
-		legacyStderrMap = map[string]bool{}
-		_, thisFile, _, ok := runtime.Caller(0)
-		if !ok {
-			return
-		}
-		dir := filepath.Dir(thisFile)
-		fileVerbs := map[string][]string{
-			"verb_gate.go":         {"gate", "land", "verify", "close"},
-			"verb_check_intent.go": {"check-intent"},
-			"verb_continue.go":     {"continue"},
-			"verb_graph.go":        {"graph"},
-			"verb_models.go":       {"models"},
-			"verb_ops.go":          {"watch"},
-			"verb_report.go":       {"report"},
-		}
-		for file, verbs := range fileVerbs {
-			if fileReadsGlobalStderr(filepath.Join(dir, file)) {
-				for _, v := range verbs {
-					legacyStderrMap[v] = true
-				}
-			}
-		}
-	})
-	return legacyStderrMap[cmd]
-}
-
-func fileReadsGlobalStderr(path string) bool {
-	fset := token.NewFileSet()
-	f, err := parser.ParseFile(fset, path, nil, 0)
-	if err != nil {
-		return false
-	}
-	found := false
-	var walk func(ast.Node)
-	walk = func(n ast.Node) {
-		if n == nil || found {
-			return
-		}
-		switch x := n.(type) {
-		case *ast.Ident:
-			if x.Name == "stderr" {
-				found = true
-			}
-			return
-		case *ast.SelectorExpr:
-			walk(x.X)
-			return
-		case *ast.KeyValueExpr:
-			walk(x.Value)
-			return
-		case *ast.Field:
-			walk(x.Type)
-			return
-		}
-		ast.Inspect(n, func(child ast.Node) bool {
-			if child == nil || child == n || found {
-				return child == n && !found
-			}
-			walk(child)
-			return false
-		})
-	}
-	walk(f)
-	return found
-}
-
 func runCLIWithErr(args ...string) (stdoutStr, stderrStr string, code int) {
 	var outBuf, errBuf bytes.Buffer
 	home := cliHomeArg(args)
-	cmd, _, _ := splitLeadingVerb(args)
 	if home != "" {
 		restore := withCLITestOverride(home, func(ov *cliTestOverride) {
 			ov.stderr = &errBuf
 		})
 		defer restore()
 	}
-	if home == "" || verbUsesLegacyStderr(cmd) {
+	if home == "" {
 		prevErr := stderr
 		stderr = &errBuf
 		defer func() { stderr = prevErr }()

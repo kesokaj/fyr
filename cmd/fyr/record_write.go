@@ -364,13 +364,9 @@ func readTitleFile(path string) (string, error) {
 // redactor warning.
 func teeBodyFrom(r io.Reader, seen *strings.Builder) io.Reader { return io.TeeReader(r, seen) }
 
-// openBodyReader returns the reader for a record or memory body: stdin when
+// openBodyReaderFor returns the reader for a record or memory body: stdin when
 // --body-file was not set, or the regular file at path when it was, refusing
 // piped stdin alongside --body-file.
-func openBodyReader(path string, set bool) (io.Reader, func(), error) {
-	return openBodyReaderFor("", path, set)
-}
-
 func openBodyReaderFor(home, path string, set bool) (io.Reader, func(), error) {
 	in := cliStdin(home)
 	if !set {
@@ -386,11 +382,9 @@ func openBodyReaderFor(home, path string, set bool) (io.Reader, func(), error) {
 	return f, func() { f.Close() }, nil
 }
 
-// warnRedactable names on stderr, after the store, an ID given with --id, a
+// warnRedactableTo names on w, after the store, an ID given with --id, a
 // title or a body that holds text the redactor would change, without printing
 // the secret text itself. A field that was not set is passed as "" and never warns.
-func warnRedactable(id, title, body string) { warnRedactableTo(stderr, id, title, body) }
-
 func warnRedactableTo(w io.Writer, id, title, body string) {
 	if redact.Redact(id) != id {
 		fmt.Fprintln(w, "fyr record: warning: the ID holds text the redactor would change; stored as written")

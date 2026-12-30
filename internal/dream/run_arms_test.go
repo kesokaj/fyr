@@ -88,16 +88,14 @@ func TestRunUnreadableAnswer(t *testing.T) {
 }
 
 // Proposals that cannot be stored fail the project, and its watermark stays.
-// Stays serial in Phase 10A until Phase 10B wires Options.hooks.Propose in proposals_write.go.
 func TestRunProposalWriteFails(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	scaffold(t, f)
 	o, _ := parallelRunOpts(t, f, &bytes.Buffer{}, canned, 0)
-	old := propose
-	propose = func(string, string, []brain.Proposal, time.Time) ([]string, error) {
+	o.hooks.Propose = func(string, string, []brain.Proposal, time.Time) ([]string, error) {
 		return nil, errors.New("store refused")
 	}
-	defer func() { propose = old }()
 	var ee *ExitError
 	if err := Run(o); !errors.As(err, &ee) || ee.Code != 1 {
 		t.Fatalf("err = %v, want exit 1", err)
@@ -111,7 +109,7 @@ func TestRunProposalWriteFails(t *testing.T) {
 }
 
 // A migrated project whose brain store cannot be read is an error naming
-// the store. Stays serial in Phase 10A until Phase 10B wires Options.hooks.ForDream in collect.go/collect_sources.go.
+// the store. Stays serial because collectIn exercises the global forDream fallback directly.
 func TestCollectBrainReadError(t *testing.T) {
 	f := newFixture(t)
 	write(t, filepath.Join(f.root, ".agents", "trail.jsonl"), "", fresh)

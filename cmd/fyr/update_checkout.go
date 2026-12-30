@@ -292,8 +292,8 @@ func develZipNote(prefix, ver string, out io.Writer) {
 // zipAdvice is how a zip place moves, as status and diff say it: a release
 // binary repeats --from-zip with a newer zip; a development build, which no
 // zip moves, goes back to a checkout (BUG-203).
-func zipAdvice() string {
-	if harness.IsReleaseVersion(buildVersion()) {
+func zipAdvice(home string) string {
+	if harness.IsReleaseVersion(cliVersion(home)) {
 		return "run update --from-zip <file> again to change it"
 	}
 	return "a development build never moves by a zip: run `fyr install --repo <checkout>` to make it a checkout place"

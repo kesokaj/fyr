@@ -130,6 +130,7 @@ func newParallelEvalRig(t *testing.T, suite string, commit bool) *evalRig {
 		self: func() (string, error) { return r.self, nil },
 		testHook: func(o *eval.Options) {
 			o.Runner = fyrisolate.RunnerIsolate
+			o.AgyPath = filepath.Join(r.bin, "agy")
 			o.TestRO = append(o.TestRO, r.bin, r.ctl, r.tpl)
 			o.TestRW = append(o.TestRW, r.rec)
 		},
@@ -158,6 +159,7 @@ func newParallelEvalRig(t *testing.T, suite string, commit bool) *evalRig {
 
 func newEvalRig(t *testing.T, suite string, commit bool) *evalRig {
 	t.Helper()
+	t.Setenv("FYR_REPO", "")
 	r := newParallelEvalRig(t, suite, commit)
 	r.withFakeAgy()
 	return r
@@ -556,6 +558,15 @@ func TestEvalVerbRefusals(t *testing.T) {
 	// so run it synchronously before the 26 parallel refusal subtests.
 	t.Run("no agy", func(t *testing.T) {
 		r := newParallelEvalRig(t, evalSuite, true)
+		r.setOverride(func(ov *evalTestOverride) {
+			prev := ov.testHook
+			ov.testHook = func(o *eval.Options) {
+				if prev != nil {
+					prev(o)
+				}
+				o.AgyPath = ""
+			}
+		})
 		t.Setenv("PATH", "/usr/bin:/bin")
 		if _, err := exec.LookPath("agy"); err == nil {
 			t.Skip("an agy on /usr/bin or /bin")
@@ -828,9 +839,6 @@ func TestEvalHomeOverrideParallelSeam(t *testing.T) {
 		if got, err := evalUserHomeDir(home); err != nil || got == "" {
 			t.Errorf("evalUserHomeDir(unset) = (%q, %v), want non-empty os.UserHomeDir", got, err)
 		}
-		if got := evalEnvForHome(home, "PATH"); got != os.Getenv("PATH") {
-			t.Errorf("evalEnvForHome(unset, PATH) = %q, want os.Getenv(PATH)", got)
-		}
 		if _, err := evalSelfForHome(home)(); err != nil {
 			t.Errorf("evalSelfForHome(unset)() err = %v", err)
 		}
@@ -865,9 +873,7 @@ func TestEvalHomeOverrideParallelSeam(t *testing.T) {
 					},
 					accountHomeDir: func() (string, error) { return realHome, nil },
 					env: map[string]string{
-						"HOME":         realHome,
-						"EVAL_SEAM_ID": wantRunID,
-						"EVAL_EMPTY":   "",
+						"HOME": realHome,
 					},
 				})
 
@@ -894,12 +900,6 @@ func TestEvalHomeOverrideParallelSeam(t *testing.T) {
 				}
 				if got, err := evalUserHomeDir(alias); err != nil || got != realHome {
 					t.Fatalf("evalUserHomeDir = (%q, %v), want %q", got, err, realHome)
-				}
-				if got := evalEnvForHome(alias, "EVAL_SEAM_ID"); got != wantRunID {
-					t.Fatalf("evalEnvForHome(EVAL_SEAM_ID) = %q, want %q", got, wantRunID)
-				}
-				if got := evalEnvForHome(alias, "EVAL_EMPTY"); got != "" {
-					t.Fatalf("evalEnvForHome(EVAL_EMPTY) = %q, want empty", got)
 				}
 				if _, shared := sharesRealState(home); shared {
 					t.Errorf("sharesRealState(isolated home) = true, want false")

@@ -279,11 +279,7 @@ func sharesRealState(home string) (string, bool) {
 	return "", false
 }
 
-// realHomes is $HOME and the account's home, each once.
-func realHomes() []string {
-	return realHomesFor("")
-}
-
+// realHomesFor is $HOME and the account's home, each once.
 func realHomesFor(home string) []string {
 	var homes []string
 	if h, err := evalUserHomeDir(home); err == nil {

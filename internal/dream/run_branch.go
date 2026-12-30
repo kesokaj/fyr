@@ -92,7 +92,7 @@ func (o Options) dryBranch() string {
 		return "agy home visible (HOME " + o.Home + ")"
 	}
 	line := "agy home private (" + logReason(why) + ")"
-	if _, _, err := findLogin(runtime.GOOS); err != nil {
+	if _, _, err := o.findLogin(runtime.GOOS); err != nil {
 		return line + ", would fail: " + err.Error()
 	}
 	return line + ": a copy of the login, with no grants"

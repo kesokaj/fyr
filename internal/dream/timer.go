@@ -29,8 +29,9 @@ const (
 
 // Timer is one hourly job of `fyr`: what its unit runs and how it is told
 // apart. The extras are appended to their section, so a timer with none
-// renders the dream's text byte for byte. Every field is a constant of the
-// code; none comes from the operator or a file.
+// renders the dream's text byte for byte. All production fields are constants
+// of the code (none come from the operator or a file); the trailing fields are
+// optional test seams whose zero values preserve production defaults.
 type Timer struct {
 	Unit, Plist      string   // the real home's unit and launchd label
 	Args             []string // fyr's arguments, before --home

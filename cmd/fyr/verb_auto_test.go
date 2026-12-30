@@ -907,8 +907,10 @@ func TestAutoHomeOverrideParallelSeam(t *testing.T) {
 		}(i, home, realHome)
 	}
 	close(start)
-	wg.Wait()
-	close(errCh)
+	go func() {
+		wg.Wait()
+		close(errCh)
+	}()
 	for msg := range errCh {
 		t.Error(msg)
 	}

@@ -3,7 +3,6 @@ package dream
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -14,7 +13,6 @@ import (
 	"github.com/kesokaj/fyr/internal/harness"
 	"github.com/kesokaj/fyr/internal/redact"
 	"github.com/kesokaj/fyr/internal/search"
-	"github.com/kesokaj/fyr/internal/trail"
 )
 
 // The kinds, in prompt order. The metrics summary is dropped first when the
@@ -69,25 +67,7 @@ func collectHooks(home, brainHome string) *dreamHooks {
 }
 
 func addRecordsWithHook(h *dreamHooks, brainHome, root string, since, now time.Time, add func(kind, label, text string, t time.Time)) error {
-	in, err := h.forDreamFn()(brainHome, root, since, now)
-	if err != nil {
-		return fmt.Errorf("reading the brain store: %w", err)
-	}
-	for _, r := range in.Memory {
-		add(kindMemory, r.ID, r.Title+"\n"+r.Body, recordTime(r))
-	}
-	for _, r := range in.Feedback {
-		add(kindFeedback, r.ID, redactFeedback(r.Body), recordTime(r))
-	}
-	for _, r := range in.Trail {
-		add(kindTrail, r.ID, r.Title+"\n"+r.Body, recordTime(r))
-	}
-	if len(in.Feedback) == 0 && root != "" && root != search.GlobalWorkspace && brainDBExists(brainHome) {
-		if _, _, err := trail.Roots(root); errors.Is(err, trail.ErrNotCheckout) {
-			addNonGitFeedback(brainHome, root, since, now, add)
-		}
-	}
-	return nil
+	return addRecordsWith(h.forDreamFn(), brainHome, root, since, now, add)
 }
 
 // finishWindow adds skills, metrics summary, Antigravity conversations,

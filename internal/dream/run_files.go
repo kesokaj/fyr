@@ -43,15 +43,32 @@ var (
 
 func registerHomeHooks(home string, h *dreamHooks) func() {
 	keys := hookHomeKeys(home)
-	for _, k := range keys {
-		activeHomeHooks.Store(k, h)
+	if len(keys) == 0 {
+		return func() {}
+	}
+	type prevEntry struct {
+		key  string
+		val  any
+		seen bool
+	}
+	prevs := make([]prevEntry, len(keys))
+	for i, k := range keys {
+		prev, loaded := activeHomeHooks.Swap(k, h)
+		prevs[i] = prevEntry{key: k, val: prev, seen: loaded}
 	}
 	activeHomeHooksCount.Add(1)
+	var once sync.Once
 	return func() {
-		for _, k := range keys {
-			activeHomeHooks.CompareAndDelete(k, h)
-		}
-		activeHomeHooksCount.Add(-1)
+		once.Do(func() {
+			for _, p := range prevs {
+				if p.seen {
+					activeHomeHooks.CompareAndSwap(p.key, h, p.val)
+				} else {
+					activeHomeHooks.CompareAndDelete(p.key, h)
+				}
+			}
+			activeHomeHooksCount.Add(-1)
+		})
 	}
 }
 
@@ -106,12 +123,13 @@ func (h *dreamHooks) realHome() string {
 		return h.RealHome
 	}
 	if h != nil && h.Env != nil {
+		var out string
 		for _, kv := range h.Env() {
 			if val, ok := strings.CutPrefix(kv, "HOME="); ok {
-				return val
+				out = val
 			}
 		}
-		return ""
+		return out
 	}
 	return os.Getenv("HOME")
 }
@@ -277,10 +295,6 @@ func prune(dir string, t0 time.Time) {
 			os.Remove(filepath.Join(dir, e.Name()))
 		}
 	}
-}
-
-func openAppendLog(path string) (*os.File, error) {
-	return openAppendLogWithLimit(path, hooksForPath(path).maxLogBytes())
 }
 
 func openAppendLogWithLimit(path string, limit int64) (*os.File, error) {

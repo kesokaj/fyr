@@ -12,13 +12,6 @@ import (
 	"github.com/kesokaj/fyr/internal/metrics"
 )
 
-func setDedupeClock(t *testing.T, fixed time.Time) {
-	t.Helper()
-	saved := dedupeNow
-	t.Cleanup(func() { dedupeNow = saved })
-	dedupeNow = func() time.Time { return fixed }
-}
-
 func setHomeDedupeClock(t *testing.T, home string, fixed time.Time) {
 	t.Helper()
 	t.Cleanup(registerHomeHooks(home, &dreamHooks{DedupeNow: func() time.Time { return fixed }}))

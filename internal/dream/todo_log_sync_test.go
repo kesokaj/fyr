@@ -50,12 +50,13 @@ func seedDreamMemory(t *testing.T, home, dir string, global bool, name, desc, bo
 }
 
 func TestProposalDedupeClosedAndMemory(t *testing.T) {
+	t.Parallel()
 	refNow := time.Date(2026, 11, 30, 10, 5, 0, 0, time.UTC)
-	setDedupeClock(t, refNow)
 
 	t.Run("active-retired-and-low-validity-memories", func(t *testing.T) {
 		t.Parallel()
 		home := t.TempDir()
+		setHomeDedupeClock(t, home, refNow)
 		proj := t.TempDir()
 		otherProj := t.TempDir()
 		run(t, proj, "git", "init", "-q", "-b", "main")
@@ -136,6 +137,7 @@ func TestProposalDedupeClosedAndMemory(t *testing.T) {
 	t.Run("cross-prefix-rejected-and-applied-cooldowns", func(t *testing.T) {
 		t.Parallel()
 		home, proj := t.TempDir(), "/proj-a"
+		setHomeDedupeClock(t, home, refNow)
 
 		// Open "Auto, harness — ..." suppresses fuzzy-similar "Dream, harness — ..."
 		seedDreamProposal(t, home, proj,

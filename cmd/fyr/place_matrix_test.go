@@ -340,16 +340,11 @@ func TestZipPlaceAdviceByBuild(t *testing.T) {
 	r := newMatrixRig(t)
 	home := r.place(t, "zip")
 	t.Chdir(r.checkout)
-	// zipAdvice() in status.go / verb_install.go still reads buildVersion(),
-	// so this serial test sets version alongside cliTestHomes.
-	defer func(v string) { version = v }(version)
 	for _, verb := range []string{"status", "diff"} {
-		version = matrixDevel
 		out, _ := runAs(t, matrixDevel, verb, "--home", home)
 		if !strings.Contains(out, "`fyr install --repo <checkout>`") || strings.Contains(out, "again") {
 			t.Errorf("development %s: want the way back and no --from-zip again\n%s", verb, out)
 		}
-		version = matrixRelease
 		out, _ = runAs(t, matrixRelease, verb, "--home", home)
 		if !strings.Contains(out, "update --from-zip <file> again") {
 			t.Errorf("release %s: want --from-zip again\n%s", verb, out)

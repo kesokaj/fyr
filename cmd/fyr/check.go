@@ -103,7 +103,7 @@ func runCheck(c *runtimeCtx) error {
 		return err
 	}
 	if jsonOptsOf(c).jsonOut {
-		if err := writeCheckJSON(c.out, rep); err != nil {
+		if err := writeCheckJSONForHome(c.out, c.home, rep); err != nil {
 			return err
 		}
 	} else {

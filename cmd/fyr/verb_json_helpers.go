@@ -73,10 +73,6 @@ type checkReportJSON struct {
 	Version  string             `json:"version"`
 }
 
-func writeCheckJSON(w io.Writer, rep check.Report) error {
-	return writeCheckJSONForHome(w, "", rep)
-}
-
 func writeCheckJSONForHome(w io.Writer, home string, rep check.Report) error {
 	findings := make([]checkFindingJSON, 0, len(rep.Findings))
 	for _, f := range rep.Findings {

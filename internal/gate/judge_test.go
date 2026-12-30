@@ -2118,6 +2118,9 @@ func TestGateOptionsAgyPathEnvParallelSeam(t *testing.T) {
 		if got := resolveRealHomeWithEnv("", envMap(map[string]string{"HOME": "/env/home"})); got != "/env/home" {
 			t.Errorf("resolveRealHomeWithEnv env HOME = %q, want /env/home", got)
 		}
+		if got := resolveRealHomeWithEnv("", envMap(map[string]string{})); got != "" {
+			t.Errorf("resolveRealHomeWithEnv empty env HOME = %q, want empty", got)
+		}
 		wantHome, _ := os.UserHomeDir()
 		if got := resolveRealHomeWithEnv("", nil); got != strings.TrimSpace(wantHome) {
 			t.Errorf("resolveRealHomeWithEnv nil = %q, want %q", got, strings.TrimSpace(wantHome))

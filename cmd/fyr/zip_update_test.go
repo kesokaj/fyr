@@ -131,8 +131,10 @@ func TestZipPlaceParallelSeam(t *testing.T) {
 			assertZipSeamDevelWorker(t, develVer, shadowDir, shadowBin, errs)
 		}()
 	}
-	wg.Wait()
-	close(errs)
+	go func() {
+		wg.Wait()
+		close(errs)
+	}()
 	for msg := range errs {
 		t.Error(msg)
 	}
@@ -195,7 +197,9 @@ func assertZipSeamDevelWorker(t *testing.T, develVer, shadowDir, shadowBin strin
 		errs <- "devel pathHint did not read shadow PATH override: " + pathBuf.String()
 	}
 	var stBuf bytes.Buffer
-	_ = statusWithoutSource(harness.State{Repo: harness.ZipPrefix + "sha256:0123456789abcdef"}, home, &stBuf)
+	if err := statusWithoutSource(harness.State{Repo: harness.ZipPrefix + "sha256:0123456789abcdef"}, home, &stBuf); err != nil {
+		errs <- "devel statusWithoutSource unexpected error: " + err.Error()
+	}
 	if !strings.Contains(stBuf.String(), develVer) {
 		errs <- "devel statusWithoutSource did not read version override: " + stBuf.String()
 	}
@@ -235,7 +239,9 @@ func assertZipSeamFallback(t *testing.T) {
 		t.Errorf("cliTestHomes leaked key %q after restore", cliHomeKey(home))
 	}
 	var buf bytes.Buffer
-	_ = statusWithoutSource(harness.State{Repo: harness.ZipPrefix + "sha256:0123456789abcdef"}, home, &buf)
+	if err := statusWithoutSource(harness.State{Repo: harness.ZipPrefix + "sha256:0123456789abcdef"}, home, &buf); err != nil {
+		t.Errorf("unset home statusWithoutSource unexpected error: %v", err)
+	}
 	if !strings.Contains(buf.String(), buildVersion()) {
 		t.Errorf("unset home statusWithoutSource did not fall back to buildVersion %q:\n%s", buildVersion(), buf.String())
 	}

@@ -2921,6 +2921,12 @@ func assertVendoredHeadingLinearAndTableHeader(t *testing.T, scriptDir string) {
 		"assert p._parse_vendored_fork_skills(doc_bad_hash) == frozenset(), 'attached # must not strip'",
 		"doc_no_sep = '## Forks\\n| skill | pin |\\n|   | pin |\\n| no-sep-row | 1 |\\n'",
 		"assert p._parse_vendored_fork_skills(doc_no_sep) == frozenset(), 'rows before separator must skip'",
+		"doc_fake_sep = '## Forks\\n| - | not-a-sep |\\n| bogus-fork | 1 |\\n'",
+		"assert p._parse_vendored_fork_skills(doc_fake_sep) == frozenset(), 'partial separator row must not unlock table'",
+		"doc_colon_sep = '## Forks\\n| --- | : |\\n| bogus-colon-fork | 1 |\\n'",
+		"assert p._parse_vendored_fork_skills(doc_colon_sep) == frozenset(), 'colon-only cell must not count as separator'",
+		"doc_bare_h2 = '## Forks\\n| skill | pin |\\n|---|---|\\n| first-fork | 1 |\\n##\\n| skill | pin |\\n|---|---|\\n| after-bare-h2 | 2 |\\n'",
+		"assert p._parse_vendored_fork_skills(doc_bare_h2) == frozenset({'first-fork'}), 'bare ## must end Forks section'",
 		"doc_bt_hdr = '## Forks\\n| `skill` | pin |\\n|---|---|\\n| real-fork | 1 |\\n## Notes\\n| note-hdr | pin |\\n|---|---|\\n| notes-fork | 2 |\\n'",
 		"assert p._parse_vendored_fork_skills(doc_bt_hdr) == frozenset({'real-fork'}), p._parse_vendored_fork_skills(doc_bt_hdr)",
 	}, "\n")

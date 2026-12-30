@@ -85,15 +85,6 @@ func evalAccountHomeDirForHome(home string) func() (string, error) {
 	return accountHomeDir
 }
 
-func evalEnvForHome(home, key string) string {
-	if ov, ok := evalTestOverrideFor(home); ok && ov.env != nil {
-		if v, set := ov.env[key]; set {
-			return v
-		}
-	}
-	return os.Getenv(key)
-}
-
 func evalUserHomeDir(home string) (string, error) {
 	if ov, ok := evalTestOverrideFor(home); ok && ov.env != nil {
 		if v, set := ov.env["HOME"]; set {

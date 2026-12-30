@@ -231,7 +231,7 @@ func TestVerbGraph(t *testing.T) {
 		}
 	})
 
-	t.Run("flag_validation_and_real_home_guard_exit_2", func(t *testing.T) {
+	t.Run("flag_validation_exit_2", func(t *testing.T) {
 		badArgs := [][]string{
 			{"graph", "--dot", "--md"},
 			{"graph", "--dot", "--json"},
@@ -251,14 +251,17 @@ func TestVerbGraph(t *testing.T) {
 				t.Errorf("%v: exit=%d (err=%v), want 2; out=%q", args, exitOf(err), err, out.String())
 			}
 		}
-
-		// Real-home guard: dev binary without --home must exit 2 before opening anything.
-		var guardOut bytes.Buffer
-		err := run([]string{"graph", "-C", repo}, &guardOut)
-		if exitOf(err) != 2 || !strings.Contains(guardOut.String(), "BUG-507") {
-			t.Errorf("unflagged real-home dev run: exit=%d out=%q, want exit 2 naming BUG-507", exitOf(err), guardOut.String())
-		}
 	})
+}
+
+func TestVerbGraphRealHomeGuard(t *testing.T) {
+	// Serial: guardHome sets HOME to a temp stand-in so any regression of the
+	// real-home guard remains harmless (PRD.md R6, review-standards § 8).
+	repo := initCLITestRepo(t)
+	guardHome(t, "")
+	if out, err := guardFor(t, "graph", "-C", repo); !isGuardRefusal(err, out) {
+		t.Errorf("unflagged real-home dev run: err=%v out=%q, want BUG-507 refusal", err, out)
+	}
 }
 
 func runWithStdin(in *strings.Reader, out *bytes.Buffer, args ...string) error {

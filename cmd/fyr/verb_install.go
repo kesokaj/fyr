@@ -81,7 +81,7 @@ func runDiff(c *runtimeCtx) error {
 	// binary resolves (its embedded files, a checkout) is not what was
 	// installed (ADR-038).
 	if st, found, err := harness.LoadState(c.home); err == nil && found && st.Origin().Kind == harness.OriginZip {
-		msg := "diff       not compared — this home was installed from a zip that is not kept; " + zipAdvice() + "\n"
+		msg := "diff       not compared — this home was installed from a zip that is not kept; " + zipAdvice(c.home) + "\n"
 		if jsonOut {
 			return writeVerbJSON(c.out, diffJSON{OK: true, Drift: false, Output: msg})
 		}

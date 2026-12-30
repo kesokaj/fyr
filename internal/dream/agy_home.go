@@ -32,10 +32,6 @@ func checkAgyWithHooks(h *dreamHooks, home string) error {
 // findLogin finds the operator's Antigravity login under the real $HOME,
 // never --home: the CLI's directory, and on macOS the Keychain folder agy
 // finds the login through ("" elsewhere). It reads and creates nothing else.
-func findLogin(goos string) (src, keychains string, err error) {
-	return findLoginWithHooks(nil, goos)
-}
-
 func (o Options) findLogin(goos string) (src, keychains string, err error) {
 	return findLoginWithHooks(o.hooks, goos)
 }
@@ -251,10 +247,6 @@ func resolveFallbackBinary(name, home string) (string, bool) {
 		return "", false
 	}
 	return resolveBinaryWithHooks(h, name, home)
-}
-
-func localBinDirs(home string) []string {
-	return localBinDirsWithHooks(hooksForHome(home), home)
 }
 
 func localBinDirsWithHooks(h *dreamHooks, home string) []string {

@@ -136,7 +136,7 @@ func statusWithAutoLineAndDir(src harness.Source, home, dir string, out io.Write
 	fromZip := found && origin.Kind == harness.OriginZip
 	zipNote := ""
 	if fromZip {
-		zipNote = "; this home was installed from a zip — " + zipAdvice()
+		zipNote = "; this home was installed from a zip — " + zipAdvice(home)
 	}
 	info := sourceLine(src, zipNote, out)
 
