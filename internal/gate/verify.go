@@ -278,6 +278,13 @@ func resolveVerifyTestParallel(opt int, env func(string) string, numCPU int) (in
 	return max(2, min(4, numCPU/4)), nil
 }
 
+func resolveVerifyIntraTestParallel(testParallel, numCPU int) int {
+	if testParallel <= 0 || numCPU <= 0 {
+		return 1
+	}
+	return max(1, min(4, (numCPU*3/4)/testParallel))
+}
+
 func verifyEffectiveTimeout(d time.Duration) time.Duration {
 	if d <= 0 {
 		return defaultVerifyTimeout
@@ -326,7 +333,8 @@ func runGoVetAndTestConcurrent(ctx context.Context, dir string, timeout time.Dur
 	}()
 	go func() {
 		defer wg.Done()
-		testRes, testErr = execCmdStep(ctx, dir, testName, "go", "test", "-race", "-p", strconv.Itoa(testParallel), "-timeout", timeout.String(), "./...")
+		intra := resolveVerifyIntraTestParallel(testParallel, runtime.NumCPU())
+		testRes, testErr = execCmdStep(ctx, dir, testName, "go", "test", "-race", "-p", strconv.Itoa(testParallel), "-parallel", strconv.Itoa(intra), "-timeout", timeout.String(), "./...")
 	}()
 	wg.Wait()
 	rep.Steps = append(rep.Steps, vetRes, testRes)

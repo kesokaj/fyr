@@ -1,7 +1,7 @@
 # TDD — fyr
 
 Maps each component in [SDD.md](SDD.md) to its technical contract, data stores, and verification tests.
-Status: current · Last updated: 2026-12-29 · Requirements: [PRD.md](PRD.md) · Design: [SDD.md](SDD.md) · CLI: [docs/cli-reference.md](docs/cli-reference.md) · Terms: [docs/glossary.md](docs/glossary.md)
+Status: current · Last updated: 2026-12-30 · Requirements: [PRD.md](PRD.md) · Design: [SDD.md](SDD.md) · CLI: [docs/cli-reference.md](docs/cli-reference.md) · Terms: [docs/glossary.md](docs/glossary.md)
 
 ```mermaid
 flowchart LR
@@ -93,7 +93,7 @@ Stores shape-only session, trial, vet, rating, verdict, digest, and orchestratio
 Implements: M10 · Spec: `SPEC-fyr-metrics`, `SPEC-fyr-graph`, `SPEC-fyr-sim` · Guide: [Metrics & Reports](features/metrics-and-reports.md)
 
 - **Ingest & privacy:** Records session shapes, salted read hashes, compactions, trial tokens/skill loads, and dependency-impact events. Never stores prompts, arguments, or tool output.
-- **Reports, evidence & storage:** Renders HTML, `--md`, `--json`, `--web`, digests, AST/search/grep leverage, SIM attribution, and stratified `policy suggest` evidence. Excludes scratch/sandbox rows from global `F.judge_failed` and supports bounded `<= 30 ms` RO hook opens.
+- **Reports, evidence & storage:** Renders HTML, `--md`, `--json`, `--web`, digests, AST/search/grep leverage, SIM attribution, and stratified `policy suggest` evidence. Excludes scratch/sandbox rows from global `F.judge_failed`, suppresses recent (`<= 30d`) operator-rejected structural proposals in `DailyDigest` until `> 25%` worsening, and supports bounded `<= 30 ms` RO opens.
 
 ## T11 — The dreamer
 
@@ -154,7 +154,7 @@ Implements verification stamps, compact checkpoints, lease checks, diff judging,
 
 Implements: M20 · Spec: `SPEC-fyr-delivery`
 
-- **Verify, gate & close:** `gate.Verify` handles `go.mod`, `go.work`, safe `--test`, `--if-fresh` fresh-stamp skip, concurrent vet/`-race`, and tree digests. `gate.Land` reuses persistent `.agents/scratch/land-wt` for Go test cache hits. `gate.Gate` checks leases, secrets, trailers, and `--judge`/`--judge-panel` (refusing `> 96 KiB` diffs at preflight); `close` checks `/fyr-release`, syncs `DREAM.md`/`activity_log`, and refreshes index.
+- **Verify, gate & close:** `gate.Verify` handles `go.mod`, `go.work`, safe `--test`, `--if-fresh` fresh-stamp skip, concurrent vet/`-race` with automatic `-p`/`-parallel` concurrency caps (`FYR_VERIFY_TEST_P` override), and tree digests. `gate.Land` and `gate.LandWave` (`fyr land --wave-file`) reuse persistent `.agents/scratch/land-wt` for cache hits, multi-stack wave staging, single full verify, and cumulative-prefix bisect. `gate.Gate` checks leases, secrets, trailers, and `--judge`/`--judge-panel` (refusing `> 96 KiB` diffs at preflight); `close` checks `/fyr-release`, syncs `DREAM.md`/`activity_log`, and refreshes index.
 - **Checkpoints, intent & spawn:** Manages `0600` compact ledgers, `check-intent` stamps, and guarded `fyr continue spawn` (`ADR-004`). Maps `ErrRefused` (`2`), `ErrFailed` (`1`), and `SpawnError` (`2`/`3`/`4`) without SQLite.
 
 ## T21 — Models catalog and quota picker
@@ -277,6 +277,7 @@ Verification uses `go test -race`, size and lint pins, and root-package contract
 - `TestAreasRunPatternsExist` verifies every `-run` pattern in `skills/fyr-audit/references/harness-pack.md` matches a real test.
 - `TestGoModNoToolchainDirective` pins `go 1.24.4` with zero `toolchain` directive (`ADR-029`; `GO-2026-5024` wontfix).
 - `TestTrack1DocsSTESentenceRatchet` and `TestRootDocsSizeRatchet` pin STE compliance and root-doc byte ceilings (`ADR-535`, `ADR-550`).
+- Go `Fuzz*` suites (`internal/{hooks/guard,readledger,redact,gate,symgraph,check}`), stripped-`PATH` hermeticity tests (`internal/{auto,dream,gate}`), `v(N-1)->vN` migration double-import round-trips (`internal/{metrics,brain,state}`), live-`agy` golden envelopes (`internal/{isolate/worker,models}`), `DESIGN.md`+PNG read-hook e2e (`internal/hooks`), and `TestAuditPreflightSharedHelperASTParity` catch boundary and drift regressions before release.
 
 Behavioural tests run as sandboxed `fyr eval` rows. See `GUIDE-testing` (`fyr record get GUIDE-testing`) and `AGENTS.md` § Setup commands.
 

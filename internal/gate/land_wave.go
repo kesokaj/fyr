@@ -439,7 +439,7 @@ func runWaveGoModFastVerify(ctx context.Context, modDir string, timeout time.Dur
 	}
 	affected, hasRoot, rootSelected := waveSelectAffectedGoPkgs(pkgs, changed)
 	if len(affected) > 0 {
-		args := append([]string{"test", "-race", "-count=1", "-p", strconv.Itoa(testParallel), "-timeout", timeout.String()}, affected...)
+		args := append([]string{"test", "-race", "-count=1", "-p", strconv.Itoa(testParallel), "-parallel", strconv.Itoa(resolveVerifyIntraTestParallel(testParallel, runtime.NumCPU())), "-timeout", timeout.String()}, affected...)
 		if err := runCmdStep(ctx, modDir, rep, "go-test-affected", "go", args...); err != nil {
 			return err
 		}

@@ -762,7 +762,7 @@ func TestVerifyTestParallelism(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read fake go log: %v", err)
 		}
-		wantArgs := "ARGS=test -race -p 8 -timeout 30m0s ./..."
+		wantArgs := "ARGS=test -race -p 8 -parallel " + strconv.Itoa(resolveVerifyIntraTestParallel(8, runtime.NumCPU())) + " -timeout 30m0s ./..."
 		if !strings.Contains(string(got), wantArgs) || !strings.Contains(string(got), "GOMAXPROCS_SET=16") {
 			t.Fatalf("unexpected fake go log:\n%s\nwant %q and GOMAXPROCS_SET=16", string(got), wantArgs)
 		}
@@ -779,7 +779,7 @@ func TestVerifyTestParallelism(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read fake go log: %v", err)
 		}
-		wantArgs = "ARGS=test -race -p 3 -timeout 30m0s ./..."
+		wantArgs = "ARGS=test -race -p 3 -parallel " + strconv.Itoa(resolveVerifyIntraTestParallel(3, runtime.NumCPU())) + " -timeout 30m0s ./..."
 		if !strings.Contains(string(got), wantArgs) || !strings.Contains(string(got), "GOMAXPROCS_UNSET") {
 			t.Fatalf("unexpected fake go log:\n%s\nwant %q and GOMAXPROCS_UNSET", string(got), wantArgs)
 		}
@@ -795,9 +795,31 @@ func TestVerifyTestParallelism(t *testing.T) {
 			t.Fatalf("read fake go log: %v", err)
 		}
 		wantDefault := max(2, min(4, runtime.NumCPU()/4))
-		wantArgs = "ARGS=test -race -p " + strconv.Itoa(wantDefault) + " -timeout 30m0s ./..."
+		wantArgs = "ARGS=test -race -p " + strconv.Itoa(wantDefault) + " -parallel " + strconv.Itoa(resolveVerifyIntraTestParallel(wantDefault, runtime.NumCPU())) + " -timeout 30m0s ./..."
 		if !strings.Contains(string(got), wantArgs) {
 			t.Fatalf("unexpected fake go log:\n%s\nwant %q", string(got), wantArgs)
+		}
+	})
+
+	t.Run("intra-package -parallel scaling prevents CPU oversubscription", func(t *testing.T) {
+		cases := []struct {
+			p, cpus, want int
+		}{
+			{0, 16, 1},
+			{4, 0, 1},
+			{2, 1, 1},
+			{2, 4, 1},
+			{2, 8, 3},
+			{3, 12, 3},
+			{4, 16, 3},
+			{2, 16, 4},
+			{8, 16, 1},
+			{4, 32, 4},
+		}
+		for _, tc := range cases {
+			if got := resolveVerifyIntraTestParallel(tc.p, tc.cpus); got != tc.want {
+				t.Errorf("resolveVerifyIntraTestParallel(%d, %d) = %d, want %d", tc.p, tc.cpus, got, tc.want)
+			}
 		}
 	})
 
@@ -819,7 +841,7 @@ func TestVerifyTestParallelism(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read fake go log: %v", err)
 		}
-		wantArgs := "ARGS=test -race -p 5 -timeout 30m0s ./..."
+		wantArgs := "ARGS=test -race -p 5 -parallel " + strconv.Itoa(resolveVerifyIntraTestParallel(5, runtime.NumCPU())) + " -timeout 30m0s ./..."
 		if !strings.Contains(string(got), wantArgs) {
 			t.Fatalf("unexpected fake go.work log:\n%s\nwant %q", string(got), wantArgs)
 		}

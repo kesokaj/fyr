@@ -8,13 +8,13 @@
 
 ## Now
 
-Wave 4 (Phase 12 + Phase 13A; `who: AI`) of `PLAN-2026-12-30-1235-plan-workflow-speed-release-triage-testing-strat` (`ADR-551`):
+Phase 13B (Closeout Part 2; `coordinator-only: yes`, `who: AI` -> final `who: user` cutover) of `PLAN-2026-12-30-1235-plan-workflow-speed-release-triage-testing-strat` (`ADR-551`):
 
-- [ ] Phase 12 — Tier 3.2c/3.3 `workflows/phase_loop.py` wave-staging, `ready_branches` & swarm docs (`workflows/phase_loop.py`, `workflows/fyr_wf_artifacts.py`, `skills/fyr-swarm/SKILL.md`, `after: Phase 6`, direct `builder` + `fyr land`, `who: AI`)
-- [ ] Phase 13A — Closeout Part 1: unthrottled `fyr verify` benchmark, fuzz smoke & living docs/SPEC sync (`coordinator-only: yes`, `who: AI`)
+- [ ] Phase 13B — Independent `reviewer` (`--code --docs`) + `security` over `v12.0.1..HEAD`, resolve high/medium findings with sibling-site sweeps, disposition low nits per 3-bucket triage (`who: AI`)
+- [ ] Phase 13B — Targeted isolated `fyr eval --home ~/.config/fyr/dev/fyr-eval --runner isolate review reviewer release feature` (`4 of 4 PASS`, `who: AI`)
+- [ ] Phase 13B — Close all `who: AI` plan boxes, sync `TODO.md`/`DREAM.md`, commit & push `main`, and run `/fyr-handoff` stopping cleanly at the `who: user` cutover box (`who: AI`)
+- [ ] Phase 13B — Real-home `fyr install` from clean pushed `main` (`drift none`, warning-free `binary`) and operator-tagged release cutover (`/fyr-release v12.1.0`, `who: user`)
 
 ## Next
-
-- Phase 13B Closeout Part 2 (independent `reviewer` + `security`, targeted `fyr eval`, handoff -> operator real-home install & release cutover)
 
 ## Backlog
