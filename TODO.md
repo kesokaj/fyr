@@ -11,5 +11,3 @@
 ## Next
 
 ## Backlog
-
-- 2026-12-30 · [left: operator] Decide whether rejected-proposal worsening suppression (> 25%) in `internal/metrics/diagnostics_health.go:254-281 (rejectedSignalBaseline)` keeps day-over-day prior-digest baseline or switches to `min(prevDigest, sig.Previous)` / rejection-day snapshot (`REVIEW-2026-12-30-2109-release-v12-1-0`)
