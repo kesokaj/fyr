@@ -53,6 +53,14 @@ Run for multi-wave, `PRD.md`, or architecture plans, and for single-phase plans 
 - **E2E vs deploy:** Service e2e builds/runs the container and hits `/health` + one real request; frontend e2e walks the golden path + one edge case (empty, error, unauthenticated) in a real browser. Cloud smoke runs inside `/fyr-release` via `DEPLOY-gcp`, never as a substitute for local e2e.
 - **Chat report at Done:** Check `git describe --tags --abbrev=0` or `fyr version` live before citing any version. Lead with a 1–2 line verdict, files by phase, tests added, cold-reader result, review outcome with verbatim rebuttals, e2e result, **Autonomous Decisions Log** (every `by: implementer` or `by: lead` D-row), deferred closed-set items, and a fenced `Next prompt:` block when work remains.
 
+### Wave-boundary review trigger
+
+On multi-wave plans, run a scoped `reviewer` pass (plus `security` when trust boundaries change) after a wave lands and before launching the next wave whenever the wave touches either:
+- `> 20` files across the wave, or
+- parsers, guards, schema migrations, or `internal/{hooks,gate,isolate}`.
+
+Scope the pass to the wave's landed commit range so defects and sibling sites are caught early instead of piling `60+` files into closeout. Apply 3-bucket triage (`skills/fyr-review/references/fix-and-record.md`): fix defects (with a mandatory sibling-site sweep) before starting the next wave, handle actionable doc fixes at closeout if non-blocking, and accept low nits inline without queueing them to `TODO.md`.
+
 ### Verification Serialization
 
 - Run at most one Go test, lint, or `fyr verify` command at a time in a checkout to avoid compile/cache contention and overlapping `.agents/scratch/verify.stamp` writes.

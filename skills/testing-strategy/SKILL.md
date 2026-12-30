@@ -22,6 +22,20 @@ Which tests a change owes, in which tier, against which fixture, and how the pro
 
 One tier never stands in for another: a green unit suite says nothing about the container, and a container that answers says nothing about the SQL.
 
+## CLI, harness, and embedded-SQLite tiers
+
+Projects shipping Go CLIs, agent harnesses, or embedded SQLite databases (without Postgres/containers/browsers) owe these tiers in addition to standard unit tests:
+
+| Tier | Command shape | What it proves | What it cannot prove |
+|---|---|---|---|
+| Go `Fuzz*` targets | `go test -run '^Fuzz' ./...` (seed corpus) and `go test -fuzz=Fuzz<Target> -fuzztime=2s ./internal/...` | parsers, guards, redactors, fence scanners, and boundary extractors hold invariants without panics or hangs on arbitrary input | semantic completeness beyond the checked invariants |
+| Stripped-`PATH` hermeticity | `go test -race ./internal/...` with `PATH=""` and injected `LookPath`/`Env` seams | cross-OS parity (Linux/macOS) with zero hidden reliance on ambient host binaries (`systemctl`, `launchctl`, etc.) | live OS service-manager behaviour |
+| `v(N-1)->vN` migration double-import round-trips | `go test -race ./internal/...` seeding a `v(N-1)` SQLite DB, upgrading to `vN`, exporting, and importing twice into a fresh DB | schema upgrades preserve data, repeated imports stay idempotent, and excluded record kinds stay out of trail exports | recovery from physical disk corruption |
+| Live-CLI golden envelopes | `go test -race ./internal/...` replaying sanitized captures of live external CLI output | adapters and JSON/text parsers match real tool envelopes rather than hand-written mock assumptions | uncaptured upstream CLI changes after capture |
+| Template + binary hook e2e | `go test -race ./internal/hooks` running `init` templates, `DESIGN.md`, and binary reads (e.g., `.png`) through hooks in `t.TempDir()` | scaffolded templates, config files, and non-UTF8/binary payloads pass hook guards and read clamps end-to-end | real-home host permissions or IDE UI wiring |
+
+Match each change to its tier: parser/guard/redactor/boundary edits owe `Fuzz*`; host-binary or OS-service code owes stripped-`PATH` hermeticity; embedded-SQLite schema or export/import edits owe `v(N-1)->vN` double-import round-trips; external CLI adapters owe live-CLI golden envelopes; init templates or binary-file hooks owe template + binary hook e2e.
+
 ## What a change owes
 
 | Change kind | Tiers owed |
