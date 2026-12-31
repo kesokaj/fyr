@@ -6,14 +6,11 @@
 
 ## Now
 
-Closeout Phase 5A (`coordinator-only: yes`) of `PLAN-2026-12-30-2319-plan-unify-fyr-triage-queue-front-door-short-row` (`ADR-552`):
+Closeout Phase 5B (`coordinator-only: yes`) of `PLAN-2026-12-30-2319-plan-unify-fyr-triage-queue-front-door-short-row` (`ADR-552`):
 
-- [ ] Scratch install (`--home .agents/scratch/home`, `fyr list`) & bare `fyr verify` (`who: AI`)
-- [ ] Closing docs parity sweep + independent `reviewer` (`--code --docs`) and `security` over `v12.1.0..HEAD`, fix confirmed findings, store `REVIEW-*` (`who: AI`)
-- [ ] Commit & push clean `main`, checkpoint real-home `fyr install` per `DEPLOY-local` § Operator steps, run `fyr record sync-todo` to refresh live `DREAM.md`, verify `fyr status` (`drift none`) & `fyr check` (`who: AI`)
+- [ ] Sequential isolated behavioural evals (`fyr eval --home ~/.config/fyr/dev/fyr-eval --runner isolate triage triage-dream dream retro` with real `$HOME` idle, expecting `4 of 4 PASS`) (`who: AI`)
+- [ ] Close `PLAN-2026-12-30-2319`, clear `TODO.md` `## Now`, run `/fyr-handoff`, and report live `git describe --tags --abbrev=0` + minor-release cue (`v12.2.0`) (`who: AI`)
 
 ## Next
-
-- Phase 5B Closeout Part 2 (isolated `fyr eval --home ~/.config/fyr/dev/fyr-eval --runner isolate triage triage-dream dream retro`, close plan, clear `TODO.md` `## Now`, `/fyr-handoff`; `who: AI`)
 
 ## Backlog

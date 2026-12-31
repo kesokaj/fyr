@@ -6,12 +6,12 @@
 ## Auto / Proposals
 
 <!-- fyr:auto-proposals:start -->
-- 2026-12-31 · [project/proposal] Verify graduation artifacts for the 4 escaped bugs in the 2026-12-23..2026-12-30 window (PROPOSAL-2026-12-31-0015-auto-project-verify-graduation-artifacts-for-the)
-- 2026-12-31 · [harness/proposal] Exempt numeric metric lines from key-name redaction in learning-input Metric numbers (PROPOSAL-2026-12-31-0015-auto-harness-exempt-numeric-metric-lines-from-ke)
-- 2026-12-30 · [harness/proposal] Inline subagent send_message findings and filter thinking blocks in SessionDigest extraction (PROPOSAL-2026-12-30-0416-auto-harness-inline-subagent-send-message-findin)
-- 2026-12-30 · [harness/skill] skills/review-standards/SKILL.md (a6d791a5…) (PROPOSAL-2026-12-30-0301-dream-harness-skills-review-standards-skill-md-a)
-- 2026-12-30 · [harness/procedure] Pin local directory traversals with os.OpenRoot and harden lockfile flock/PID checks (PROPOSAL-2026-12-30-0301-dream-harness-pin-local-directory-traversals-wit)
-- 2026-12-30 · [harness/rule] Use POSIX noclobber lock files instead of bare mkdir spinlocks in shell scripts (PROPOSAL-2026-12-30-0207-dream-harness-use-posix-noclobber-lock-files-ins)
-- 2026-12-30 · [project/memory] Ubuntu 26.04 uutils mkdir breaks concurrent shell directory locks (PROPOSAL-2026-12-30-0104-dream-project-ubuntu-26-04-uutils-mkdir-breaks-c)
-- 2026-12-30 · [project/proposal] Fix shadowed prompt-grant test assertion and fail closed on zero-match test filters (PROPOSAL-2026-12-30-0012-auto-project-fix-shadowed-prompt-grant-test-asse)
+- 2026-12-31 · [project/proposal] Verify graduation artifacts for the 4 escaped bugs in the… (`PROPOSAL-2026-12-31-0015-auto-project-verify-graduation-artifacts-for-the`)
+- 2026-12-31 · [harness/proposal] Exempt numeric metric lines from key-name redaction in learning-input Metric… (`PROPOSAL-2026-12-31-0015-auto-harness-exempt-numeric-metric-lines-from-ke`)
+- 2026-12-30 · [harness/proposal] Inline subagent send_message findings and filter thinking blocks in… (`PROPOSAL-2026-12-30-0416-auto-harness-inline-subagent-send-message-findin`)
+- 2026-12-30 · [harness/skill] skills/review-standards/SKILL.md (a6d791a5…) (`PROPOSAL-2026-12-30-0301-dream-harness-skills-review-standards-skill-md-a`)
+- 2026-12-30 · [harness/procedure] Pin local directory traversals with os.OpenRoot and harden lockfile flock/PID… (`PROPOSAL-2026-12-30-0301-dream-harness-pin-local-directory-traversals-wit`)
+- 2026-12-30 · [harness/rule] Use POSIX noclobber lock files instead of bare mkdir spinlocks in shell scripts (`PROPOSAL-2026-12-30-0207-dream-harness-use-posix-noclobber-lock-files-ins`)
+- 2026-12-30 · [project/memory] Ubuntu 26.04 uutils mkdir breaks concurrent shell directory locks (`PROPOSAL-2026-12-30-0104-dream-project-ubuntu-26-04-uutils-mkdir-breaks-c`)
+- 2026-12-30 · [project/proposal] Fix shadowed prompt-grant test assertion and fail closed on zero-match test… (`PROPOSAL-2026-12-30-0012-auto-project-fix-shadowed-prompt-grant-test-asse`)
 <!-- fyr:auto-proposals:end -->
