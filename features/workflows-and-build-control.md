@@ -80,9 +80,18 @@ Eleven Python files under `workflows/` coordinate parallel `run_workflow` subage
 
 `PreToolUse` guards `invoke_subagent`, `run_workflow` (enforcing the `~/.gemini/config/workflows/*.py` allowlist), `swarm`, and bash `CreateConversation` curls. On `invoke_subagent`, allowed concrete or orchestrator sessions and `browser` stay on omitted or `inherit` without forcing `"pro"`. Policy-blocked models and `flash` aliases fail with `[MODEL_POLICY]`, while `swarm` injects concrete catalog picks. `PreInvocation` emits a non-blocking `[MODEL_POLICY_VIOLATION]` warning when an interactive session uses a blocked model.
 
+## Unified queue triage (`/fyr-triage`)
+
+`/fyr-triage [backlog|dream|all]` is the single queue front door feeding Agent Briefs, `/fyr-swarm`, and `/fyr-retro` (`ADR-552`). It runs inline in the main thread without adding a `triage` subagent.
+
+- **`default` / `backlog`:** Triages GitHub issues/PRs, `TODO.md` `## Backlog`, and open project `BUG-*` records only. Excludes `DREAM.md` proposals unless you pass an explicit `PROPOSAL-*` ID.
+- **`dream`:** Combines `DREAM.md` `PROPOSAL-*` rows with internal `/fyr-dream` Steps 1–4 `MEMORY-*` checks in one numbered list. Approved rule, skill, procedure, memory, and promoted-memory items hand off conditionally to `/fyr-retro` pre-triaged apply. Non-escalating runs apply rejections and memory edits directly. Escalations record under `Triage Dream — <project> (<date>)`, preserving the `Retro —` cursor of `/fyr-retro`. Code and bug proposals route to Agent Briefs or `/fyr-swarm`. Verified harness checkouts auto-detect `/fyr-retro --harness` apply; consumer repos keep harness proposals `queued` (`ADR-070`).
+- **`all`:** Runs `backlog` and `dream` together in one grouped view with one numbered approval list.
+- **Direct skills and evals:** `/fyr-retro` stays directly callable and remains the sole owner of the `dreamer` subagent. `/fyr-dream` stays intact as the internal memory consolidation engine. Eval row `triage-dream` covers this flow alongside `triage`, `dream`, `retro`, and `dreamer`.
+
 ## Drift and trace checking
 
-`fyr check` (`internal/check`, `SPEC-fyr-docs-harness`) runs read-only drift, style, budget, scaffold, and trace checks. It scans tracked Markdown (skipping `DREAM.md`, `TODO.md`, `ROADMAP.md`, `PLAN.md`, `.fyr-noindex`, and vendored dirs) plus `current` records. `todo-sync` flags open `PLAN-*`/`BUG-*` missing from `TODO.md` and emits advisory `dream-proposal-sync:` / `dream-proposal-orphan:` notes for `DREAM.md` (`ADR-548`).
+`fyr check` (`internal/check`, `SPEC-fyr-docs-harness`) runs read-only drift, style, budget, scaffold, and trace checks. It scans tracked Markdown (skipping `DREAM.md`, `TODO.md`, `ROADMAP.md`, `PLAN.md`, `.fyr-noindex`, and vendored dirs) plus `current` records. `todo-sync` flags open `PLAN-*`/`BUG-*` missing from `TODO.md` and emits advisory `dream-proposal-sync:` / `dream-proposal-orphan:` notes for `DREAM.md` (`ADR-548`). `TODO.md` `## Backlog`, `ROADMAP.md` `## Planned`, and `DREAM.md` `## Auto / Proposals` share the `ADR-552` short-row format (`MaxProposalSummaryRunes = 80`, verbatim backticked IDs). Checkboxes stay in `TODO.md` `## Now` only.
 
 1. **CLI and path parity (`docsRule`):** Intersects binary flags with AST-scanned `cmd/fyr/*.go` `FlagSet` calls (`internal/check/flags_ast.go`). It verifies every `fyr` command, repo-relative path, heading anchor, and undocumented flag (`flag-undoc`).
 2. **Track 1 style and DB safety (`docs-style`):** Runs five hard rules on git human docs (`internal/check/style.go`). They check frontmatter, guarded destructive blocks, `<= 12` Mermaid nodes, `<details>` for `> 12`-row tables, and banned fluff. Agent-only `brain.db` `guide` and `deploy` records run frontmatter and destructive-command safety checks only. Advisory `docs-style-note` hints (`< 80%` STE, `<repo>/.agents/glossary.json`) run on git Track 1 docs only.

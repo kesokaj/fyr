@@ -62,7 +62,7 @@ The risk rubric (`internal/auto/rubric.go`, mirrored in `skills/fyr-auto/SKILL.m
 
 ## The `k=3` behavioural eval gate
 
-Before landing a `harness-edit` or harness `distill` branch (`work/auto-*`), `internal/auto/sim_gate.go` short-circuits duplicate non-trail diffs (`>= 0.85` line-Jaccard similarity against rejected attempts within `30d`). `internal/auto/eval_plan.go` verifies matching eval rows exist (`hasMatchingEvalRows`). It then runs a bounded `k=3` comparison (`<= 24` sessions) with `fyr eval --expect-skill` across targeted, regression, and `holdout.md` rows, rejecting skill ties when the edited skill never loaded:
+Before landing a `harness-edit` or harness `distill` branch (`work/auto-*`), `internal/auto/sim_gate.go` short-circuits duplicate non-trail diffs (`>= 0.85` line-Jaccard similarity against rejected attempts within `30d`). `internal/auto/eval_plan.go` verifies matching eval rows exist (`hasMatchingEvalRows`), including `triage-dream` alongside `triage`, `dream`, `retro`, and `dreamer`. It then runs a bounded `k=3` comparison (`<= 24` sessions) with `fyr eval --expect-skill` across targeted, regression, and `holdout.md` rows, rejecting skill ties when the edited skill never loaded:
 
 ```mermaid
 sequenceDiagram
@@ -81,7 +81,7 @@ sequenceDiagram
     end
 ```
 
-`fyr auto` never pushes commits and never writes into your real `$HOME`. On clean `main` scaffolded checkouts, `fyr auto` and `fyr dream` sync `DREAM.md` and `TODO.md` (`chore(fyr): sync DREAM and TODO`, never pushing). Activity entries write strictly to `brain.db` `activity_log` (`fyr record log`), never Git `LOG.md` (`ADR-549`). Root `DREAM.md` maintains fenced `## Auto / Proposals` (`ADR-548`), empty at `0` queued proposals and capped at `20` rows plus one overflow line. Sync strips legacy fenced proposal blocks from `TODO.md` while keeping active work untouched. Sync skips active `.agents/scratch/release.lock` (plus legacy `preflight.lock`, `2h` TTL) or repo and session activity within `15m`. Accepted skill edits stay as one local commit marked `install pending` until you review, run `fyr install`, and push (`R8`, `R9`). On binary or zip machines, skill-rewrite findings stay queued as `target: harness` proposals.
+`fyr auto` never pushes commits and never writes into your real `$HOME`. On clean `main` scaffolded checkouts, `fyr auto` and `fyr dream` sync `DREAM.md` and `TODO.md` (`chore(fyr): sync DREAM and TODO`, never pushing). Activity entries write strictly to `brain.db` `activity_log` (`fyr record log`), never Git `LOG.md` (`ADR-549`). Root `DREAM.md` maintains fenced `## Auto / Proposals` (`ADR-548`, `ADR-552`), empty at `0` queued proposals and capped at `20` rows plus one overflow line. Rendered rows follow ``- YYYY-MM-DD · [<tag>] <summary <= 80 runes> (`<ID>`)``, clamping display text to `MaxProposalSummaryRunes = 80` while preserving verbatim backticked IDs for `fyr check` and full titles in `brain.db`. `TODO.md` `## Backlog` and `ROADMAP.md` `## Planned` use the same short-row format, keeping checkboxes in `TODO.md` `## Now` only. Sync strips legacy fenced proposal blocks from `TODO.md` while keeping active work untouched. Sync skips active `.agents/scratch/release.lock` (plus legacy `preflight.lock`, `2h` TTL) or repo and session activity within `15m`. Accepted skill edits stay as one local commit marked `install pending` until you review, run `fyr install`, and push (`R8`, `R9`). On binary or zip machines, skill-rewrite findings stay queued as `target: harness` proposals.
 
 <details>
 <summary>Active & retired gates and the 6 dreaming task classes</summary>
@@ -110,6 +110,15 @@ sequenceDiagram
 
 </details>
 
+## Triaging proposals and memory (`/fyr-triage dream`)
+
+`/fyr-triage [backlog|dream|all]` is the unified queue front door for local queues and overnight proposals (`ADR-552`). Use `/fyr-triage dream` to review `DREAM.md` proposals and `MEMORY-*` cards in one numbered approval list.
+
+- **Queue modes:** `default`/`backlog` triages GitHub issues/PRs, `TODO.md` `## Backlog`, and open `BUG-*` records only. `dream` triages `DREAM.md` `PROPOSAL-*` rows plus an internal `/fyr-dream` Steps 1–4 `MEMORY-*` check. `all` combines both queues in one grouped view.
+- **Kind-based routing:** Approved rule, skill, procedure, and memory proposals plus promoted memories hand off conditionally to `/fyr-retro` pre-triaged apply. Non-escalating runs apply rejections and memory edits directly without invoking `/fyr-retro`. Code and bug proposals route to Agent Briefs or `/fyr-swarm`.
+- **Cursor and harness isolation:** Escalated runs record under `Triage Dream — <project> (<date>)`, preserving the `Retro —` cursor of `/fyr-retro`. Verified harness checkouts auto-detect and hand off to `/fyr-retro --harness` apply; consumer repos keep harness proposals `queued` (`ADR-070`; see `SPEC-fyr-delivery` § The model for delivery boundaries).
+- **Intact skills and evals:** `/fyr-retro` stays directly callable and remains the sole owner of the `dreamer` subagent. `/fyr-dream` stays intact as the internal memory consolidation engine. Eval row `triage-dream` pins this workflow alongside `triage`, `dream`, `retro`, and `dreamer`.
+
 ## Automatic conversation retention (`fyr conversations`)
 
 `fyr conversations` archives and deletes stale Antigravity conversations in two stages via Antigravity's loopback `ConversationService` API (`ADR-538`). It never writes directly to Antigravity SQLite files and never adds a second OS timer.
@@ -124,6 +133,7 @@ sequenceDiagram
 Preview automation gates safely, check full CLI flags, or inspect recent session ratings:
 
 - Run `fyr auto status`, `fyr auto sim status`, `fyr auto check-drafts`, `fyr auto log`, or `fyr auto run --dry-run` to inspect state safely.
+- Run `/fyr-triage dream` (or `/fyr-triage all`) to triage queued `DREAM.md` proposals and `MEMORY-*` verdicts.
 - Preview conversation retention safely with `fyr conversations status` or `fyr conversations prune --dry-run`.
 - Check all `fyr dream` and `fyr auto` flags in [CLI Reference](../docs/cli-reference.md).
 - View conversation ratings and background runs in `fyr report --web` or `fyr report --md`.

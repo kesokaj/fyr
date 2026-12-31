@@ -33,6 +33,8 @@ These terms govern hook gates, worker leases, and component IDs.
 | `COORDINATE_SUBTASKS` | Advisory `PreInvocation` directive for `>= 3` feature or task slices; hard `[COORDINATOR_GUARD]` blocks require an opt-in `coordinator-only` marker (`VET_FIRST` retired in `v11.0.0`, `ADR-546`). |
 | `DraftsOnly` | `fyr auto` mode using a scratch workspace without cloning git, writing JSONL drafts on dirty or non-git dirs. |
 | `scaffold-docs` | `fyr check` rule enforcing the 9-item Git scaffold (`README.md`, `AGENTS.md`, `PRD.md`, `SDD.md`, `TDD.md`, `TODO.md`, `ROADMAP.md`, `DREAM.md`, `docs/`; `ADR-549`). |
+| `/fyr-triage` | Unified queue front door (`backlog`\|`dream`\|`all`; `ADR-552`). Routes backlog items, `DREAM.md` proposals, and `MEMORY-*` verdicts to Agent Briefs, `/fyr-swarm`, or `/fyr-retro` apply. |
+| `Short-row queue` | Uniform `ADR-552` queue row (``- YYYY-MM-DD · [<tag>] <summary <= 80 runes> (`<ID>`)``) for `TODO.md` `## Backlog`, `ROADMAP.md` `## Planned`, and `DREAM.md` `## Auto / Proposals`; checkboxes stay in `TODO.md` `## Now`. |
 
 ## Track 1–5 Documentation Taxonomy
 
@@ -42,6 +44,6 @@ These terms govern hook gates, worker leases, and component IDs.
 |---|---|
 | Track 1 | Git human docs (`README.md`, `SDD.md`, `TDD.md`, `Workflow.md`, optional `DESIGN.md`, `docs/`, `features/`), checked for STE (~80%). |
 | Track 2 | Agent files (`AGENTS.md`, `context/`, `rules/`, `skills/`, `agents/`) and SQLite stores (`brain.db`, `search.db`, `metrics.db`). |
-| Track 3 | Shared contracts (`PRD.md`, `TODO.md`, `ROADMAP.md`, `DREAM.md`, plus `SPEC-*` and `PLAN-*` in `brain.db`). |
+| Track 3 | Shared contracts (`PRD.md`, `TODO.md`, `ROADMAP.md`, `DREAM.md`, plus `SPEC-*` and `PLAN-*` in `brain.db`). Queue files use the `ADR-552` short-row format. |
 | Track 4 | Ephemeral projections (`fyr ast --slice`, `--symbol`, `--contracts`, `--skeleton`), never committed. |
 | Track 5 | Immutable trail (`change`, `adr`, `handoff`, `review`, `retro`, `bug`, `testing`) and `activity_log` (`fyr record log`) in `brain.db`. |

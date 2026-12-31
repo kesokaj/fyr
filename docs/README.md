@@ -12,12 +12,12 @@ Use these files to deploy, inspect commands, and look up core terms.
 
 ## Related Root Documents
 
-Read the root Markdown files for project scope, architecture, and active queues.
+Read the root Markdown files for project scope, architecture, and active queues. `TODO.md`, `ROADMAP.md`, and `DREAM.md` follow one short-row contract (`ADR-552`) triaged through `/fyr-triage [backlog|dream|all]`.
 
-- [`README.md`](../README.md) — Project overview, installation steps, and delivery model.
+- [`README.md`](../README.md) — Project overview, installation steps, and delivery model link.
 - [`PRD.md`](../PRD.md) — Non-negotiable requirements and known limits.
 - [`SDD.md`](../SDD.md) — Component boundaries and design decisions.
 - [`TDD.md`](../TDD.md) — Technical design and test matrix.
-- [`TODO.md`](../TODO.md) — Active work queue and immediate follow-up items.
-- [`ROADMAP.md`](../ROADMAP.md) — Planned future features not yet started.
-- [`DREAM.md`](../DREAM.md) — Deterministic projection of queued global proposals.
+- [`TODO.md`](../TODO.md) — Active work queue (`## Now` checkboxes) and short-row `## Backlog` entries.
+- [`ROADMAP.md`](../ROADMAP.md) — Planned future features using the same short-row format (`## Planned`).
+- [`DREAM.md`](../DREAM.md) — Deterministic projection of queued global proposals (`<= 80`-rune summaries; details in `brain.db`).
