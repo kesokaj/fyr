@@ -297,6 +297,9 @@ func TestRedactShapes(t *testing.T) {
 		strings.Join([]string{"// Must-", "pass", ": canonical install still works."}, ""),
 		strings.Join([]string{"// fast-", "pass", ": quick validation only"}, ""),
 		strings.Join([]string{`"trailing `, "tok", `ens": `, "`{\"root_cause\":\"x\",\"what\":\"y\"}{}`,"}, ""),
+		// Numeric token telemetry metrics (unquoted JSON float/integer literals).
+		strings.Join([]string{`  "A.mean_`, "tok", `en_efficiency": 4.863013698630137,`}, ""),
+		strings.Join([]string{`  "`, "tok", `ens_in": 123456,`}, ""),
 	} {
 		// "ASIAN" contains the ASIA prefix: accepted over-redaction, pinned
 		// here so a change to it is deliberate.
@@ -599,10 +602,25 @@ func TestRedactNumericTokenCountNearMisses(t *testing.T) {
 		"bypass=true",
 		"compass: enabled",
 		"surpass=1000",
+		strings.Join([]string{`  "A.mean_`, "tok", `en_efficiency": 4.8630137,`}, ""),
+		strings.Join([]string{`{"A.mean_`, "tok", `en_efficiency": 4.863013698630137}`}, ""),
+		strings.Join([]string{`  "A.mean_`, "tok", `en_efficiency": 0,`}, ""),
+		strings.Join([]string{`  "mean_`, "tok", `en_efficiency": 3.5,`}, ""),
+		strings.Join([]string{`  "mean-`, "tok", `en-efficiency": 1.25e-05,`}, ""),
+		strings.Join([]string{`  "mean_`, "tok", `en_efficiency": -0.125,`}, ""),
+		strings.Join([]string{`  "`, "tok", `en_efficiency": 4.125,`}, ""),
+		strings.Join([]string{`  "`, "tok", `ens_in": 245000,`}, ""),
+		strings.Join([]string{`  "`, "tok", `ens_out": 128500,`}, ""),
+		strings.Join([]string{`  "`, "tok", `en_count": 42000,`}, ""),
+		strings.Join([]string{`  "`, "tok", `en_budget": 200000,`}, ""),
+		strings.Join([]string{`  "`, "tok", `en_limit": 300000,`}, ""),
 	}
 	for _, s := range benign {
 		if got := Redact(s); got != s {
 			t.Errorf("Redact(%q) = %q, want unredacted", s, got)
+		}
+		if got := RedactJSONL(s); got != s {
+			t.Errorf("RedactJSONL(%q) = %q, want unredacted", s, got)
 		}
 	}
 	mustRedact := []string{
@@ -622,10 +640,26 @@ func TestRedactNumericTokenCountNearMisses(t *testing.T) {
 		"MYSQL_" + "PWD=letmein",
 		`log\n` + "tok" + "en=abc12345",
 		"--pass" + "word letmein",
+		strings.Join([]string{`"A.mean_`, "tok", `en_efficiency": "`, "sk_", "live_", "FAKEVALUEFAKEVALUE", `"`}, ""),
+		strings.Join([]string{`"A.mean_`, "tok", `en_efficiency": "4.8630137"`}, ""),
+		strings.Join([]string{"mean_", "tok", "en_efficiency=abc12345"}, ""),
+		strings.Join([]string{"mean_", "tok", "en_efficiency=012345"}, ""),
+		strings.Join([]string{"mean_", "tok", "en_efficiency=-123456"}, ""),
+		strings.Join([]string{"mean_", "tok", "en_efficiency=1234567890"}, ""),
+		strings.Join([]string{"--mean_", "tok", "en_efficiency 4.8630137"}, ""),
+		strings.Join([]string{"--est_", "tok", "ens 123456"}, ""),
+		strings.Join([]string{"api_", "tok", "en_efficiency=4.8630137"}, ""),
+		strings.Join([]string{"tok", "en=4.8630137"}, ""),
+		strings.Join([]string{"auth_", "tok", "en=4.8630137"}, ""),
+		strings.Join([]string{`{"A.mean_`, "tok", `en_efficiency": 4.8630137, "api_`, `key": "FAKEVALUE"}`}, ""),
+		strings.Join([]string{"mean_", "tok", "en_efficiency=1." + strings.Repeat("9", 30)}, ""),
 	}
 	for _, s := range mustRedact {
 		if got := Redact(s); got == s {
 			t.Errorf("Redact(%q) did not redact, want redacted", s)
+		}
+		if got := RedactJSONL(s); got == s {
+			t.Errorf("RedactJSONL(%q) did not redact, want redacted", s)
 		}
 	}
 }

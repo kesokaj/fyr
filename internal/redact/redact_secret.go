@@ -37,7 +37,20 @@ var fixturePluralPrefixes = map[string]bool{
 	"malformed": true, "invalid": true, "multiple": true, "duplicate": true,
 }
 
-const maxBenignKeyLookback = 32
+var numericTokenMetricKeys = map[string]bool{
+	"mean_token_efficiency": true,
+	"token_efficiency":      true,
+	"tokens_in":             true,
+	"tokens_out":            true,
+	"token_count":           true,
+	"token_budget":          true,
+	"token_limit":           true,
+}
+
+const (
+	maxBenignKeyLookback = 32
+	maxMetricFloatLen    = 24
+)
 
 func isTokenCountDigits(s string) bool {
 	if s == "" || len(s) > 9 {
@@ -51,6 +64,68 @@ func isTokenCountDigits(s string) bool {
 	return true
 }
 
+func isJSONMetricNumber(s string) bool {
+	if s == "" || len(s) > maxMetricFloatLen {
+		return false
+	}
+	if !strings.ContainsAny(s, ".eE") {
+		return (len(s) == 1 || s[0] != '0') && isTokenCountDigits(s)
+	}
+	return isJSONFloatLiteral(s)
+}
+
+func isJSONFloatLiteral(s string) bool {
+	i := 0
+	if s[i] == '-' {
+		i++
+	}
+	intEnd, ok := scanJSONIntPart(s, i)
+	if !ok {
+		return false
+	}
+	i = intEnd
+	if i < len(s) && s[i] == '.' {
+		i = scanDigits(s, i+1)
+		if i == intEnd+1 {
+			return false
+		}
+	}
+	if i < len(s) && (s[i] == 'e' || s[i] == 'E') {
+		i++
+		if i < len(s) && (s[i] == '+' || s[i] == '-') {
+			i++
+		}
+		expStart := i
+		i = scanDigits(s, i)
+		if i == expStart {
+			return false
+		}
+	}
+	return i == len(s)
+}
+
+func scanJSONIntPart(s string, start int) (int, bool) {
+	if start >= len(s) || s[start] < '0' || s[start] > '9' {
+		return 0, false
+	}
+	if s[start] == '0' {
+		end := start + 1
+		if end < len(s) && s[end] >= '0' && s[end] <= '9' {
+			return 0, false
+		}
+		return end, true
+	}
+	return scanDigits(s, start), true
+}
+
+func scanDigits(s string, start int) int {
+	i := start
+	for i < len(s) && s[i] >= '0' && s[i] <= '9' {
+		i++
+	}
+	return i
+}
+
 func isNumericTokenCountKey(key string) bool {
 	prefix, ok := strings.CutSuffix(key, "tokens")
 	if !ok {
@@ -58,6 +133,10 @@ func isNumericTokenCountKey(key string) bool {
 	}
 	prefix = strings.TrimRight(prefix, "_-")
 	return numericCountPrefixes[prefix]
+}
+
+func isNumericTokenMetricKey(key string) bool {
+	return isNumericTokenCountKey(key) || numericTokenMetricKeys[strings.ReplaceAll(key, "-", "_")]
 }
 
 func isPassLikeKey(key string) bool {
@@ -68,8 +147,8 @@ func isBenignPassProse(key, sep, flag string) bool {
 	return sep == ":" && flag == "" && proseCompoundKeys[key]
 }
 
-func isBenignNumericTokenCount(key, v string) bool {
-	return !strings.Contains(key, "api") && isNumericTokenCountKey(key) && isTokenCountDigits(strings.TrimRight(v, "}]"))
+func isBenignNumericTokenCount(key, flag, v string) bool {
+	return flag == "" && !strings.Contains(key, "api") && isNumericTokenMetricKey(key) && isJSONMetricNumber(strings.TrimRight(v, "}]"))
 }
 
 func isBenignTokensFixtureKey(fullKey string) bool {
@@ -200,7 +279,7 @@ func evalSecretMatch(s string, loc []int, off int) (bool, int) {
 		return false, sepEnd
 	}
 	v := trimSecretBare(scanBareSecretToken(s, valStart))
-	if isBenignNumericTokenCount(key, v) {
+	if isBenignNumericTokenCount(key, flag, v) {
 		return false, sepEnd
 	}
 	return len(v) >= 8 || len(v) >= 6 && strings.ContainsAny(v, "0123456789"), sepEnd

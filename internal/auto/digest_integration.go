@@ -2,7 +2,6 @@ package auto
 
 import (
 	"cmp"
-	"encoding/json"
 	"fmt"
 	"os"
 	"regexp"
@@ -352,21 +351,13 @@ func isAutoSkillProposal(rec brain.Record, kept []string) bool {
 	return strings.Contains(rec.Title+"\n"+rec.Body, "skills/")
 }
 
-func (r *run) redactedDailyDigest() string {
-	d, err := metrics.ReadLatestDailyDigest(r.o.Home)
-	if err != nil || d == nil {
-		return ""
-	}
-	return marshalRedactedJSON(func() (any, error) { return d, nil })
-}
-
 var (
 	memoryIndexLineRe = regexp.MustCompile(`^-\s+[a-z0-9][a-z0-9-]*\s+\((?:semantic|procedural|episodic|user|feedback|project|reference),\s*[0-9]+\.[0-9]{2}\)(?:\s+\[global\])?\s+(?:—|--)\s+`)
 	recordListLineRe  = regexp.MustCompile(`^(?:global:)?(?:ADR|BUG|CHANGE|DEPLOY|FEEDBACK|GUIDE|HANDOFF|MEMORY|PLAN|PROPOSAL|RESEARCH|REVIEW|SPEC|TEST)-[A-Za-z0-9_-]+\s+(?:adr|bug|change|deploy|feedback|guide|handoff|memory|plan|proposal|research|review|spec|testing)\s+(?:open|closed|current|queued|accepted|superseded|retired|graduated|draft|rejected|applied:\S+|-)\s+\d{4}-\d{2}-\d{2}\s+`)
 	memoryFooterRe    = regexp.MustCompile(`^\(…\s+\d+\s+more:\s+fyr record list\b`)
 )
 
-type pendingToolCall struct{ name, cmd string }
+type pendingToolCall struct{ name, cmd, msg string }
 
 func (w *digestWalker) consumePendingTool(stepTool, stepCmd string) (string, string) {
 	if len(w.pendingTools) == 0 {
@@ -378,36 +369,6 @@ func (w *digestWalker) consumePendingTool(stepTool, stepCmd string) (string, str
 		return cmp.Or(stepTool, head.name), cmp.Or(stepCmd, head.cmd)
 	}
 	return stepTool, stepCmd
-}
-
-func extractToolCallCommand(m map[string]any) string { return extractCommandFromMap(m, 0) }
-
-func extractCommandFromMap(m map[string]any, depth int) string {
-	if depth > 4 || len(m) == 0 {
-		return ""
-	}
-	if cmd := firstString(m, "CommandLine", "command_line", "command", "cmd"); cmd != "" {
-		return cmd
-	}
-	for _, k := range []string{"args", "arguments", "input", "function"} {
-		if cmd := extractCommandFromValue(m[k], depth+1); cmd != "" {
-			return cmd
-		}
-	}
-	return ""
-}
-
-func extractCommandFromValue(v any, depth int) string {
-	switch x := v.(type) {
-	case map[string]any:
-		return extractCommandFromMap(x, depth)
-	case string:
-		var sub map[string]any
-		if strings.HasPrefix(strings.TrimSpace(x), "{") && json.Unmarshal([]byte(x), &sub) == nil {
-			return extractCommandFromMap(sub, depth)
-		}
-	}
-	return ""
 }
 
 func hasNonZeroCommandExit(content string) bool {

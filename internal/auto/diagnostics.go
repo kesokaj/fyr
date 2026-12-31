@@ -1,6 +1,7 @@
 package auto
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -126,4 +127,120 @@ func (r *run) redactedDiagnosticSection(root string) string {
 		lines = append(lines, redact.Redact(line))
 	}
 	return strings.Join(lines, "\n")
+}
+
+func (r *run) redactedDailyDigest() string {
+	d, err := metrics.ReadLatestDailyDigest(r.o.Home)
+	if err != nil || d == nil {
+		return ""
+	}
+	return marshalRedactedJSON(func() (any, error) { return d, nil })
+}
+
+const (
+	redactedJSONSentinel  = "[redacted by fyr]"
+	redactedJSONFailClose = `{"redacted":"[redacted by fyr]"}`
+)
+
+func marshalRedactedJSON(fn func() (any, error)) string {
+	v, err := fn()
+	if err != nil {
+		return ""
+	}
+	b, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		return ""
+	}
+	pretty := string(b)
+	if isCleanRedactedJSON(pretty) {
+		return pretty
+	}
+	if hasMultilineBlockRedaction(pretty) {
+		return redactedJSONFailClose
+	}
+	return sanitizePrettyJSON(pretty)
+}
+
+func isCleanRedactedJSON(s string) bool {
+	return redact.RedactJSONL(s) == s && redact.Redact(s) == s
+}
+
+func hasMultilineBlockRedaction(s string) bool {
+	const blockPrefix = "[redacted by fyr: "
+	return strings.Contains(redact.Redact(s), blockPrefix) || strings.Contains(redact.RedactJSONL(s), blockPrefix)
+}
+
+func sanitizePrettyJSON(pretty string) string {
+	dec := json.NewDecoder(strings.NewReader(pretty))
+	dec.UseNumber()
+	var decoded any
+	if err := dec.Decode(&decoded); err != nil {
+		return redactedJSONFailClose
+	}
+	clean := redactJSONValue(decoded)
+	out, err := json.MarshalIndent(clean, "", "  ")
+	if err != nil || !json.Valid(out) || !isCleanRedactedJSON(string(out)) {
+		return redactedJSONFailClose
+	}
+	return string(out)
+}
+
+func redactJSONValue(v any) any {
+	switch x := v.(type) {
+	case string:
+		if !isCleanRedactedJSON(x) {
+			return redactedJSONSentinel
+		}
+		return x
+	case map[string]any:
+		return redactJSONMap(x)
+	case []any:
+		out := make([]any, len(x))
+		for i, elem := range x {
+			out[i] = redactJSONValue(elem)
+		}
+		return out
+	default:
+		return v
+	}
+}
+
+func redactJSONMap(m map[string]any) map[string]any {
+	out := make(map[string]any, len(m))
+	dropped := false
+	for k, v := range m {
+		if !isCleanRedactedJSON(k) {
+			dropped = true
+			continue
+		}
+		cleanVal := redactJSONValue(v)
+		if !isCleanJSONEntry(k, jsonEntryProbe(cleanVal)) {
+			dropped = true
+			continue
+		}
+		out[k] = cleanVal
+	}
+	if dropped {
+		out["_redacted"] = redactedJSONSentinel
+	}
+	return out
+}
+
+func jsonEntryProbe(v any) any {
+	switch v.(type) {
+	case map[string]any:
+		return map[string]any{}
+	case []any:
+		return []any{}
+	default:
+		return v
+	}
+}
+
+func isCleanJSONEntry(k string, v any) bool {
+	b, err := json.MarshalIndent(map[string]any{k: v}, "", "  ")
+	if err != nil {
+		return false
+	}
+	return isCleanRedactedJSON(string(b))
 }

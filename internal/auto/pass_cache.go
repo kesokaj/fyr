@@ -1,12 +1,16 @@
 package auto
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/kesokaj/fyr/internal/brain"
 	"github.com/kesokaj/fyr/internal/metrics"
+	"github.com/kesokaj/fyr/internal/redact"
+	"github.com/kesokaj/fyr/internal/trail"
 )
 
 type convCacheKey struct {
@@ -130,4 +134,126 @@ func (r *run) sweepMetricsSnapshot() (*metrics.Store, func()) {
 		}
 	}
 	return r.sweepCache.metricsStore, func() {}
+}
+
+func isSendMessageTool(name string) bool {
+	return strings.EqualFold(name, "send_message") || strings.HasSuffix(strings.ToLower(name), ":send_message")
+}
+
+func extractCallTools(raw any) []pendingToolCall {
+	tcs, ok := raw.([]any)
+	if !ok {
+		return nil
+	}
+	var tools []pendingToolCall
+	for _, rawTC := range tcs {
+		tm, ok := rawTC.(map[string]any)
+		if !ok {
+			continue
+		}
+		name := firstString(tm, "name", "tool")
+		if name == "" {
+			continue
+		}
+		tc := pendingToolCall{name: name, cmd: extractToolCallCommand(tm)}
+		if isSendMessageTool(name) {
+			tc.msg = extractSendMessage(tm)
+		}
+		tools = append(tools, tc)
+	}
+	return tools
+}
+
+func extractToolCallCommand(m map[string]any) string {
+	return extractFieldFromMap(m, 0, "CommandLine", "command_line", "command", "cmd")
+}
+
+func extractSendMessage(m map[string]any) string {
+	return extractFieldFromMap(m, 0, "Message", "message")
+}
+
+func extractFieldFromMap(m map[string]any, depth int, keys ...string) string {
+	if depth > 4 || len(m) == 0 {
+		return ""
+	}
+	if val := firstString(m, keys...); val != "" {
+		return val
+	}
+	for _, k := range []string{"args", "arguments", "input", "function"} {
+		if val := extractFieldFromValue(m[k], depth+1, keys...); val != "" {
+			return val
+		}
+	}
+	return ""
+}
+
+func extractFieldFromValue(v any, depth int, keys ...string) string {
+	switch x := v.(type) {
+	case map[string]any:
+		return extractFieldFromMap(x, depth, keys...)
+	case string:
+		var sub map[string]any
+		if strings.HasPrefix(strings.TrimSpace(x), "{") && json.Unmarshal([]byte(x), &sub) == nil {
+			return extractFieldFromMap(sub, depth, keys...)
+		}
+	}
+	return ""
+}
+
+func summarizeSendMessage(raw string) string {
+	redacted := redact.Redact(raw)
+	var parts []string
+	walkDigestLines(redacted, func(sub string) {
+		s := oneLine(sub)
+		if s == "" || isNoiseMetadataLine(strings.ToLower(s)) {
+			return
+		}
+		parts = append(parts, s)
+	})
+	if len(parts) == 0 {
+		return ""
+	}
+	return trail.TruncateUTF8(strings.Join(parts, " ; "), 400)
+}
+
+func redactStepContent(st transcriptStep, line string) string {
+	if st.rawJSON {
+		return redact.RedactJSONL(line)
+	}
+	return redact.Redact(st.content)
+}
+
+func isStructuredEmptyStep(m map[string]any, st transcriptStep) bool {
+	if isPlannerRole(st.role) || len(st.callTools) > 0 || st.stepMsg != "" {
+		return true
+	}
+	if st.stepTool != "" && !isToolResultRole(st.role) && st.status != "ERROR" {
+		return true
+	}
+	for _, k := range []string{"thinking", "thought", "content"} {
+		if _, ok := m[k]; ok {
+			return true
+		}
+	}
+	return false
+}
+
+func isSkippedStepRole(role string) bool {
+	return strings.EqualFold(role, "SYSTEM_MESSAGE") || strings.EqualFold(role, "THINKING") || strings.EqualFold(role, "THOUGHT")
+}
+
+func isUserRole(role string) bool {
+	return strings.EqualFold(role, "user") || strings.EqualFold(role, "USER_INPUT")
+}
+
+func isPlannerRole(role string) bool {
+	return strings.EqualFold(role, "PLANNER_RESPONSE") || strings.EqualFold(role, "assistant")
+}
+
+func isToolResultRole(role string) bool {
+	return strings.EqualFold(role, "GENERIC") || strings.EqualFold(role, "tool") || strings.EqualFold(role, "tool_result")
+}
+
+func isToolExecutionError(content string) bool {
+	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(content)), "encountered error in tool execution:")
 }

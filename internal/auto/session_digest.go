@@ -27,6 +27,7 @@ type SessionDigest struct {
 	Actions   []string
 	Decisions []string
 	Errors    []string
+	Messages  []string
 	Outcome   string
 }
 
@@ -138,13 +139,15 @@ func walkDigestLines(raw string, fn func(string)) {
 }
 
 type transcriptStep struct {
-	role      string
-	status    string
-	content   string
-	rawJSON   bool
-	stepTool  string
-	stepCmd   string
-	callTools []pendingToolCall
+	role        string
+	status      string
+	content     string
+	rawJSON     bool
+	suppressRaw bool
+	stepTool    string
+	stepCmd     string
+	stepMsg     string
+	callTools   []pendingToolCall
 }
 
 type digestWalker struct {
@@ -164,11 +167,11 @@ func (w *digestWalker) ingestLine(line string) {
 	if isPlannerRole(st.role) && len(st.callTools) > 0 {
 		w.pendingTools = slices.Clone(st.callTools)
 	}
-	if strings.EqualFold(st.role, "SYSTEM_MESSAGE") {
+	if isSkippedStepRole(st.role) {
 		return
 	}
 	w.recordStepActions(st)
-	if w.skipToolResultStep(st) {
+	if w.skipToolResultStep(st) || st.suppressRaw {
 		return
 	}
 	content := redactStepContent(st, line)
@@ -177,23 +180,18 @@ func (w *digestWalker) ingestLine(line string) {
 	})
 }
 
-func redactStepContent(st transcriptStep, line string) string {
-	if st.rawJSON {
-		return redact.RedactJSONL(line)
-	}
-	content := st.content
-	if strings.TrimSpace(content) == "" {
-		content = line
-	}
-	return redact.Redact(content)
-}
-
 func (w *digestWalker) recordStepActions(st transcriptStep) {
 	for _, tc := range st.callTools {
 		w.d.Actions = appendUniqueBounded(w.d.Actions, redact.Redact(tc.name), 6, 160)
+		if tc.msg != "" {
+			w.d.Messages = appendUniqueBounded(w.d.Messages, summarizeSendMessage(tc.msg), 3, 400)
+		}
 	}
 	if st.stepTool != "" {
 		w.d.Actions = appendUniqueBounded(w.d.Actions, redact.Redact(st.stepTool), 6, 160)
+	}
+	if st.stepMsg != "" {
+		w.d.Messages = appendUniqueBounded(w.d.Messages, summarizeSendMessage(st.stepMsg), 3, 400)
 	}
 }
 
@@ -257,43 +255,21 @@ func parseTranscriptStep(line string) transcriptStep {
 		stepCmd:   extractToolCallCommand(m),
 		callTools: extractCallTools(m["tool_calls"]),
 	}
+	if isSendMessageTool(st.stepTool) {
+		st.stepMsg = extractSendMessage(m)
+	}
+	if st.content == "" && st.status == "ERROR" {
+		st.content = firstString(m, "error", "stderr")
+	}
 	if st.content == "" {
-		st.content = line
-		st.rawJSON = true
-	}
-	return st
-}
-
-func extractCallTools(raw any) []pendingToolCall {
-	tcs, ok := raw.([]any)
-	if !ok {
-		return nil
-	}
-	var tools []pendingToolCall
-	for _, rawTC := range tcs {
-		if tm, ok := rawTC.(map[string]any); ok {
-			if name := firstString(tm, "name", "tool"); name != "" {
-				tools = append(tools, pendingToolCall{name: name, cmd: extractToolCallCommand(tm)})
-			}
+		if isStructuredEmptyStep(m, st) {
+			st.suppressRaw = true
+		} else {
+			st.content = line
+			st.rawJSON = true
 		}
 	}
-	return tools
-}
-
-func isUserRole(role string) bool {
-	return strings.EqualFold(role, "user") || strings.EqualFold(role, "USER_INPUT")
-}
-
-func isPlannerRole(role string) bool {
-	return strings.EqualFold(role, "PLANNER_RESPONSE") || strings.EqualFold(role, "assistant")
-}
-
-func isToolResultRole(role string) bool {
-	return strings.EqualFold(role, "GENERIC") || strings.EqualFold(role, "tool") || strings.EqualFold(role, "tool_result")
-}
-
-func isToolExecutionError(content string) bool {
-	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(content)), "encountered error in tool execution:")
+	return st
 }
 
 func firstString(m map[string]any, keys ...string) string {
@@ -572,7 +548,7 @@ func appendUniqueBounded(list []string, val string, maxItems, maxBytes int) []st
 
 // Format renders a compact Markdown digest section for learning inputs.
 func (d SessionDigest) Format() string {
-	if d.ID == "" && d.Label == "" && d.Request == "" && len(d.Actions) == 0 && len(d.Decisions) == 0 && len(d.Errors) == 0 && d.Outcome == "" {
+	if d.ID == "" && d.Label == "" && d.Request == "" && len(d.Actions) == 0 && len(d.Decisions) == 0 && len(d.Errors) == 0 && len(d.Messages) == 0 && d.Outcome == "" {
 		return ""
 	}
 	var b strings.Builder
@@ -588,6 +564,9 @@ func (d SessionDigest) Format() string {
 	}
 	if len(d.Errors) > 0 {
 		fmt.Fprintf(&b, "- Errors: %s\n", strings.Join(d.Errors, " | "))
+	}
+	if len(d.Messages) > 0 {
+		fmt.Fprintf(&b, "- Messages: %s\n", strings.Join(d.Messages, " | "))
 	}
 	if d.Outcome != "" && d.Outcome != d.Request {
 		fmt.Fprintf(&b, "- Outcome: %s\n", d.Outcome)

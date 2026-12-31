@@ -1,6 +1,7 @@
 package auto
 
 import (
+	"encoding/json"
 	"slices"
 	"strings"
 	"testing"
@@ -1328,4 +1329,159 @@ func TestCanarySmokeTranscriptExcluded(t *testing.T) {
 			t.Errorf("empty digest mutated buffer or dropped: buf=%q dropped=%v", emptyBuf.String(), dropped)
 		}
 	})
+}
+
+func TestBuildSessionDigestThinkingFilterAndSendMessageFindings(t *testing.T) {
+	t.Parallel()
+	join := func(parts ...string) string { return strings.Join(parts, "") }
+	secretStripe := join("sk_", "live_", strings.Repeat("Z9y8", 5))
+	secretPassVal := join("My", "SuperSecretPass99")
+	escapedPassLine := join("pass", "word\\u003d", secretPassVal)
+
+	t.Run("planner_thinking_with_empty_content_never_leaks_into_digest", func(t *testing.T) {
+		t.Parallel()
+		raw := strings.Join([]string{
+			`{"type":"PLANNER_RESPONSE","status":"DONE","content":"","thinking":"Target repository contains a unified patch; we decided ADR-999 because error: clean internal thought","tool_calls":[{"name":"read_file","args":{"Path":"foo.go"}}]}`,
+			`{"type":"PLANNER_RESPONSE","status":"DONE","content":"","thinking":"Secret thought ` + secretStripe + ` decision: error: secret internal thought","tool_calls":[{"name":"edit_file"}]}`,
+			`{"type":"THINKING","status":"DONE","content":"Standalone thinking step decision: error: should never appear"}`,
+			`{"type":"THOUGHT","status":"DONE","content":"Standalone thought step because error: should never appear"}`,
+			`{"type":"USER_INPUT","content":"<USER_REQUEST>Review the diff in internal/foo.go</USER_REQUEST>"}`,
+			`{"type":"PLANNER_RESPONSE","status":"DONE","content":"Completed review."}`,
+		}, "\n")
+		got := buildSessionDigest("conv-think", "antigravity conv-think", raw)
+		if got.Request != "Review the diff in internal/foo.go" {
+			t.Errorf("Request = %q, want delegation prompt", got.Request)
+		}
+		if len(got.Decisions) != 0 {
+			t.Errorf("Decisions leaked thinking text: %#v", got.Decisions)
+		}
+		if len(got.Errors) != 0 {
+			t.Errorf("Errors leaked thinking text: %#v", got.Errors)
+		}
+		formatted := got.Format()
+		for _, leaked := range []string{"Target repository", "clean internal thought", "Secret thought", "Standalone thinking", "Standalone thought", secretStripe} {
+			if strings.Contains(formatted, leaked) {
+				t.Errorf("Format() leaked %q:\n%s", leaked, formatted)
+			}
+		}
+		if !slices.Equal(got.Actions, []string{"read_file", "edit_file"}) {
+			t.Errorf("Actions = %v, want [read_file edit_file]", got.Actions)
+		}
+
+		// Even with no USER_INPUT at all, thinking-only PLANNER_RESPONSE never becomes Request/Outcome.
+		noUserRaw := `{"type":"PLANNER_RESPONSE","status":"DONE","content":"","thinking":"Target repository only thinking because ADR-444","tool_calls":[{"name":"read_file"}]}`
+		gotNoUser := buildSessionDigest("conv-think-only", "antigravity conv-think-only", noUserRaw)
+		if gotNoUser.Request != "" || gotNoUser.Outcome != "" || len(gotNoUser.Decisions) != 0 {
+			t.Errorf("thinking-only step leaked into digest: %+v", gotNoUser)
+		}
+	})
+
+	t.Run("subagent_send_message_findings_surfaced_and_redacted_across_closing_turn", func(t *testing.T) {
+		t.Parallel()
+		msgBody := "Verdict: REQUEST CHANGES\nReport: .agents/scratch/agents/reviewer-2026-12-21-1841.md\n- [high] internal/foo.go:42: nil deref on empty config\n- leak check: " + secretStripe + "\n- [medium] internal/bar.go:18: missing error wrap"
+		raw := strings.Join([]string{
+			`{"type":"USER_INPUT","content":"Review unified patch in internal/foo.go"}`,
+			`{"type":"PLANNER_RESPONSE","status":"DONE","content":"","thinking":"Inspecting diff carefully because ADR-111","tool_calls":[{"name":"read_file","args":{"Path":"internal/foo.go"}}]}`,
+			`{"type":"PLANNER_RESPONSE","status":"DONE","content":"","thinking":"Sending findings to parent","tool_calls":[{"name":"send_message","args":{"Recipient":"parent-conv","Message":` + jsonQuoteTest(msgBody) + `}}]}`,
+			`{"type":"PLANNER_RESPONSE","status":"DONE","content":"Verdict (**REQUEST CHANGES**), report path (.../reviewer-2026-12-21-1841.md), and top findings sent to parent via send_message."}`,
+		}, "\n")
+		got := buildSessionDigest("conv-subagent", "antigravity conv-subagent", raw)
+		if got.Request != "Review unified patch in internal/foo.go" {
+			t.Errorf("Request = %q, want delegation prompt", got.Request)
+		}
+		if len(got.Messages) != 1 {
+			t.Fatalf("Messages = %#v, want 1 redacted message summary", got.Messages)
+		}
+		formatted := got.Format()
+		for _, want := range []string{
+			"- Messages:",
+			"Verdict: REQUEST CHANGES",
+			"nil deref on empty config",
+			"[redacted by fyr]",
+			"missing error wrap",
+		} {
+			if !strings.Contains(formatted, want) {
+				t.Errorf("Format() missing %q:\n%s", want, formatted)
+			}
+		}
+		for _, leaked := range []string{secretStripe, "Inspecting diff carefully", "Sending findings to parent"} {
+			if strings.Contains(formatted, leaked) {
+				t.Errorf("Format() leaked %q:\n%s", leaked, formatted)
+			}
+		}
+		if len(got.Messages[0]) > 400 {
+			t.Errorf("Messages[0] len = %d, want <= 400", len(got.Messages[0]))
+		}
+	})
+
+	t.Run("send_message_escaped_secret_top_level_tool_and_namespaced_tool", func(t *testing.T) {
+		t.Parallel()
+		raw := strings.Join([]string{
+			`{"type":"USER_INPUT","content":"Run security check"}`,
+			`{"type":"PLANNER_RESPONSE","status":"DONE","tool":"send_message","args":{"message":"Verdict: REQUEST CHANGES\n` + escapedPassLine + `\nFinding: unescaped SQL"},"content":""}`,
+			`{"type":"PLANNER_RESPONSE","status":"DONE","content":"","tool_calls":[{"name":"default_api:send_message","arguments":"{\"Message\":\"Verdict: PASS\\nAll clean\"}"}]}`,
+		}, "\n")
+		got := buildSessionDigest("conv-top-sm", "antigravity conv-top-sm", raw)
+		formatted := got.Format()
+		if len(got.Messages) != 2 {
+			t.Fatalf("Messages = %#v, want 2 entries", got.Messages)
+		}
+		if strings.Contains(formatted, secretPassVal) {
+			t.Errorf("escaped credential leaked into Format():\n%s", formatted)
+		}
+		for _, want := range []string{"REQUEST CHANGES", "[redacted by fyr]", "unescaped SQL", "Verdict: PASS"} {
+			if !strings.Contains(formatted, want) {
+				t.Errorf("Format() missing %q:\n%s", want, formatted)
+			}
+		}
+	})
+
+	t.Run("send_message_cap_bounds_oversized_payload_and_count", func(t *testing.T) {
+		t.Parallel()
+		huge := strings.Repeat("finding-detail-", 80)
+		raw := strings.Join([]string{
+			`{"type":"USER_INPUT","content":"Audit module"}`,
+			`{"type":"PLANNER_RESPONSE","content":"","tool_calls":[{"name":"send_message","args":{"Message":` + jsonQuoteTest("Verdict 1: REQUEST CHANGES\n"+huge) + `}}]}`,
+			`{"type":"PLANNER_RESPONSE","content":"","tool_calls":[{"name":"send_message","args":{"Message":` + jsonQuoteTest("Verdict 2: REQUEST CHANGES\n"+huge) + `}}]}`,
+			`{"type":"PLANNER_RESPONSE","content":"","tool_calls":[{"name":"send_message","args":{"Message":` + jsonQuoteTest("Verdict 3: REQUEST CHANGES\n"+huge) + `}}]}`,
+			`{"type":"PLANNER_RESPONSE","content":"","tool_calls":[{"name":"send_message","args":{"Message":` + jsonQuoteTest("Verdict 4: REQUEST CHANGES\n"+huge) + `}}]}`,
+		}, "\n")
+		got := buildSessionDigest("conv-cap", "antigravity conv-cap", raw)
+		if len(got.Messages) != 3 {
+			t.Fatalf("len(Messages) = %d, want capped at 3", len(got.Messages))
+		}
+		for i, m := range got.Messages {
+			if len(m) > 400 {
+				t.Errorf("Messages[%d] len = %d, want <= 400", i, len(m))
+			}
+		}
+	})
+	t.Run("non_planner_top_level_send_message_and_error_outside_content", func(t *testing.T) {
+		t.Parallel()
+		raw := strings.Join([]string{
+			`{"type":"USER_INPUT","content":"Run tool call and check errors"}`,
+			`{"type":"TOOL_CALL","status":"DONE","tool":"send_message","args":{"Message":"Verdict: PASS\nAll checks green"}}`,
+			`{"type":"GENERIC","status":"ERROR","content":"","error":"permission denied reading brain.db"}`,
+			`{"type":"GENERIC","status":"ERROR","content":"","stderr":"exit status 1: build failed"}`,
+		}, "\n")
+		got := buildSessionDigest("conv-edge", "antigravity conv-edge", raw)
+		if len(got.Messages) != 1 || !strings.Contains(got.Messages[0], "Verdict: PASS") {
+			t.Fatalf("Messages = %#v, want [Verdict: PASS ...]", got.Messages)
+		}
+		if strings.Contains(got.Outcome, `"type":"TOOL_CALL"`) {
+			t.Errorf("non-planner send_message leaked raw JSON into Outcome: %q", got.Outcome)
+		}
+		wantErrors := []string{
+			"permission denied reading brain.db",
+			"exit status 1: build failed",
+		}
+		if !slices.Equal(got.Errors, wantErrors) {
+			t.Errorf("Errors = %#v, want %#v", got.Errors, wantErrors)
+		}
+	})
+}
+
+func jsonQuoteTest(s string) string {
+	b, _ := json.Marshal(s)
+	return string(b)
 }

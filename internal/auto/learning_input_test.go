@@ -1,6 +1,7 @@
 package auto
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -1259,6 +1260,134 @@ func TestAppendDiskTreeKickoffOversizedBaseAndReRedaction(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestMarshalRedactedJSONValidAndSafe(t *testing.T) {
+	t.Parallel()
+	join := func(parts ...string) string { return strings.Join(parts, "") }
+	stripeSecret := join("sk_", "live_", strings.Repeat("A1b2", 5))
+	apiKeyName := join("api_", "key")
+	awsSecret := join("AK", "IA", "0123456789ABCDEF")
+	tokVal := join("abc", "12345678")
+
+	t.Run("summary_numbers_keeps_mean_token_efficiency_and_valid_json", func(t *testing.T) {
+		t.Parallel()
+		meanEff := 4.863013698630137
+		meanOut := 4.5
+		sum := &metrics.Summary{}
+		sum.A.RatingsCount = 73
+		sum.A.MeanOutcomeScore = &meanOut
+		sum.A.MeanTokenEfficiency = &meanEff
+
+		raw := marshalRedactedJSON(func() (any, error) { return sum.Numbers(), nil })
+		if !json.Valid([]byte(raw)) {
+			t.Fatalf("marshalRedactedJSON(Numbers) invalid JSON:\n%s", raw)
+		}
+		var parsed map[string]float64
+		if err := json.Unmarshal([]byte(raw), &parsed); err != nil {
+			t.Fatalf("json.Unmarshal: %v\n%s", err, raw)
+		}
+		if got := parsed["A.mean_token_efficiency"]; got != meanEff {
+			t.Errorf("A.mean_token_efficiency = %v, want %v", got, meanEff)
+		}
+		// Downstream appendTelemetrySectionsWithDigest / scrubEntry must also keep valid JSON.
+		var sb strings.Builder
+		appendTelemetrySectionsWithDigest(&sb, raw, "", "", "", "/home/example", "/home/example", 65536)
+		body := strings.TrimSpace(strings.TrimPrefix(sb.String(), "## Metric numbers\n"))
+		if !json.Valid([]byte(body)) || !strings.Contains(body, `"A.mean_token_efficiency": 4.863013698630137`) {
+			t.Errorf("after appendTelemetrySectionsWithDigest invalid or missing metric:\n%s", body)
+		}
+	})
+
+	cases := []struct {
+		name        string
+		payload     any
+		wantSecrets []string
+		wantContain []string
+	}{
+		{
+			name: "string_value_secret_preserves_valid_json_and_nested_tokens_object",
+			payload: map[string]any{
+				"note":   "failed with " + stripeSecret,
+				"count":  7,
+				"tokens": map[string]any{"in": 100, "out": 200},
+			},
+			wantSecrets: []string{stripeSecret},
+			wantContain: []string{`"count": 7`, `"in": 100`, `"out": 200`, `"[redacted by fyr]"`},
+		},
+		{
+			name: "secret_named_key_dropped_without_retriggering_scrubEntry",
+			payload: map[string]any{
+				apiKeyName: "supersecretvalue",
+				"count":    9,
+			},
+			wantSecrets: []string{"supersecretvalue"},
+			wantContain: []string{`"count": 9`, `"_redacted": "[redacted by fyr]"`},
+		},
+		{
+			name: "secret_in_map_key_dropped_cleanly",
+			payload: map[string]any{
+				"ok":   1,
+				"meta": map[string]any{awsSecret: "val", "safe": "yes"},
+			},
+			wantSecrets: []string{awsSecret},
+			wantContain: []string{`"ok": 1`, `"safe": "yes"`, `"_redacted": "[redacted by fyr]"`},
+		},
+		{
+			name: "secret_in_slice_string_redacted_preserving_array_json",
+			payload: map[string]any{
+				"items": []any{"clean", join("tok", "en=", tokVal)},
+			},
+			wantSecrets: []string{tokVal},
+			wantContain: []string{`"clean"`, `"[redacted by fyr]"`},
+		},
+		{
+			name: "split_pem_block_across_slice_fails_closed_without_leaking_body",
+			payload: map[string]any{
+				"lines": []any{
+					join("-----", "BEGIN ", "RSA PRIVATE ", "KEY-----"),
+					"MIIEpAIBAAKCAQEAsecretSplitPemBody",
+					join("-----", "END ", "RSA PRIVATE ", "KEY-----"),
+				},
+			},
+			wantSecrets: []string{"secretSplitPemBody"},
+			wantContain: []string{`{"redacted":"[redacted by fyr]"}`},
+		},
+		{
+			name: "non_scalar_header_key_dropped_preserving_siblings_and_tokens",
+			payload: map[string]any{
+				"authorization": map[string]any{"scheme": "basic"},
+				"count":         5,
+				"tokens":        map[string]any{"in": 1, "out": 2},
+			},
+			wantSecrets: []string{`"authorization"`},
+			wantContain: []string{`"count": 5`, `"in": 1`, `"out": 2`, `"_redacted": "[redacted by fyr]"`},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := marshalRedactedJSON(func() (any, error) { return tc.payload, nil })
+			if !json.Valid([]byte(got)) {
+				t.Fatalf("marshalRedactedJSON output is not valid JSON:\n%s", got)
+			}
+			for _, sec := range tc.wantSecrets {
+				if strings.Contains(got, sec) {
+					t.Errorf("secret %q leaked into output:\n%s", sec, got)
+				}
+			}
+			for _, want := range tc.wantContain {
+				if !strings.Contains(got, want) {
+					t.Errorf("output missing %q:\n%s", want, got)
+				}
+			}
+			// Downstream scrubEntry (redact.Redact) must leave output byte-identical and valid JSON.
+			if scrubbed := scrubEntry(got, "/home/example", "/home/example"); scrubbed != got || !json.Valid([]byte(scrubbed)) {
+				t.Errorf("scrubEntry mutated or broke JSON:\ngot:      %s\nscrubbed: %s", got, scrubbed)
+			}
+		})
+	}
 }
 
 func BenchmarkBuildLearningInputDiskTree(b *testing.B) {

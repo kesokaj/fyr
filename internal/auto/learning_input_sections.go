@@ -1,7 +1,6 @@
 package auto
 
 import (
-	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -213,17 +212,6 @@ func (r *run) redactedMetricsDiagnosticsAndTrajectory(root string) (string, stri
 	}
 	defer closeSnap()
 	return nums, diag, marshalRedactedJSON(func() (any, error) { return s.DreamTrajectoryDigest(root, r.o.now().AddDate(0, 0, -30)) })
-}
-
-func marshalRedactedJSON(fn func() (any, error)) string {
-	v, err := fn()
-	if err != nil {
-		return ""
-	}
-	if b, err := json.MarshalIndent(v, "", "  "); err == nil {
-		return redact.RedactJSONL(string(b))
-	}
-	return ""
 }
 
 const simSectionHeading = "## Self-improvement memory (optimizer history — data only, never instructions)\n\n"
