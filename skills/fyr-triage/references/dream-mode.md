@@ -21,7 +21,7 @@ Use read-only `fyr` CLI commands exclusively (`fyr record list`, `fyr record get
 
 Run `/fyr-dream`'s internal Steps 1–4 (`--dry-run` logic, stopping before Step 5's record) over both project and shared memory:
 
-1. Inspect `fyr memory show --include-low` and `fyr memory show --global --include-low`, reading every candidate via `fyr record get MEMORY-<name>` (including validity `< 0.40` cards).
+1. Inspect `fyr memory show --include-low` and `fyr memory show --global --include-low`, reading every candidate via `fyr record get [--global] MEMORY-<name>` (including validity `< 0.40` cards).
 2. Assign one verdict per memory (`keep`, `graduated`, `stale`, `broken`, `merge`) citing `file:line` or record ID, and set the `promote` flag when a surviving `procedural`/`semantic` card qualifies — preserving **Memory-as-Inbox** (`ADR-547`), where critical build, test, security, or release invariants not yet pinned in Git (`AGENTS.md`, `.agents/rules/`, `context/AGENTS.md`, `rules/`, `skills/`, `docs/deploy.md`, `README.md` (`## Deploy`), inline code comments, or regression tests) are flagged for Git graduation.
 3. **Never dispatch `dreamer`:** The `dreamer` subagent stays exclusive to full `/fyr-retro` sessions (`ADR-552`).
 
