@@ -57,6 +57,7 @@ Otherwise ask for the global context's approval by number ("go all approved", "g
 
 - Standalone: a `retro` record, `fyr record add retro --title "Dream — <project> (<date>)" --body-file <draft in .agents/scratch/>`, holding the memory line, counts per verdict, the table, what was applied and what was left, and the full text of every retired or rewritten memory. No global index record: a dream is not a retro.
 - From `/fyr-retro`: no separate record. The retro record gets a `## Memory` section with the same content, each `promote` becomes a row under its `## Findings` with `rule_ref null`, and the edits are applied with the retro's proposals at its Step 6.
+- From /fyr-triage dream: no standalone apply or separate Step 5 write here; Steps 1–4 verdicts feed into `/fyr-triage dream`'s combined approval table (`skills/fyr-triage/references/dream-mode.md`), which either hands approved promotions into `/fyr-retro`'s pre-triaged apply flow (`Triage Dream — <project> (<date>)`) or records verdicts under `Dream — <project> (<date>)`.
 
 Report in chat: the memory line, counts per verdict, what was applied, and the record's ID.
 

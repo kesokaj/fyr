@@ -151,6 +151,13 @@ func TestVetRoutesIntentToFeature(t *testing.T) {
 			want:   "/fyr-triage",
 		},
 		{
+			name:   "triage dream proposals routes to fyr-triage",
+			prompt: "Triage open DREAM.md proposals",
+			intent: IntentTask,
+			skills: []SkillMeta{{Name: "fyr-triage"}},
+			want:   "/fyr-triage",
+		},
+		{
 			name:   "docs skill routes to docs-ste100-80 and fyr check",
 			prompt: "Audit README.md and SDD.md documentation structure",
 			intent: IntentTask,
@@ -409,6 +416,19 @@ func TestRouteFeatureSkipsSwarmOnDiagnosticPrompts(t *testing.T) {
 		if slices.Contains(st.Files, "cmd/fyr/verb_search_hook.go") {
 			t.Errorf("explicit 3-package edit leaked 4th-package AST neighbor into %+v", st)
 		}
+	}
+}
+
+func TestRouteFeatureDreamProposalTriageWithCatalog(t *testing.T) {
+	t.Parallel()
+	cat := loadInstalledRepoSkillCatalog(t)
+	prompt := "Triage open DREAM.md proposals and queued items"
+	matched, _ := MatchSkills(prompt, IntentTask, []string{"DREAM.md"}, cat)
+	if len(matched) == 0 || matched[0].Name != "fyr-triage" {
+		t.Fatalf("MatchSkills(%q) = %+v, want fyr-triage first", prompt, matched)
+	}
+	if got := RouteFeature(prompt, IntentTask, matched); got != "/fyr-triage" {
+		t.Errorf("RouteFeature(%q) = %q, want %q", prompt, got, "/fyr-triage")
 	}
 }
 

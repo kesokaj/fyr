@@ -83,3 +83,10 @@ Present a numbered table (title, scope, target, one-line why; for bug-derived `A
 - **Headless / no user turn:** Apply nothing; leave statuses `proposed`/`queued`.
 
 Report in chat: retro record ID, counts per scope, and what was applied, queued, or rejected.
+
+## Pre-triaged apply handoff (from /fyr-triage dream)
+
+When entered from `/fyr-triage dream` (or `/fyr-triage all`) with operator-approved `[*/rule|skill|procedure|memory]` proposals or approved `promote` / **Memory-as-Inbox** memories (`ADR-552`):
+- **Skip Step 1:** Do not re-run the `fyr-dream` sweep or dispatch `dreamer` (11-source consolidation and `dreamer` remain exclusive to direct `/fyr-retro [--dry-run | --harness]`).
+- **Run Steps 2–6 on the approved set:** Enforce Step 2 scope/`ADR-070`/promotion/Memory-as-Inbox rules (acting as `/fyr-retro --harness` apply for harness-scope items inside a verified harness checkout while keeping consumer repos `queued`), draft Step 3 minimal diffs, update Step 5 global queue/index, and apply under Step 6 (`size_test.go` check for `context/`/`rules/`, `/fyr-review --prompts` on drafted skills, `fyr record edit <ID> --global --status applied:<commit>|rejected`, `fyr auto sim record --json-in`, memory retirements, and `fyr record sync-todo`; see `references/record-and-apply.md`).
+- **Non-cursor-moving record title:** Store the project `retro` record under `Triage Dream — <project name> (<date>)` — **never** `Retro — `, so full `/fyr-retro`'s evidence cursor stays untouched.

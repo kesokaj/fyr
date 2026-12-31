@@ -727,3 +727,96 @@ func TestSubagentShellHygieneSingleSource(t *testing.T) {
 		},
 	})
 }
+
+// TestUnifiedTriageAndQueueSkillContracts pins ADR-552 (PLAN-2026-12-30-2319
+// Phase 2): unified /fyr-triage modes (backlog/dream/all) with dream-mode.md,
+// intact /fyr-dream engine with Step 5 triage handoff bullet, and /fyr-retro
+// pre-triaged apply handoff using non-cursor-moving Triage Dream — titles.
+func TestUnifiedTriageAndQueueSkillContracts(t *testing.T) {
+	t.Parallel()
+	assertSkillTextCases(t, []skillTextCase{
+		{
+			name: "fyr-triage-modes-and-reference",
+			path: "skills/fyr-triage/SKILL.md",
+			want: []string{
+				`argument-hint: "[#n | backlog | dream | all | bugs | ready | <ID>]"`,
+				"backlog",
+				"dream",
+				"all",
+				"references/dream-mode.md",
+				"PROPOSAL-*",
+				"Triage — ",
+			},
+		},
+		{
+			name: "fyr-triage-dream-mode-reference",
+			path: "skills/fyr-triage/references/dream-mode.md",
+			want: []string{
+				"DREAM.md",
+				"## Auto / Proposals",
+				"fyr record list --global --kind proposal --open",
+				"~/.config/fyr/proposals/dream/drafts/",
+				"/fyr-dream",
+				"fyr memory show --include-low",
+				"fyr memory show --global --include-low",
+				"Memory-as-Inbox",
+				"dreamer",
+				"[*/rule]",
+				"[*/skill]",
+				"[*/procedure]",
+				"[*/memory]",
+				"[project/proposal]",
+				"[harness/proposal]",
+				"test -f context/AGENTS.md",
+				"fyr status",
+				"/fyr-retro --harness",
+				"ADR-070",
+				"Dream — <project> (<date>)",
+				"## Pre-triaged apply handoff",
+				"fyr record edit <ID> --global --status rejected",
+				"fyr auto sim record --json-in",
+				"fyr record sync-todo",
+			},
+		},
+		{
+			name: "fyr-triage-agent-brief-proposal-scope",
+			path: "skills/fyr-triage/references/agent-brief.md",
+			want: []string{"[project/proposal]", "[harness/proposal]", "PROPOSAL-*"},
+		},
+		{
+			name: "fyr-dream-step5-triage-handoff",
+			path: "skills/fyr-dream/SKILL.md",
+			sec:  "## Step 5: The record",
+			want: []string{"From /fyr-triage dream"},
+		},
+		{
+			name: "fyr-retro-pre-triaged-handoff",
+			path: "skills/fyr-retro/SKILL.md",
+			sec:  "## Pre-triaged apply handoff",
+			want: []string{
+				"from /fyr-triage dream",
+				"Triage Dream —",
+				"Retro — ",
+				"dreamer",
+				"ADR-070",
+				"size_test.go",
+				"/fyr-review --prompts",
+				"fyr record sync-todo",
+			},
+		},
+		{
+			name: "fyr-retro-record-apply-pre-triaged-handoff",
+			path: "skills/fyr-retro/references/record-and-apply.md",
+			sec:  "## Pre-triaged apply handoff",
+			want: []string{
+				"from /fyr-triage dream",
+				"Triage Dream —",
+				"Retro — ",
+				"size_test.go",
+				"/fyr-review --prompts",
+				"fyr auto sim record --json-in",
+				"fyr record sync-todo",
+			},
+		},
+	})
+}

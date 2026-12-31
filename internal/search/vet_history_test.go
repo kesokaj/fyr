@@ -355,10 +355,14 @@ func TestMatchSkillsDocsSte100TriageAndBashWizard(t *testing.T) {
 		t.Errorf("expected docs-ste100-80 on ASD-STE100 prompt, got %+v", skillsSTE)
 	}
 
-	// 2. fyr-triage triggers on issue/PR/backlog triage and Agent Brief requests.
+	// 2. fyr-triage triggers on issue/PR/backlog triage, Agent Brief requests, and DREAM.md proposal triage.
 	skillsTriage, _ := MatchSkills("Triage issue #42 and open backlog items into an agent brief", IntentTask, nil, cat)
 	if len(skillsTriage) == 0 || skillsTriage[0].Name != "fyr-triage" {
 		t.Errorf("expected fyr-triage on issue/backlog triage prompt, got %+v", skillsTriage)
+	}
+	skillsTriageDream, _ := MatchSkills("Triage open DREAM.md proposals and review queued items", IntentTask, []string{"DREAM.md"}, cat)
+	if len(skillsTriageDream) == 0 || skillsTriageDream[0].Name != "fyr-triage" {
+		t.Errorf("expected fyr-triage first on DREAM.md proposal triage prompt, got %+v", skillsTriageDream)
 	}
 
 	// 3. bash triggers on interactive setup wizard and set_gcp_secret prompts.

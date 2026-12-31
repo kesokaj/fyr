@@ -1,6 +1,6 @@
 # Writing Durable Agent Briefs
 
-An **Agent Brief** is the self-contained contract written when an issue, PR, backlog item, or `BUG-*`/`PROPOSAL-*` record reaches `ready-for-agent`. An autonomous session (`/fyr-swarm` worker, `fyr-feature`, or `fyr-bug`) works from this brief: the raw issue thread is background context, while the Agent Brief is the specification.
+An **Agent Brief** is the self-contained contract written when a GitHub issue, PR, backlog item, `BUG-*` record, or code/bug `PROPOSAL-*` record (`[project/proposal]` or `[harness/proposal]`, triaged via [dream-mode.md](./dream-mode.md)) reaches `ready-for-agent`. (Rule, skill, procedure, and memory proposals — `[*/rule]`, `[*/skill]`, `[*/procedure]`, `[*/memory]` — route to `/fyr-retro`'s pre-triaged apply handoff instead of an Agent Brief.) An autonomous session (`/fyr-swarm` worker, `fyr-feature`, or `fyr-bug`) works from this brief: the raw issue or proposal thread is background context, while the Agent Brief is the specification.
 
 > [!NOTE]
 > Adapted from `<upstream>/skills/engineering/triage/AGENT-BRIEF.md` in `mattpocock/skills` at `4ae2317` (MIT, `../LICENSE.txt`), extended with `/fyr-swarm` task/Kickoff mapping and `brain.db` conventions (harness `PRD.md` R7).

@@ -49,3 +49,15 @@ Trigger / Current behavior / Expected behavior / diff / Rationale     ← projec
 - **Memory verdicts, approved:** Execute `fyr-dream` Step 3 edits (retire, rewrite, merge) in the same task and finish `## Memory` (no separate dream record needed); `promote` memories stay while their Findings row follows normal proposal approval, and retire any duplicate Memory-as-Inbox card (`fyr record edit MEMORY-<name> [--global] --status retired`; retire `--global` cards only on harness-level graduation or cross-project irrelevance) once committed to Git.
 - **Rejected:** Update via `fyr record edit <ID> --global --status rejected` with the reason in the body (never delete). Under `--harness`, log rejection in SIM by writing `{"provenance":"operator","source_kind":"retro_harness","eval_verdict":"not_kept","proposal_id":"<ID>","what":"<rejected approach and reason>","problem_id":"<SIM-ID>"}` (or `"root_cause":"<cause>"`) to `.agents/scratch/sim-record.json` and running `fyr auto sim record --json-in < .agents/scratch/sim-record.json`.
 - **Headless / no user turn:** Apply nothing; keep every status `proposed` or `queued` and note it in the record.
+
+## Pre-triaged apply handoff (from /fyr-triage dream)
+
+Used only when `/fyr-triage dream` (or `/fyr-triage all`) hands off operator-approved `[*/rule]`, `[*/skill]`, `[*/procedure]`, or `[*/memory]` proposals or approved `promote` / **Memory-as-Inbox** memories (`ADR-552`):
+
+1. **Skip Step 1:** Do not re-run `fyr-dream` Steps 1–4 or dispatch `dreamer` (both stay exclusive to direct `/fyr-retro [--dry-run | --harness]`).
+2. **Enforce Step 2 & Step 3:** Verify `ADR-070` repo boundaries (consumer repos keep harness proposals `queued`; verified harness checkouts detected via `test -f context/AGENTS.md` + `fyr status` first line apply via `/fyr-retro --harness` rules), classify Memory-as-Inbox Git targets, and draft minimal diffs against live source files.
+3. **Apply under Step 6 gates:**
+   - Run `size_test.go` checks (`go test ./internal/harness -run 'TestRenderedContext|TestAlwaysOnContextBudget' -count=1`) on any `context/*.md` or `rules/*.md` edit.
+   - Run `/fyr-review --prompts` on any drafted skill from `~/.config/fyr/proposals/dream/drafts/` before commit.
+   - After verification and commit, update global proposal statuses (`fyr record edit <ID> --global --status applied:<commit>` or `rejected`), log SIM outcomes via `fyr auto sim record --json-in < .agents/scratch/sim-record.json` (in harness checkout), retire graduated duplicate `MEMORY-*` cards (`fyr record edit MEMORY-<name> [--global] --status retired`), and run `fyr record sync-todo` to refresh `DREAM.md`.
+4. **Store under a non-cursor-moving title:** Write the project `retro` record via `fyr record add retro --title "Triage Dream — <project name> (<date>)" --body-file .agents/scratch/triage-dream-<stamp>.md` — **never** `Retro — `, so full `/fyr-retro`'s evidence cursor stays intact.
