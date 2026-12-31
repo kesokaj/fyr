@@ -6,6 +6,9 @@
 ## Auto / Proposals
 
 <!-- fyr:auto-proposals:start -->
+- 2026-12-31 · [project/proposal] Resolve Phase 5A REQUEST CHANGES on ADR-070 project scoping, SPEC-fyr-record… (`PROPOSAL-2026-12-31-0508-auto-project-resolve-phase-5a-request-changes-on`)
+- 2026-12-31 · [harness/proposal] Bound PreInvocation turn-vet latency under parallel review and -race contention (`PROPOSAL-2026-12-31-0508-auto-harness-bound-preinvocation-turn-vet-latenc`)
+- 2026-12-31 · [harness/proposal] Align swarm worker slice criteria with coordinator TODO.md leases and judge… (`PROPOSAL-2026-12-31-0508-auto-harness-align-swarm-worker-slice-criteria-w`)
 - 2026-12-31 · [project/proposal] Document fyr-head self-verification, 480s -race timeout, and cli-reference… (`PROPOSAL-2026-12-31-0318-auto-project-document-fyr-head-self-verification`)
 - 2026-12-31 · [harness/proposal] Split who: AI Closeout from who: user Release phases in fyr-feature and… (`PROPOSAL-2026-12-31-0318-auto-harness-split-who-ai-closeout-from-who-user`)
 - 2026-12-31 · [harness/proposal] Add Go t.Parallel() Chdir/symlink, shared-clock, and anchored -run filter… (`PROPOSAL-2026-12-31-0318-auto-harness-add-go-t-parallel-chdir-symlink-sha`)
