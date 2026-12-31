@@ -115,7 +115,7 @@ After `fyr status` reports `drift none`, run these steps inside any repository. 
    fyr ast --map                              # God Nodes, package edges, and cycles
    fyr graph --web                            # interactive local AST graph preview
    ```
-5. **Follow guided workflows:** Use `/fyr-feature`, `/fyr-bug`, `/fyr-review`, and `/fyr-handoff`. See [`Workflow.md`](Workflow.md) for the lifecycle and Definition of Done.
+5. **Follow guided workflows:** Use `/fyr-triage [backlog|dream|all]`, `/fyr-feature`, `/fyr-bug`, `/fyr-review`, and `/fyr-handoff`. See [`Workflow.md`](Workflow.md) for the lifecycle and Definition of Done.
 
 ## Top-10 Daily CLI Commands
 
@@ -263,7 +263,7 @@ Canonical build, install, release, update, and rollback runbooks live in [`docs/
 
 ## Working on the Harness
 
-Scaffolded repositories track nine mandatory root items (`ADR-549`): [`README.md`](README.md), [`AGENTS.md`](AGENTS.md), [`PRD.md`](PRD.md), [`SDD.md`](SDD.md), [`TDD.md`](TDD.md), [`TODO.md`](TODO.md), [`ROADMAP.md`](ROADMAP.md), [`DREAM.md`](DREAM.md), and [`docs/`](docs/README.md). `fyr check` enforces all nine items with the `scaffold-docs` rule. Requirements (`R0`–`R10`), components (`M1`–`M29`), and test contracts (`T1`–`T29`) trace across these files. Activity history lives in `brain.db` schema `v7` (`activity_log`), queried via `fyr record log`. UI repositories may add an opt-in `DESIGN.md` contract via `/fyr-design`. Embedded harness content lives in `context/`, `rules/`, `skills/`, `agents/`, `commands/`, and `workflows/` (`embed.go`), beside `cmd/fyr`, `internal/`, `docs/`, and `features/`.
+Scaffolded repositories track nine mandatory root items (`ADR-549`): [`README.md`](README.md), [`AGENTS.md`](AGENTS.md), [`PRD.md`](PRD.md), [`SDD.md`](SDD.md), [`TDD.md`](TDD.md), [`TODO.md`](TODO.md), [`ROADMAP.md`](ROADMAP.md), [`DREAM.md`](DREAM.md), and [`docs/`](docs/README.md). `fyr check` enforces all nine items with the `scaffold-docs` rule. Queue files (`TODO.md`, `ROADMAP.md`, `DREAM.md`) share one short-row format (`ADR-552`) while full details live in `brain.db`. Use `/fyr-triage [backlog|dream|all]` as the unified queue front door; `/fyr-retro` stays directly callable and owns `dreamer`, while `/fyr-dream` stays the internal memory engine. Requirements (`R0`–`R10`), components (`M1`–`M29`), and test contracts (`T1`–`T29`) trace across these files. Activity history lives in `brain.db` schema `v7` (`activity_log`), queried via `fyr record log`. UI repositories may add an opt-in `DESIGN.md` contract via `/fyr-design`. Embedded harness content lives in `context/`, `rules/`, `skills/`, `agents/`, `commands/`, and `workflows/` (`embed.go`), beside `cmd/fyr`, `internal/`, `docs/`, and `features/`.
 
 Run these checks before claiming completion (`AGENTS.md` § Setup commands):
 

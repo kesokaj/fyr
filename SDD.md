@@ -1,7 +1,7 @@
 # SDD — fyr
 
 How the harness parts fit together: session content, the `fyr` binary, local stores, and isolation boundaries.
-Status: current · Last updated: 2026-12-27 · Requirements: [PRD.md](PRD.md) · Technical design: [TDD.md](TDD.md)
+Status: current · Last updated: 2026-12-31 · Requirements: [PRD.md](PRD.md) · Technical design: [TDD.md](TDD.md)
 
 <!-- Present-tense architecture readable in minutes. Detailed surface contracts live in SPEC-* (`fyr record get <ID>`), and rationale lives in ADR-* (`fyr record list --kind adr`). 24 active M# components across M1–M29 map PRD requirements to TDD sections (ADR-550). -->
 
@@ -111,7 +111,7 @@ flowchart TB
 | ID | Component | Responsibility | Satisfies |
 |---|---|---|---|
 | M1 | `context/`, `rules/` | Global context and always-on rules deployed inside Antigravity's rules budget. | R0, R1, R2, R3, R7 |
-| M2 | `skills/`, `commands/` | 37 embedded Agent Skills (`SKILL.md` + `references/`) and empty `commands/` drop-in dir. | R2, R5, R7 |
+| M2 | `skills/`, `commands/` | 37 embedded Agent Skills (including unified `/fyr-triage [backlog|dream|all]`, `/fyr-retro`, `/fyr-dream`) and empty `commands/` dir. | R2, R5, R7 |
 | M3 | `agents/` | Seven native subagents (`builder`, `reviewer`, `security`, `verifier`, `explorer`, `documentation`, `dreamer`). | R1, R5, R7 |
 | M4 | `embed.go` | Embeds `context/`, `skills/`, `agents/`, `commands/`, `rules/`, and `workflows/` in the binary. | R8, R9 |
 | M5 | `cmd/fyr` | Dispatches 38 CLI commands with `--json`, help text, real-home guards, updates, and hook wiring. | R0, R4, R6, R8, R9, R10 |
@@ -123,7 +123,7 @@ flowchart TB
 | M12 | `internal/redact` | Scrubs credentials and private keys before outbound prompts with surgical non-secret exemptions. | R3, R8 |
 | M13 | `internal/eval` | Runs `GUIDE-eval.md` rows in M22 sandboxes with skill-load checks, token totals, and sandbox cleanup. | R6, R8 |
 | M14 | `internal/check` | Checks docs, flags, anchors, citations, route drift, specs, traces, STE style, scaffolds, `eval-overfit`, `git-check`. | R0, R7 |
-| M15 | `internal/trail` | Clean-env git reads, intent stamps, compact ledgers, nine-item scaffold checks, `DREAM.md`/`TODO.md` helpers, leases. | R7 |
+| M15 | `internal/trail` | Clean-env git reads, intent stamps, compact ledgers, nine-item scaffolds, `80`-rune short-row `DREAM.md`/`TODO.md` helpers (`ADR-552`), leases. | R7 |
 | M19 | `internal/auto` | Hourly `fyr auto` timer with quota/pause gates, disk-tree staging, eval-gated `skills/` landing, GC/index piggybacks. | R0, R3, R4, R8, R9, R10 |
 | M20 | `internal/gate` | Multi-stack `verify`, lease/judge `gate` (1 or 3 sandboxes), `land`, `close`, `checkpoint`, `check-intent`, `spawn`. | R0, R3, R4, R7, R10 |
 | M21 | `internal/models` | Caches `agy` catalog, quotas, 4-layer metadata (`overrides`, defaults, 24h Rank, `unknown`), policy routing, knees. | R0, R4, R8, R10 |
@@ -218,7 +218,7 @@ sequenceDiagram
 
 ### Dream and auto sweep
 
-Hourly `fyr auto` ingests metrics, rates idle sessions in tool-free plan mode, and runs isolated workers when eligible. At sweep end, `finishSweep` piggybacks daily auto-GC and incremental index refresh (`ADR-005`, `ADR-030`).
+Hourly `fyr auto` ingests metrics, rates idle sessions in tool-free plan mode, and runs isolated workers when eligible. At sweep end, `finishSweep` piggybacks daily auto-GC and incremental index refresh (`ADR-005`, `ADR-030`). Queued proposals project into `DREAM.md` as `<= 80`-rune short rows (`MaxProposalSummaryRunes = 80`, backticked IDs; `ADR-552`) matching `TODO.md` and `ROADMAP.md`. Operators triage queues through `/fyr-triage [backlog|dream|all]`. Approved rule, skill, procedure, or memory items hand off to `/fyr-retro` pre-triaged apply (`Triage Dream —`, `ADR-070`), while `/fyr-retro` keeps `dreamer`. Code or bug proposals route to Agent Briefs or `/fyr-swarm`; `/fyr-dream` remains the internal memory engine.
 
 ```mermaid
 sequenceDiagram
@@ -239,7 +239,7 @@ sequenceDiagram
 
 ## Decisions
 
-Architectural decisions live in immutable `ADR-*` records covering AST retrieval, policy routing, Rank metadata, lean hooks, clean-room Git docs, nine-item scaffolds, continuation, GC, dependency mapping, and root-doc size ratchets (`ADR-550`). Run `fyr record list --kind adr` and `fyr record get <ID>`.
+Architectural decisions live in immutable `ADR-*` records covering AST retrieval, policy routing, lean hooks, clean-room docs, scaffolds, GC, and size ratchets (`ADR-550`). Recent ADRs also cover wave staging (`ADR-551`) and the unified `/fyr-triage` front door plus short-row Track 3 queues (`ADR-552`). Run `fyr record list --kind adr` and `fyr record get <ID>`.
 
 ## Cross-cutting
 

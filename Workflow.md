@@ -49,6 +49,7 @@ flowchart TD
 | **Bug** (`/fyr-bug`) | Broken behavior or regression | Problem note + `explorer` | Red-first test + `fyr verify` + `reviewer` + `BUG-*` | `fyr close` or `/fyr-handoff` |
 | **Feature** (`/fyr-feature`) | New surface, schema, or `2+` phases | `PLAN-*` + conditional cold-reader + interview | Red-first + Checkpoint + conditional `verifier` + `/fyr-review` | `/fyr-handoff` per phase |
 | **Swarm** (`/fyr-swarm`) | `3+` disjoint AI slices (`workers: yes`) | `PLAN-*` with `files:`/`judge:` | Worker verify + `fyr gate` + `fyr land` | Worker + coordinator handoff |
+| **Triage** (`/fyr-triage`) | Issues, PRs, `TODO.md`, `BUG-*`, `DREAM.md`, `MEMORY-*` | Redundancy + `PRD.md`/`ADR` check | Combined approval gate + conditional `/fyr-retro` | Agent Brief, `/fyr-swarm`, `Dream —` or `Triage Dream —` |
 | **Release** (`/fyr-release`) | Explicit `/fyr-release vX.Y.Z` operator turn | Finish dirty-tree DoD first | `workflows/release_gate.py` + `fyr eval` + `SHIP` | Annotated tag, push, deploy |
 
 ## 3. Plan to Finish
@@ -133,6 +134,18 @@ flowchart LR
 - **Bug to finish (`/fyr-bug`):** Follow [`skills/fyr-bug/SKILL.md`](skills/fyr-bug/SKILL.md). Write a Problem note, query `fyr ast --slice` and `--affected`, and run blind `explorer` diagnosis without sharing your hypothesis. Add a failing test, apply the smallest fix across matching call sites, run diff `reviewer`, and store a `BUG-*` record.
 - **Release to finish (`/fyr-release`):** Follow [`skills/fyr-release/SKILL.md`](skills/fyr-release/SKILL.md) on an explicit `/fyr-release vX.Y.Z` operator turn only. Complete dirty-tree DoD first, then run [`workflows/release_gate.py`](workflows/release_gate.py) and affected `fyr eval` rows (passing `--expect-skill` when checking skill loading). On `VERDICT: SHIP`, create an unsigned annotated tag, push, publish checksum-verified assets, and run Git deploy steps (`docs/deploy.md` or `README.md` `## Deploy`, merged with `DEPLOY-*` host defaults).
 - **Autonomous skill loops (`fyr auto`):** Inspect SIM history with `fyr auto sim status`, validate worker JSONL store-free with `fyr auto check-drafts`, and let `.agents/scratch/auto-input/` plus the pre-eval duplicate-diff gate bound skill retries ([Dream & Auto](features/dream-and-auto.md)).
+
+### 4.4 Queue triage and short-row queues
+
+Use `/fyr-triage [backlog|dream|all]` as the unified queue front door (`ADR-552`). Root queue files hold one short row per item while full records stay in `brain.db`.
+
+- **`default` / `backlog` mode:** Triages GitHub issues and PRs, `TODO.md` `## Backlog`, and open `BUG-*` records. Excludes `DREAM.md` unless a `PROPOSAL-*` ID is passed.
+- **`dream` mode:** Reads `DREAM.md` `PROPOSAL-*` rows and runs internal `/fyr-dream` Steps 1–4 for one numbered approval list. Also evaluates project and global `MEMORY-*` cards.
+- **Conditional `/fyr-retro` handoff:** Approved rule, skill, procedure, memory proposals, and promoted memories hand off to `/fyr-retro` pre-triaged apply. Records save under the non-cursor-moving title `Triage Dream —`.
+- **Code routing and `ADR-070`:** Code and bug proposals route to Agent Briefs or `/fyr-swarm`. Verified harness checkouts apply harness items; consumer repos keep them `queued` (`ADR-070`).
+- **`all` mode:** Reviews both `backlog` and `dream` queues in one grouped attention view.
+- **Direct skills preserved:** `/fyr-retro` remains directly callable and exclusively owns `dreamer` dispatch. `/fyr-dream` remains intact as the internal memory engine.
+- **Short-row Track 3 contract (`ADR-552`):** Keep `- [ ]` checkboxes strictly in `TODO.md` `## Now`. Queue rows in `TODO.md` `## Backlog`, `ROADMAP.md` `## Planned`, and `DREAM.md` `## Auto / Proposals` use ``- YYYY-MM-DD · [<tag>] <summary <= 80 runes> (`<ID>`)``. `internal/trail` clamps `DREAM.md` display summaries to `MaxProposalSummaryRunes = 80` with verbatim backticked IDs.
 
 ## 5. Definition of Done (DoD)
 

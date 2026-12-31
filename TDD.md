@@ -1,7 +1,7 @@
 # TDD — fyr
 
 Maps each component in [SDD.md](SDD.md) to its technical contract, data stores, and verification tests.
-Status: current · Last updated: 2026-12-30 · Requirements: [PRD.md](PRD.md) · Design: [SDD.md](SDD.md) · CLI: [docs/cli-reference.md](docs/cli-reference.md) · Terms: [docs/glossary.md](docs/glossary.md)
+Status: current · Last updated: 2026-12-31 · Requirements: [PRD.md](PRD.md) · Design: [SDD.md](SDD.md) · CLI: [docs/cli-reference.md](docs/cli-reference.md) · Terms: [docs/glossary.md](docs/glossary.md)
 
 ```mermaid
 flowchart LR
@@ -28,6 +28,7 @@ Packages `37` embedded `skills/<name>/SKILL.md` workflows and keeps `commands/` 
 Implements: M2 · Spec: none (Agent Skills standard; provenance in `skills/VENDORED.md`)
 
 - **Interfaces & lint:** Each skill ships `SKILL.md` plus `references/*.md`. `TestSkillListingBudget` (`internal/harness/size_test.go`) caps listings at `19,500 B`, and `LintSkillFrontmatter` enforces `<= 140`-char descriptions and forbids permission keys.
+- **Queue front door (`ADR-552`):** `/fyr-triage [backlog|dream|all]` routes backlog items, `DREAM.md` proposals, and internal `/fyr-dream` Steps 1–4 `MEMORY-*` checks. Approved rule, skill, procedure, or memory items enter `/fyr-retro` pre-triaged apply (`Triage Dream —`, `ADR-070`). Code or bug proposals route to Agent Briefs or `/fyr-swarm`. `/fyr-retro` stays directly callable and owns `dreamer` exclusively; `/fyr-dream` stays the internal memory engine.
 
 ## T3 — Subagents
 
@@ -69,7 +70,7 @@ Stores project trails, `activity_log`, global queues, memory, and SIM in `~/.con
 
 Implements: M7 · Spec: `SPEC-fyr-record`, `SPEC-fyr-graph`, `SPEC-fyr-sim` · Guide: [Brain Store, Trail & Memory](features/brain-and-memory.md)
 
-- **Trail, `DREAM.md` & `activity_log`:** `fyr record` serves CRUD, `log`, `export`, `sync`, `sync-todo`, and `import`. `SyncRepoTodoAndLog` projects `<= 20` open proposals into `DREAM.md` (`ADR-548`) and appends redacted `v7` `activity_log` rows (`ADR-549`).
+- **Trail, `DREAM.md` & `activity_log`:** `fyr record` serves CRUD, `log`, `export`, `sync`, `sync-todo`, and `import`. `SyncRepoTodoAndLog` projects `<= 20` short-row proposals (`ADR-548`, `ADR-552`) into `DREAM.md` and appends `v7` `activity_log` rows (`ADR-549`).
 - **Memory, SIM & RO loaders:** `fyr memory` scores cards `0.00–1.00` while protecting `operator` cards. `internal/sim` isolates `sim_*` (`v6`) from `resume` and exports; hook RO loaders cap `busy_timeout <= 30 ms`.
 
 ## T8 — Search
@@ -119,6 +120,7 @@ Runs behavioural evaluation rows in OS-isolated sandboxes, grades checks, and re
 Implements: M13 · Spec: `SPEC-fyr-eval`, `SPEC-fyr-sim` · Guide: [Behavioural Evaluation & OS Isolation](features/eval-and-isolation.md)
 
 - **Suite & isolation:** Reads `GUIDE-eval.md` at `HEAD`, `GUIDE-eval`, or `--suite-file`, supporting multi-turn rows, `--acp`, `--model`, `--runs`, `--parallel`, and `--expect-skill`. Runs in M22 sandboxes with `BrainWatch`, writes one `testing` record plus trial metrics, and cleans passing sandboxes (`--keep-sandboxes` opts out).
+- **Queue eval rows (`ADR-552`):** `triage-dream` covers `/fyr-triage dream` alongside existing `triage`, `dream`, `retro`, and `dreamer` rows. Fixture outcomes and `internal/auto` eval-plan pins verify this coverage via `TestSuiteHarness` and `TestSuiteChecks`.
 - **Errors:** Missing/real/in-repo `--home`, invalid `--model`, or invalid `--expect-skill` slugs exit `2`. Imports no SQLite.
 
 ## T14 — Drift check
@@ -138,6 +140,7 @@ Centralizes clean-environment git calls, intent stamps, lease matching, and scaf
 Implements: M15 · Spec: none (internal leaf shared by M7–M8, M10–M11, and M14)
 
 - **Contract:** `trail.Command` strips `GIT_*` for safe repo reads. Provides symlink-safe `IntentStamp` and `0600` `CompactLedger` IO, nine-item `scaffold.go` checks, `Files:` leases, and `DREAM.md`/`TODO.md` projection validation with zero internal imports.
+- **Short-row projection (`ADR-552`):** Clamps `DREAM.md` display summaries to `MaxProposalSummaryRunes = 80` on UTF-8 word boundaries with verbatim backticked IDs. Full titles stay in `brain.db`, and `- [ ]` checkboxes stay strictly in `TODO.md` `## Now`. Queue rows in `TODO.md` `## Backlog`, `ROADMAP.md` `## Planned`, and `DREAM.md` `## Auto / Proposals` use ``- YYYY-MM-DD · [<tag>] <summary <= 80 runes> (`<ID>`)``.
 
 ## T19 — Auto
 
@@ -231,9 +234,9 @@ Maps every persistent store, cache, report artifact, and transfer bundle to its 
 
 | Store | Kind | Holds | Reference |
 |---|---|---|---|
-| `DREAM.md` | Projection | Deterministic queued global proposals (`<= 20` rows) | `PRD.md` R7, `ADR-548` |
-| `TODO.md` | Contract | Active-work index (`Now`, `Next`, `Backlog`) | `PRD.md` R7, `ADR-549` |
-| `ROADMAP.md` | Contract | Planned future features not yet started | `PRD.md` R7, `ADR-549` |
+| `DREAM.md` | Projection | Deterministic short-row global proposals (`<= 20` rows, `<= 80` runes) | `PRD.md` R7, `ADR-548`, `ADR-552` |
+| `TODO.md` | Contract | Active-work index (`Now` checkboxes, `Next`, short-row `Backlog`) | `PRD.md` R7, `ADR-549`, `ADR-552` |
+| `ROADMAP.md` | Contract | Short-row planned future features not yet started | `PRD.md` R7, `ADR-549`, `ADR-552` |
 | `docs/` | Human docs | Timeless guides and deploy runbooks (`docs/README.md`, `docs/deploy.md`) | `PRD.md` R7, `ADR-549` |
 | `~/.config/fyr/brain.db` | Store | Trail, `activity_log`, memory, global queues, SIM (`v7`) | `SPEC-fyr-record`, `SPEC-fyr-sim` |
 | `.agents/trail.jsonl` | Export | Project trail NDJSON snapshot (`export` / `sync`) | `SPEC-fyr-record` |
@@ -307,7 +310,7 @@ Maps every component from `SDD.md` to its technical section and `2–5` primary 
 | M12 | T12 | `TestRedactShapes`, `TestEveryNeedleHasAShapeAndANearMiss`, `TestFirstNeedleReturnsSafeClassNames` |
 | M13 | T13 | `TestSuiteHarness`, `TestSuiteChecks`, `TestEvalRefusesItsHome` |
 | M14 | T14 | `TestDocsRuleVerbs`, `TestTracesRule`, `TestScaffoldDocsCheck` |
-| M15 | T15 | `TestCommandIgnoresRepositoryVariables`, `TestMissingScaffoldDocs`, `TestReplaceDreamProposalsBlock` |
+| M15 | T15 | `TestCommandIgnoresRepositoryVariables`, `TestMissingScaffoldDocs`, `TestReplaceDreamProposalsBlock`, `TestDreamProposalRowClampAndBacktickID` |
 | M19 | T19 | `TestAutoOnWritesTheConfigAndTheTimer`, `TestEvalGate`, `TestAutoDailyGC` |
 | M20 | T20 | `TestVerifyHappyAndMustFail`, `TestGateChecksAndMustFail`, `TestLandAndCloseE2E` |
 | M21 | T21 | `TestModelsPackageDeps`, `TestPolicyRoutingDiversityPreferencesAndShedding`, `TestMetadataPrecedence4LayersAndRefresh` |
