@@ -754,7 +754,10 @@ func TestUnifiedTriageAndQueueSkillContracts(t *testing.T) {
 			want: []string{
 				"DREAM.md",
 				"## Auto / Proposals",
-				"fyr record list --global --kind proposal --open",
+				"fyr record list --global --kind proposal --open --project <root>",
+				"MEMORY-*",
+				"derived",
+				"fyr list",
 				"~/.config/fyr/proposals/dream/drafts/",
 				"/fyr-dream",
 				"fyr memory show --include-low",
@@ -777,6 +780,7 @@ func TestUnifiedTriageAndQueueSkillContracts(t *testing.T) {
 				"fyr auto sim record --json-in",
 				"fyr record sync-todo",
 			},
+			forbid: []string{"or an explicit `--harness` argument"},
 		},
 		{
 			name: "fyr-triage-agent-brief-proposal-scope",

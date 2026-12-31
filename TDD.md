@@ -120,7 +120,7 @@ Runs behavioural evaluation rows in OS-isolated sandboxes, grades checks, and re
 Implements: M13 · Spec: `SPEC-fyr-eval`, `SPEC-fyr-sim` · Guide: [Behavioural Evaluation & OS Isolation](features/eval-and-isolation.md)
 
 - **Suite & isolation:** Reads `GUIDE-eval.md` at `HEAD`, `GUIDE-eval`, or `--suite-file`, supporting multi-turn rows, `--acp`, `--model`, `--runs`, `--parallel`, and `--expect-skill`. Runs in M22 sandboxes with `BrainWatch`, writes one `testing` record plus trial metrics, and cleans passing sandboxes (`--keep-sandboxes` opts out).
-- **Queue eval rows (`ADR-552`):** `triage-dream` covers `/fyr-triage dream` alongside existing `triage`, `dream`, `retro`, and `dreamer` rows. Fixture outcomes and `internal/auto` eval-plan pins verify this coverage via `TestSuiteHarness` and `TestSuiteChecks`.
+- **Queue eval rows (`ADR-552`):** `triage-dream` covers `/fyr-triage dream` alongside existing `triage`, `dream`, `retro`, and `dreamer` rows. `TestSuiteHarness` and `TestSuiteChecks` verify `internal/eval` fixture outcomes, and `internal/auto/quota_eval_gates_test.go` verifies `internal/auto` eval-plan mapping.
 - **Errors:** Missing/real/in-repo `--home`, invalid `--model`, or invalid `--expect-skill` slugs exit `2`. Imports no SQLite.
 
 ## T14 — Drift check

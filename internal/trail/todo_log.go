@@ -367,12 +367,12 @@ func todoLogClampSummary(s string, maxRunes int) string {
 	lastSpace := -1
 	runes := 0
 	for i, r := range s {
+		if r == ' ' && i > 0 {
+			lastSpace = i
+		}
 		if runes == limit {
 			cutByte = i
 			break
-		}
-		if r == ' ' && i > 0 {
-			lastSpace = i
 		}
 		runes++
 	}

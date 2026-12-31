@@ -944,10 +944,12 @@ func TestSyncRepoTodoAndLogCap(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(longDir, "TODO.md"), []byte("# TODO\n\n## Now\n\nNone.\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	longSecret := "dckr_" + "pat_LONGSUMMARYSECRET99"
+	longSecretParts := []string{"dckr", "pat", "EXAMPLE" + strings.Repeat("0", 16)}
+	longSecret := strings.Join(longSecretParts, "_")
 	gLong := Options{Home: longHome, Dir: longDir, Global: true, Now: func() time.Time { return fixed }}
 	longPlainTitle := "Dream, project — Standardize unified queue projection summaries across every repository so rows never wrap excessively in DREAM"
 	longSecretTitle := "Dream, project — Rotate " + longSecret + " inside repository bootstrap checks before publishing long proposal summaries across repos"
+	boundarySecretTitle := "Dream, project — " + strings.Repeat("a", 72) + " " + longSecret + " trailing words"
 	longPlainID, err := Add(gLong, AddInput{
 		Kind: "proposal", ID: "PROPOSAL-2026-10-25-0001-long-plain",
 		Title: longPlainTitle, Project: longDir,
@@ -964,15 +966,24 @@ func TestSyncRepoTodoAndLogCap(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	boundarySecretID, err := Add(gLong, AddInput{
+		Kind: "proposal", ID: "PROPOSAL-2026-10-25-0003-boundary-secret",
+		Title: boundarySecretTitle, Project: longDir,
+		Body: strings.NewReader("Target: project   Kind: rule\n\n    Boundary secret body.\n"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	longShown, err := DisplayedRepoProposals(longHome, longDir)
-	if err != nil || len(longShown) != 2 {
-		t.Fatalf("DisplayedRepoProposals long = (%d, %v), want 2", len(longShown), err)
+	if err != nil || len(longShown) != 3 {
+		t.Fatalf("DisplayedRepoProposals long = (%d, %v), want 3", len(longShown), err)
 	}
-	if longShown[0].ID != longSecretID || longShown[1].ID != longPlainID {
-		t.Fatalf("DisplayedRepoProposals long order = [%s, %s], want [%s, %s]", longShown[0].ID, longShown[1].ID, longSecretID, longPlainID)
+	if longShown[0].ID != boundarySecretID || longShown[1].ID != longSecretID || longShown[2].ID != longPlainID {
+		t.Fatalf("DisplayedRepoProposals long order = [%s, %s, %s], want [%s, %s, %s]",
+			longShown[0].ID, longShown[1].ID, longShown[2].ID, boundarySecretID, longSecretID, longPlainID)
 	}
-	if longShown[1].Title != longPlainTitle {
-		t.Fatalf("DisplayedRepoProposals mutated plain title = %q", longShown[1].Title)
+	if longShown[2].Title != longPlainTitle {
+		t.Fatalf("DisplayedRepoProposals mutated plain title = %q", longShown[2].Title)
 	}
 	if _, err := SyncRepoTodoAndLog(Options{Home: longHome, Dir: longDir}, nil); err != nil {
 		t.Fatalf("SyncRepoTodoAndLog long: %v", err)
@@ -982,11 +993,14 @@ func TestSyncRepoTodoAndLogCap(t *testing.T) {
 		t.Fatal(err)
 	}
 	longDream := string(longDreamBytes)
-	if strings.Contains(longDream, longSecret) {
+	if strings.Contains(longDream, longSecret) || strings.Contains(longDream, "dckr_pat_") {
 		t.Fatalf("long redacted title leaked secret into DREAM.md:\n%s", longDream)
 	}
 	if !strings.Contains(longDream, "[project/rule] [redacted by fyr] (`"+longSecretID+"`)") {
 		t.Fatalf("long redacted title lost [redacted by fyr] placeholder or backticked ID:\n%s", longDream)
+	}
+	if !strings.Contains(longDream, "[project/rule] [redacted by fyr] (`"+boundarySecretID+"`)") {
+		t.Fatalf("boundary-straddling secret was not redacted before clamping in DREAM.md:\n%s", longDream)
 	}
 	if !strings.Contains(longDream, "… (`"+longPlainID+"`)") {
 		t.Fatalf("long plain summary was not clamped with backticked ID in DREAM.md:\n%s", longDream)

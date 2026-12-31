@@ -542,7 +542,8 @@ func TestDreamProposalRowClampAndBacktickID(t *testing.T) {
 		}{
 			{"ascii_under_80", "short ascii summary", MaxProposalSummaryRunes, "short ascii summary"},
 			{"ascii_at_80", exact80, MaxProposalSummaryRunes, exact80},
-			{"ascii_over_80_word_boundary", over80Words, MaxProposalSummaryRunes, strings.TrimSpace(strings.Repeat("word ", 15)) + "…"},
+			{"ascii_over_80_word_boundary", over80Words, MaxProposalSummaryRunes, strings.TrimSpace(strings.Repeat("word ", 16)) + "…"},
+			{"word_boundary_at_limit_index", "a " + strings.Repeat("b", 77) + " more", MaxProposalSummaryRunes, "a " + strings.Repeat("b", 77) + "…"},
 			{"max_runes_one_over", "hello", 1, "…"},
 			{"max_runes_one_at", "a", 1, "a"},
 			{"max_runes_zero_passthrough", "  keep untouched  ", 0, "keep untouched"},
@@ -571,11 +572,9 @@ func TestDreamProposalRowClampAndBacktickID(t *testing.T) {
 	t.Run("todoLogFormatProposalRow_clamp_sanitize_and_backtick_id", func(t *testing.T) {
 		longSummary := "Inline subagent send_message findings and filter thinking blocks in SessionDigest extraction pipeline with extra words"
 		cases := []struct {
-			name        string
-			entry       TodoProposalEntry
-			wantRow     string
-			wantContain string
-			wantSuffix  string
+			name    string
+			entry   TodoProposalEntry
+			wantRow string
 		}{
 			{
 				name: "backticked_id_and_clamped_summary",
