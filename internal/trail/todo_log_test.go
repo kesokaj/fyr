@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func TestHasHarnessTree(t *testing.T) {
@@ -179,9 +180,9 @@ func TestReplaceTodoProposalsBlock(t *testing.T) {
 		}
 		got := string(gotBytes)
 		want := prefix + "\n" + TodoProposalsHeading + "\n\n" + TodoProposalsStart + "\n" +
-			"- 2026-11-30 · [project/rule] newer first (PROPOSAL-3)\n" +
-			"- 2026-11-30 · [harness/skill] newer second (PROPOSAL-2)\n" +
-			"- 2026-11-28 · [project/proposal] older line[31m item (PROPOSAL-1)\n" +
+			"- 2026-11-30 · [project/rule] newer first (`PROPOSAL-3`)\n" +
+			"- 2026-11-30 · [harness/skill] newer second (`PROPOSAL-2`)\n" +
+			"- 2026-11-28 · [project/proposal] older line[31m item (`PROPOSAL-1`)\n" +
 			TodoProposalsEnd + "\n"
 		if got != want {
 			t.Fatalf("after append:\ngot:\n%s\nwant:\n%s", got, want)
@@ -210,7 +211,7 @@ func TestReplaceTodoProposalsBlock(t *testing.T) {
 		got2Bytes, _ := os.ReadFile(p)
 		got2 := string(got2Bytes)
 		want2 := prefix + "\n" + TodoProposalsHeading + "\n\n" + TodoProposalsStart + "\n" +
-			"- 2026-11-30 · [project/rule] only one (PROPOSAL-9)\n" +
+			"- 2026-11-30 · [project/rule] only one (`PROPOSAL-9`)\n" +
 			TodoProposalsEnd + "\n" + suffix
 		if got2 != want2 {
 			t.Fatalf("after update:\ngot:\n%q\nwant:\n%q", got2, want2)
@@ -245,7 +246,7 @@ func TestReplaceTodoProposalsBlock(t *testing.T) {
 			t.Fatalf("got (%v, %v)", changed, err)
 		}
 		got, _ := os.ReadFile(p)
-		want := "## Now\n\n- [ ] task\n\n## Auto / Proposals\n\n" + TodoProposalsStart + "\n- 2026-11-30 · [project/rule] add rule (PROPOSAL-1)\n" + TodoProposalsEnd + "\n"
+		want := "## Now\n\n- [ ] task\n\n## Auto / Proposals\n\n" + TodoProposalsStart + "\n- 2026-11-30 · [project/rule] add rule (`PROPOSAL-1`)\n" + TodoProposalsEnd + "\n"
 		if string(got) != want {
 			t.Fatalf("got:\n%q\nwant:\n%q", string(got), want)
 		}
@@ -518,4 +519,141 @@ func TestTodoLogSanitizeStripsZeroWidthChars(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestDreamProposalRowClampAndBacktickID(t *testing.T) {
+	t.Parallel()
+
+	t.Run("todoLogClampSummary_cases", func(t *testing.T) {
+		if MaxProposalSummaryRunes != 80 {
+			t.Fatalf("MaxProposalSummaryRunes = %d, want 80", MaxProposalSummaryRunes)
+		}
+		exact80 := strings.Repeat("a", 80)
+		over80Words := strings.Repeat("word ", 20) // 100 runes, 99 after TrimSpace
+		continuous90 := strings.Repeat("x", 90)
+		multiByteOver := strings.Repeat("日本語テスト ", 15) // > 80 runes with spaces
+		multiByteToken := strings.Repeat("α", 95)      // 95 multibyte runes without spaces
+
+		cases := []struct {
+			name     string
+			in       string
+			maxRunes int
+			want     string
+		}{
+			{"ascii_under_80", "short ascii summary", MaxProposalSummaryRunes, "short ascii summary"},
+			{"ascii_at_80", exact80, MaxProposalSummaryRunes, exact80},
+			{"ascii_over_80_word_boundary", over80Words, MaxProposalSummaryRunes, strings.TrimSpace(strings.Repeat("word ", 15)) + "…"},
+			{"max_runes_one_over", "hello", 1, "…"},
+			{"max_runes_one_at", "a", 1, "a"},
+			{"max_runes_zero_passthrough", "  keep untouched  ", 0, "keep untouched"},
+			{"leading_trailing_spaces", "   trimmed summary   ", MaxProposalSummaryRunes, "trimmed summary"},
+			{"multibyte_utf8_word_boundary", multiByteOver, MaxProposalSummaryRunes, strings.TrimSpace(strings.Repeat("日本語テスト ", 11)) + "…"},
+			{"multibyte_utf8_continuous", multiByteToken, MaxProposalSummaryRunes, strings.Repeat("α", 79) + "…"},
+			{"single_continuous_overlong_token", continuous90, MaxProposalSummaryRunes, strings.Repeat("x", 79) + "…"},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				got := todoLogClampSummary(tc.in, tc.maxRunes)
+				if !utf8.ValidString(got) {
+					t.Fatalf("todoLogClampSummary(%q, %d) produced invalid UTF-8: %q", tc.in, tc.maxRunes, got)
+				}
+				if tc.maxRunes > 0 && utf8.RuneCountInString(got) > tc.maxRunes {
+					t.Fatalf("todoLogClampSummary(%q, %d) rune count = %d > %d: %q", tc.in, tc.maxRunes, utf8.RuneCountInString(got), tc.maxRunes, got)
+				}
+				if got != tc.want {
+					t.Fatalf("todoLogClampSummary(%q, %d) = %q (%d runes), want %q (%d runes)",
+						tc.in, tc.maxRunes, got, utf8.RuneCountInString(got), tc.want, utf8.RuneCountInString(tc.want))
+				}
+			})
+		}
+	})
+
+	t.Run("todoLogFormatProposalRow_clamp_sanitize_and_backtick_id", func(t *testing.T) {
+		longSummary := "Inline subagent send_message findings and filter thinking blocks in SessionDigest extraction pipeline with extra words"
+		cases := []struct {
+			name        string
+			entry       TodoProposalEntry
+			wantRow     string
+			wantContain string
+			wantSuffix  string
+		}{
+			{
+				name: "backticked_id_and_clamped_summary",
+				entry: TodoProposalEntry{
+					Date:    "2026-12-30",
+					Target:  "harness",
+					Kind:    "proposal",
+					Summary: longSummary,
+					ID:      "PROPOSAL-2026-12-30-1200-short",
+				},
+				wantRow: "- 2026-12-30 · [harness/proposal] Inline subagent send_message findings and filter thinking blocks in… (`PROPOSAL-2026-12-30-1200-short`)",
+			},
+			{
+				name: "html_comment_and_control_chars_stripped",
+				entry: TodoProposalEntry{
+					Date:    "2026-12-30",
+					Target:  "project",
+					Kind:    "rule",
+					Summary: "Keep <!-- hidden -->\x00\u200b clean\nline",
+					ID:      "PROPOSAL-1",
+				},
+				wantRow: "- 2026-12-30 · [project/rule] Keep hidden clean line (`PROPOSAL-1`)",
+			},
+			{
+				name: "backtick_stripped_from_id",
+				entry: TodoProposalEntry{
+					Date:    "2026-12-30",
+					Target:  "project",
+					Kind:    "rule",
+					Summary: "strip ticks",
+					ID:      "PROPOSAL-`2026`-`01`",
+				},
+				wantRow: "- 2026-12-30 · [project/rule] strip ticks (`PROPOSAL-2026-01`)",
+			},
+			{
+				name: "empty_id_fallback_dash",
+				entry: TodoProposalEntry{
+					Date:    "2026-12-30",
+					Target:  "project",
+					Kind:    "rule",
+					Summary: "missing id",
+					ID:      "",
+				},
+				wantRow: "- 2026-12-30 · [project/rule] missing id (`-`)",
+			},
+			{
+				name: "only_backticks_id_fallback_dash",
+				entry: TodoProposalEntry{
+					Date:    "2026-12-30",
+					Target:  "project",
+					Kind:    "rule",
+					Summary: "backticks only id",
+					ID:      "  ``` \u200b ` ",
+				},
+				wantRow: "- 2026-12-30 · [project/rule] backticks only id (`-`)",
+			},
+			{
+				name: "backtick_split_html_comment_in_id_stripped",
+				entry: TodoProposalEntry{
+					Date:    "2026-12-30",
+					Target:  "project",
+					Kind:    "rule",
+					Summary: "id comment guard",
+					ID:      "<!`--PROPOSAL-9--`>",
+				},
+				wantRow: "- 2026-12-30 · [project/rule] id comment guard (`PROPOSAL-9`)",
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				got := todoLogFormatProposalRow(tc.entry)
+				if strings.Contains(got, "<!--") || strings.Contains(got, "-->") || strings.Contains(got, "(``)") {
+					t.Fatalf("todoLogFormatProposalRow emitted forbidden token: %q", got)
+				}
+				if got != tc.wantRow {
+					t.Fatalf("todoLogFormatProposalRow =\n%q\nwant:\n%q", got, tc.wantRow)
+				}
+			})
+		}
+	})
 }

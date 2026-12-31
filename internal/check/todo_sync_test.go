@@ -436,6 +436,57 @@ func TestTodoSyncCheck(t *testing.T) {
 			t.Fatalf("unexpected dream-proposal-sync notes: %v\nTODO.md:\n%s", notes, updatedTodo)
 		}
 	})
+
+	t.Run("backticked_dream_proposal_id_sync_parity", func(t *testing.T) {
+		home := t.TempDir()
+		liveID := "PROPOSAL-2026-12-30-1200-backtick-live"
+		orphanID := "PROPOSAL-2026-12-30-1200-backtick-orphan"
+		dir := repo(t, map[string]string{
+			"TODO.md": "# TODO\n\n## Now\n\nNone.\n",
+			"DREAM.md": "# DREAM\n\n## Auto / Proposals\n\n" + trail.TodoProposalsStart + "\n" +
+				"- 2026-12-30 · [project/rule] live backticked row (`" + liveID + "`)\n" +
+				"- 2026-12-30 · [project/rule] stale backticked row (`" + orphanID + "`)\n" +
+				trail.TodoProposalsEnd + "\n",
+		})
+		g := brain.Options{Home: home, Dir: dir, Global: true, Now: fixedNow}
+		if _, err := brain.Add(g, brain.AddInput{
+			Kind:    "proposal",
+			ID:      liveID,
+			Title:   "Dream, project — live backticked row with a long summary exceeding eighty characters for clamp parity verification",
+			Project: dir,
+			Body:    strings.NewReader("Target: project   Kind: rule\n\n    Body\n"),
+		}); err != nil {
+			t.Fatalf("Add live: %v", err)
+		}
+
+		// Existing todo_sync.go parses backticked (`PROPOSAL-...`) IDs: liveID matches (0 missing), orphanID flagged.
+		rep := runWithHome(t, dir, home)
+		same(t, rep.Findings)
+		if syncNotes := todoSyncNoteLines(rep); len(syncNotes) != 0 {
+			t.Fatalf("expected 0 missing-proposal notes for backticked live ID, got %v", syncNotes)
+		}
+		orphanNotes := todoOrphanNoteLines(rep)
+		if len(orphanNotes) != 1 || !strings.Contains(orphanNotes[0], orphanID) || strings.Contains(orphanNotes[0], liveID) {
+			t.Fatalf("orphan notes = %v, want only %s", orphanNotes, orphanID)
+		}
+
+		// Round-trip via SyncRepoTodoAndLog writes backticked (`ID`) and checks clean.
+		if _, err := brain.SyncRepoTodoAndLog(brain.Options{Home: home, Dir: dir}, nil); err != nil {
+			t.Fatalf("SyncRepoTodoAndLog: %v", err)
+		}
+		dreamBytes, err := os.ReadFile(filepath.Join(dir, "DREAM.md"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(dreamBytes), "(`"+liveID+"`)") {
+			t.Fatalf("DREAM.md missing backticked ID (`%s`):\n%s", liveID, string(dreamBytes))
+		}
+		repSynced := runWithHome(t, dir, home)
+		same(t, repSynced.Findings)
+		if len(todoSyncNoteLines(repSynced)) != 0 || len(todoOrphanNoteLines(repSynced)) != 0 {
+			t.Fatalf("expected 0 proposal notes after synced backticked DREAM.md, got %v", repSynced.Notes)
+		}
+	})
 }
 
 func TestTodoSyncCheckCapParity(t *testing.T) {

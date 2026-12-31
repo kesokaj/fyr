@@ -108,14 +108,14 @@ func TestReplaceTodoProposalsBlockCap(t *testing.T) {
 			t.Fatalf("block lines = %d, want %d:\n%s", len(lines), MaxTodoProposals+1, text)
 		}
 		// Top 2: alpha before zebra on identical Date+ID (Summary ASC).
-		if !strings.Contains(lines[0], "alpha summary (PROPOSAL-2026-11-25-0001-tie)") {
+		if !strings.Contains(lines[0], "alpha summary (`PROPOSAL-2026-11-25-0001-tie`)") {
 			t.Errorf("line[0] = %q, want alpha summary first", lines[0])
 		}
-		if !strings.Contains(lines[1], "zebra summary (PROPOSAL-2026-11-25-0001-tie)") {
+		if !strings.Contains(lines[1], "zebra summary (`PROPOSAL-2026-11-25-0001-tie`)") {
 			t.Errorf("line[1] = %q, want zebra summary second", lines[1])
 		}
 		// Lines 2..19: ID DESC from m18 down to m01.
-		if !strings.Contains(lines[2], "(PROPOSAL-2026-11-20-0001-m18)") || !strings.Contains(lines[19], "(PROPOSAL-2026-11-20-0001-m01)") {
+		if !strings.Contains(lines[2], "(`PROPOSAL-2026-11-20-0001-m18`)") || !strings.Contains(lines[19], "(`PROPOSAL-2026-11-20-0001-m01`)") {
 			t.Errorf("mid bounds: line[2]=%q line[19]=%q", lines[2], lines[19])
 		}
 		wantFooter := "- … +5 older queued proposals omitted (run `fyr record list --global --kind proposal --open`)"

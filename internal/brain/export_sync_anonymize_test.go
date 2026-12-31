@@ -95,7 +95,7 @@ func TestSyncRepoTodoAndLogAnonymizesExternalRepoNames(t *testing.T) {
 	var summaryLines []string
 	for _, ln := range strings.Split(dream, "\n") {
 		if strings.HasPrefix(ln, "- ") {
-			if idx := strings.LastIndex(ln, " (PROPOSAL-"); idx >= 0 {
+			if idx := strings.LastIndex(ln, " (`PROPOSAL-"); idx >= 0 {
 				ln = ln[:idx]
 			}
 			summaryLines = append(summaryLines, ln)
@@ -104,7 +104,7 @@ func TestSyncRepoTodoAndLogAnonymizesExternalRepoNames(t *testing.T) {
 	summaries := strings.Join(summaryLines, "\n")
 
 	wantSubstrings := []string{
-		"Harden <external-repo> and <external-repo>/deploy plus (<external-repo>) without home-automation2 or prehome-automation",
+		"Harden <external-repo> and <external-repo>/deploy plus (<external-repo>)…",
 		"Reuse <external-repo>/<external-repo> setup",
 		"Keep fyr-harness title intact",
 		"Keep __global__ harness guidance intact",
@@ -129,10 +129,13 @@ func TestSyncRepoTodoAndLogAnonymizesExternalRepoNames(t *testing.T) {
 	}
 	for _, ln := range strings.Split(dream, "\n") {
 		if strings.HasPrefix(ln, "- ") {
-			if idx := strings.LastIndex(ln, " (PROPOSAL-"); idx >= 0 {
-				if strings.Contains(strings.ToLower(ln[idx:]), "home-automation") {
-					t.Errorf("DREAM.md proposal ID leaked home-automation: %s", ln)
-				}
+			idx := strings.LastIndex(ln, " (`PROPOSAL-")
+			if idx < 0 {
+				t.Errorf("DREAM.md proposal row missing backticked PROPOSAL ID: %s", ln)
+				continue
+			}
+			if strings.Contains(strings.ToLower(ln[idx:]), "home-automation") {
+				t.Errorf("DREAM.md proposal ID leaked home-automation: %s", ln)
 			}
 		}
 	}
@@ -155,11 +158,18 @@ func TestSyncRepoTodoAndLogAnonymizesExternalRepoNames(t *testing.T) {
 		t.Fatalf("DisplayedRepoProposals len = %d, want 5", len(displayed))
 	}
 	foundExtHome := false
+	scope := syncTodoCleanAbs(harnessDir)
+	repoID := ResolveRepoID(scope)
 	for _, r := range displayed {
 		if r.ID == extHomeID {
 			foundExtHome = true
 			if r.Title != extHomeTitle {
 				t.Errorf("DisplayedRepoProposals mutated Title = %q, want %q", r.Title, extHomeTitle)
+			}
+			gotFull := syncTodoAnonymizeExternalSummary(syncTodoStripPrefix(r.Title), r, scope, repoID, home)
+			wantFull := "Harden <external-repo> and <external-repo>/deploy plus (<external-repo>) without home-automation2 or prehome-automation"
+			if gotFull != wantFull {
+				t.Errorf("unclamped anonymized summary = %q, want %q", gotFull, wantFull)
 			}
 		}
 	}

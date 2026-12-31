@@ -8,7 +8,7 @@ import (
 )
 
 // DreamProposalsHeader is the canonical header written when creating root/DREAM.md.
-const DreamProposalsHeader = "# DREAM\n\n<!-- Deterministic projection of queued global proposals for this repo (ADR-548). Managed by fyr record sync-todo, fyr dream, and fyr auto. -->\n\n## Auto / Proposals\n\n<!-- fyr:auto-proposals:start -->\n<!-- fyr:auto-proposals:end -->\n"
+const DreamProposalsHeader = "# DREAM\n\n<!-- Track 3: queued global proposals (<= 20 rows, ADR-548, ADR-549, ADR-552).\n     One short row per entry; full details live in brain.db (fyr record get --global <ID>). -->\n\n## Auto / Proposals\n\n<!-- fyr:auto-proposals:start -->\n<!-- fyr:auto-proposals:end -->\n"
 
 type dreamWritePlan struct {
 	dreamData   []byte

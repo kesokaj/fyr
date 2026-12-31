@@ -551,7 +551,7 @@ func TestRecordSyncTodo(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(dreamBytes), "[project/rule] run go vet first ("+propID+")") {
+	if !strings.Contains(string(dreamBytes), "[project/rule] run go vet first (`"+propID+"`)") {
 		t.Fatalf("unexpected DREAM.md:\n%s", string(dreamBytes))
 	}
 	todoBytes, err := os.ReadFile(filepath.Join(root, "TODO.md"))

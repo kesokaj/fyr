@@ -554,7 +554,7 @@ func TestSyncRepoTodoAndLog(t *testing.T) {
 		if !strings.Contains(dreamText, "[redacted by fyr]") || !strings.Contains(dreamText, "[project/rule]") || !strings.Contains(dreamText, "[project/proposal]") {
 			t.Fatalf("unexpected DREAM.md content:\n%s", dreamText)
 		}
-		if !strings.Contains(dreamText, "("+idProjA+")") || !strings.Contains(dreamText, "("+idProjB+")") || strings.Contains(dreamText, "("+idHarness+")") {
+		if !strings.Contains(dreamText, "(`"+idProjA+"`)") || !strings.Contains(dreamText, "(`"+idProjB+"`)") || strings.Contains(dreamText, "(`"+idHarness+"`)") {
 			t.Fatalf("DREAM.md proposal filtering mismatch:\n%s", dreamText)
 		}
 		if strings.Contains(dreamText, "Dream, project —") || strings.Contains(dreamText, "Auto, project —") {
@@ -612,7 +612,7 @@ func TestSyncRepoTodoAndLog(t *testing.T) {
 			t.Fatalf("harness res = %+v, want DreamChanged=true TodoChanged=false LogChanged=false ProposalCount=3", resH)
 		}
 		dreamH, _ := os.ReadFile(filepath.Join(cloneA, "DREAM.md"))
-		if !strings.Contains(string(dreamH), "[harness/skill] tighten golang skill ("+idHarness+")") {
+		if !strings.Contains(string(dreamH), "[harness/skill] tighten golang skill (`"+idHarness+"`)") {
 			t.Fatalf("harness proposal missing from DREAM.md:\n%s", string(dreamH))
 		}
 	})
@@ -681,7 +681,7 @@ func TestSyncRepoTodoAndLog(t *testing.T) {
 				t.Fatalf("DREAM.md leaked %q:\n%s", leak, string(dreamText))
 			}
 		}
-		if !strings.Contains(string(dreamText), "[project/[redacted by fyr]]") || !strings.Contains(string(dreamText), "([redacted by fyr])") {
+		if !strings.Contains(string(dreamText), "[project/[redacted by fyr]]") || !strings.Contains(string(dreamText), "(`[redacted by fyr]`)") {
 			t.Fatalf("DREAM.md missing redacted placeholders:\n%s", string(dreamText))
 		}
 		if _, err := os.Lstat(filepath.Join(dir, "LOG.md")); !errors.Is(err, os.ErrNotExist) {
@@ -775,7 +775,7 @@ func TestSyncRepoTodoAndLog(t *testing.T) {
 			t.Fatalf("symlink LOG.md target modified: %q", string(got))
 		}
 		dreamAfter, _ := os.ReadFile(filepath.Join(dir, "DREAM.md"))
-		if strings.Contains(string(dreamAfter), uuidStr) || !strings.Contains(string(dreamAfter), "(55a48056…)") || !strings.Contains(string(dreamAfter), "("+propID+")") {
+		if strings.Contains(string(dreamAfter), uuidStr) || !strings.Contains(string(dreamAfter), "(55a48056…)") || !strings.Contains(string(dreamAfter), "(`"+propID+"`)") {
 			t.Fatalf("DREAM.md UUID elision mismatch:\n%s", string(dreamAfter))
 		}
 		rows, err := ListActivityLog(Options{Home: home, Dir: dir}, ActivityLogQuery{})
@@ -884,7 +884,7 @@ func TestSyncRepoTodoAndLogCap(t *testing.T) {
 		t.Fatalf("rendered block lines = %d, want %d:\n%s", len(lines), trail.MaxTodoProposals+1, inside)
 	}
 	for i, r := range displayed {
-		if !strings.Contains(lines[i], "("+r.ID+")") {
+		if !strings.Contains(lines[i], "(`"+r.ID+"`)") {
 			t.Errorf("line %d = %q, want %s", i, lines[i], r.ID)
 		}
 	}
@@ -938,6 +938,59 @@ func TestSyncRepoTodoAndLogCap(t *testing.T) {
 	if tieShown[trail.MaxTodoProposals-1].ID != alphaID {
 		t.Fatalf("slot 20 = %q, want alphaID %q", tieShown[trail.MaxTodoProposals-1].ID, alphaID)
 	}
+
+	// Long summaries (>80 runes) preserve DisplayedRepoProposals key matching and keep redacted titles redacted.
+	longHome, longDir := t.TempDir(), repo(t)
+	if err := os.WriteFile(filepath.Join(longDir, "TODO.md"), []byte("# TODO\n\n## Now\n\nNone.\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	longSecret := "dckr_" + "pat_LONGSUMMARYSECRET99"
+	gLong := Options{Home: longHome, Dir: longDir, Global: true, Now: func() time.Time { return fixed }}
+	longPlainTitle := "Dream, project — Standardize unified queue projection summaries across every repository so rows never wrap excessively in DREAM"
+	longSecretTitle := "Dream, project — Rotate " + longSecret + " inside repository bootstrap checks before publishing long proposal summaries across repos"
+	longPlainID, err := Add(gLong, AddInput{
+		Kind: "proposal", ID: "PROPOSAL-2026-10-25-0001-long-plain",
+		Title: longPlainTitle, Project: longDir,
+		Body: strings.NewReader("Target: project   Kind: rule\n\n    Long plain body.\n"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	longSecretID, err := Add(gLong, AddInput{
+		Kind: "proposal", ID: "PROPOSAL-2026-10-25-0002-long-secret",
+		Title: longSecretTitle, Project: longDir,
+		Body: strings.NewReader("Target: project   Kind: rule\n\n    Long secret body.\n"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	longShown, err := DisplayedRepoProposals(longHome, longDir)
+	if err != nil || len(longShown) != 2 {
+		t.Fatalf("DisplayedRepoProposals long = (%d, %v), want 2", len(longShown), err)
+	}
+	if longShown[0].ID != longSecretID || longShown[1].ID != longPlainID {
+		t.Fatalf("DisplayedRepoProposals long order = [%s, %s], want [%s, %s]", longShown[0].ID, longShown[1].ID, longSecretID, longPlainID)
+	}
+	if longShown[1].Title != longPlainTitle {
+		t.Fatalf("DisplayedRepoProposals mutated plain title = %q", longShown[1].Title)
+	}
+	if _, err := SyncRepoTodoAndLog(Options{Home: longHome, Dir: longDir}, nil); err != nil {
+		t.Fatalf("SyncRepoTodoAndLog long: %v", err)
+	}
+	longDreamBytes, err := os.ReadFile(filepath.Join(longDir, "DREAM.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	longDream := string(longDreamBytes)
+	if strings.Contains(longDream, longSecret) {
+		t.Fatalf("long redacted title leaked secret into DREAM.md:\n%s", longDream)
+	}
+	if !strings.Contains(longDream, "[project/rule] [redacted by fyr] (`"+longSecretID+"`)") {
+		t.Fatalf("long redacted title lost [redacted by fyr] placeholder or backticked ID:\n%s", longDream)
+	}
+	if !strings.Contains(longDream, "… (`"+longPlainID+"`)") {
+		t.Fatalf("long plain summary was not clamped with backticked ID in DREAM.md:\n%s", longDream)
+	}
 }
 
 func TestSyncRepoDreamAndLegacyTodoMigration(t *testing.T) {
@@ -964,7 +1017,7 @@ func TestSyncRepoDreamAndLegacyTodoMigration(t *testing.T) {
 		t.Fatalf("migrated TODO.md =\n%q\nwant:\n%q", string(gotTodo), keepTodo)
 	}
 	gotDream, _ := os.ReadFile(filepath.Join(dir, "DREAM.md"))
-	if !strings.Contains(string(gotDream), "("+propID+")") || strings.Contains(string(gotDream), "PROPOSAL-OLD") {
+	if !strings.Contains(string(gotDream), "(`"+propID+"`)") || strings.Contains(string(gotDream), "PROPOSAL-OLD") {
 		t.Fatalf("unexpected migrated DREAM.md:\n%s", string(gotDream))
 	}
 
@@ -1015,7 +1068,7 @@ func TestSyncRepoDreamAndLegacyTodoMigration(t *testing.T) {
 		t.Fatalf("dream-only res = (%+v, %v)", resOnly, err)
 	}
 	gotOnly, _ := os.ReadFile(filepath.Join(dreamOnlyDir, "DREAM.md"))
-	if !strings.Contains(string(gotOnly), "("+propOnly+")") {
+	if !strings.Contains(string(gotOnly), "(`"+propOnly+"`)") {
 		t.Fatalf("dream-only DREAM.md missing %s:\n%s", propOnly, string(gotOnly))
 	}
 }

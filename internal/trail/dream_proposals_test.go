@@ -96,7 +96,7 @@ func TestReplaceDreamProposalsBlock(t *testing.T) {
 			t.Fatalf("cleaned TODO.md =\n%q\nwant:\n%q", string(gotTodo), todoPrefix)
 		}
 		gotDream, _ := os.ReadFile(filepath.Join(root, "DREAM.md"))
-		if !strings.Contains(string(gotDream), "(PROPOSAL-NEW)") || strings.Contains(string(gotDream), "PROPOSAL-OLD") {
+		if !strings.Contains(string(gotDream), "(`PROPOSAL-NEW`)") || strings.Contains(string(gotDream), "PROPOSAL-OLD") {
 			t.Fatalf("unexpected DREAM.md:\n%s", string(gotDream))
 		}
 		// Repeat is idempotent.

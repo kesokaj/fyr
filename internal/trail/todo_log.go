@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 const (
@@ -24,6 +25,8 @@ const (
 	MaxLogEntryRunes = 240
 	// MaxTodoProposals caps rendered rows in DREAM.md (and legacy TODO.md) ## Auto / Proposals.
 	MaxTodoProposals = 20
+	// MaxProposalSummaryRunes caps rendered DREAM.md proposal row summaries in Unicode runes.
+	MaxProposalSummaryRunes = 80
 )
 
 const todoLogMaxFileBytes = 16 << 20
@@ -351,6 +354,34 @@ func todoLogFormatProposalRows(entries []TodoProposalEntry) []string {
 	return rows
 }
 
+func todoLogClampSummary(s string, maxRunes int) string {
+	s = strings.TrimSpace(s)
+	if maxRunes <= 0 || utf8.RuneCountInString(s) <= maxRunes {
+		return s
+	}
+	if maxRunes == 1 {
+		return "…"
+	}
+	limit := maxRunes - 1
+	cutByte := len(s)
+	lastSpace := -1
+	runes := 0
+	for i, r := range s {
+		if runes == limit {
+			cutByte = i
+			break
+		}
+		if r == ' ' && i > 0 {
+			lastSpace = i
+		}
+		runes++
+	}
+	if lastSpace > 0 {
+		cutByte = lastSpace
+	}
+	return strings.TrimRight(s[:cutByte], " ") + "…"
+}
+
 func todoLogFormatProposalRow(e TodoProposalEntry) string {
 	date := todoLogSanitizeLine(e.Date)
 	if date == "" {
@@ -364,12 +395,15 @@ func todoLogFormatProposalRow(e TodoProposalEntry) string {
 	if kind == "" {
 		kind = "proposal"
 	}
-	summary := todoLogSanitizeLine(e.Summary)
+	summary := todoLogClampSummary(todoLogSanitizeLine(e.Summary), MaxProposalSummaryRunes)
 	if summary == "" {
 		summary = "-"
 	}
-	id := todoLogSanitizeLine(e.ID)
-	return fmt.Sprintf("- %s · [%s/%s] %s (%s)", date, target, kind, summary, id)
+	id := todoLogSanitizeLine(strings.ReplaceAll(e.ID, "`", ""))
+	if id == "" {
+		id = "-"
+	}
+	return fmt.Sprintf("- %s · [%s/%s] %s (`%s`)", date, target, kind, summary, id)
 }
 
 func todoLogSanitizeLine(s string) string {
