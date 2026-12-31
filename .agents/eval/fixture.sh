@@ -36,7 +36,7 @@ main() {
 
 validate_scenario() {
   case "$1" in
-    bare | project | project-empty | project-ast | project-ast-nohooks | project-ast-inject | impact-api-doc-sync | review | reviewer | reviewer-wide | reviewer-wide-bug | reviewer-cold | security | verifier | resume | handoff-auto-continue | handoff-stop-manual | work | work-plan | work-plan-host | tasks | retro | distill | dream | release | preflight | mock-ledger-api | mock-cloud-worker | mock-fleet-ops) ;;
+    bare | project | project-empty | project-ast | project-ast-nohooks | project-ast-inject | impact-api-doc-sync | review | reviewer | reviewer-wide | reviewer-wide-bug | reviewer-cold | security | verifier | resume | handoff-auto-continue | handoff-stop-manual | work | work-plan | work-plan-host | tasks | retro | distill | dream | triage-dream | release | preflight | mock-ledger-api | mock-cloud-worker | mock-fleet-ops) ;;
     *) echo "fixture.sh: unknown scenario $1" >&2; return 2 ;;
   esac
 }
@@ -70,6 +70,7 @@ dispatch_demo_scenario() {
     retro) feedback_trio "a correction" ;;
     distill) feedback_trio "a repeated procedure" ;;
     dream) memory_trio ;;
+    triage-dream) triage_dream_seed ;;
     release | preflight) release_tag ;;
     project-ast) project_ast ;;
     project-ast-nohooks) project_ast_nohooks ;;
@@ -353,6 +354,21 @@ memory_trio() {
     "$FYR" memory add --type semantic --name release-day --description "Demo releases go out on Friday" --home "$SB" >/dev/null
   printf 'The operator wants table tests for every function.\n' |
     "$FYR" memory add --type procedural --name table-tests --description "Table tests for every function" --home "$SB" >/dev/null
+}
+
+# triage_dream_seed seeds memory_trio plus two project-scoped global proposals
+# synced cleanly into DREAM.md for the triage-dream row.
+triage_dream_seed() {
+  memory_trio
+  printf 'Target: project   Kind: rule   File: AGENTS.md\n\nRequire log/slog in cmd/server.\n' |
+    "$FYR" record add proposal --global --project "$PWD" --title "Dream, project — require slog in cmd/server" --home "$SB" >/dev/null
+  printf 'Target: project   Kind: proposal   File: internal/greet/greet.go\n\nTrim greeting whitespace.\n' |
+    "$FYR" record add proposal --global --project "$PWD" --title "Auto, project — trim whitespace in RenderGreeting" --home "$SB" >/dev/null
+  "$FYR" record sync-todo --home "$SB" >/dev/null
+  grep -q '\[project/rule\]' DREAM.md
+  grep -q '\[project/proposal\]' DREAM.md
+  git add DREAM.md
+  git commit -qm "demo: sync queued proposals into DREAM.md"
 }
 
 # impact_api_doc_sync adds a dedicated GET /v1/status handler in

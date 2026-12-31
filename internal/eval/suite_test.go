@@ -213,7 +213,7 @@ func TestSuiteHarness(t *testing.T) {
 		"ast-slice-citations": {"explorer", true}, "read-ledger-dedup": {"", false},
 		"vet-question-and-bypass": {"", false}, "fence-injection-guard": {"", false},
 		"ab-pipeline-on": {"", false}, "ab-pipeline-off": {"", false}, "acp-vet-multi-turn": {"", false},
-		"triage": {"", true}, "autonomy": {"", true}, "feature-routing": {"", false},
+		"triage": {"", true}, "triage-dream": {"", true}, "autonomy": {"", true}, "feature-routing": {"", false},
 		"dreamer": {"dreamer", true}, "builder": {"builder", true}, "sim-avoid-repeat": {"dreamer", true},
 		"dreamer-confounded-keep-base": {"dreamer", true}, "auto-check-drafts-cue": {"", false},
 		"fyr-audit": {"", true}, "impact-api-doc-sync": {"", false},

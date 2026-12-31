@@ -138,37 +138,74 @@ func runV910EvalPrefixAndPreDispatchFeasibility(t *testing.T) {
 	suite := []eval.Row{
 		{ID: "feature", Prompt: "plan a two-phase feature"},
 		{ID: "feature-empty", Prompt: "build from scratch"},
+		{ID: "dream", Prompt: "/fyr-dream. I will not answer during this run."},
 		{ID: "dreamer", Agent: "dreamer", Prompt: "dispatch dreamer"},
 		{ID: "retro", Prompt: "run retro"},
+		{ID: "triage", Prompt: "/fyr-triage Triage these two backlog candidates inline"},
+		{ID: "triage-dream", Prompt: "/fyr-triage dream. I will not answer during this run; propose verdicts only, store the Dream — retro record, and edit no memory, proposal, or source file."},
 		{ID: "feedback-log", Prompt: "record correction via fyr-project-memory"},
 		{ID: "project-memory", Prompt: "remember Friday"},
 	}
 	mustMatch := [][2]string{
 		{"feature", "skills/fyr-feature/SKILL.md"},
 		{"feature-empty", "fyr-feature"},
+		{"dream", "skills/fyr-dream/SKILL.md"},
 		{"dreamer", "skills/fyr-dream/SKILL.md"},
 		{"retro", "skills/fyr-retro/SKILL.md"},
+		{"triage", "skills/fyr-triage/SKILL.md"},
+		{"triage-dream", "skills/fyr-triage/SKILL.md"},
+		{"triage-dream", "skills/fyr-dream/SKILL.md"},
 		{"feedback-log", "skills/fyr-project-memory/SKILL.md"},
 		{"project-memory", "skills/fyr-project-memory/SKILL.md"},
 	}
 	mapped := testMapEvalRows(suite)
-	for _, tc := range mustMatch {
-		var row EvalRow
-		for _, r := range mapped {
-			if r.ID == tc[0] {
-				row = r
-				break
+	rowByID := func(rows []EvalRow, id string) (EvalRow, bool) {
+		for _, r := range rows {
+			if r.ID == id {
+				return r, true
 			}
 		}
-		if !rowNamesTarget(row, tc[1]) {
+		return EvalRow{}, false
+	}
+	for _, tc := range mustMatch {
+		row, ok := rowByID(mapped, tc[0])
+		if !ok || !rowNamesTarget(row, tc[1]) {
 			t.Errorf("rowNamesTarget(%q, %q) = false, want true", tc[0], tc[1])
 		}
+	}
+	if triageRow, ok := rowByID(mapped, "triage"); !ok || rowNamesTarget(triageRow, "skills/fyr-dream/SKILL.md") {
+		t.Errorf("rowNamesTarget(%q, %q) = true, want false", "triage", "skills/fyr-dream/SKILL.md")
 	}
 	if hasMatchingEvalRows(mapped, []string{"skills/unmapped-skill/"}) {
 		t.Errorf("hasMatchingEvalRows matched unmapped-skill unexpectedly")
 	}
 	if !hasMatchingEvalRows(mapped, []string{"skills/fyr-feature/"}) {
 		t.Errorf("hasMatchingEvalRows missed skills/fyr-feature/")
+	}
+	if !hasMatchingEvalRows(mapped, []string{"skills/fyr-triage/"}) {
+		t.Errorf("hasMatchingEvalRows missed skills/fyr-triage/")
+	}
+	// Pin the real tracked GUIDE-eval.md rows so triage-dream maps to both fyr-triage and fyr-dream.
+	repoRoot, err := filepath.Abs("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tracked, found, err := eval.ReadTrackedSuite(repoRoot, false)
+	if err != nil || !found {
+		t.Fatalf("ReadTrackedSuite: found=%v err=%v", found, err)
+	}
+	trackedMapped := testMapEvalRows(tracked)
+	for _, tc := range [][2]string{
+		{"triage", "skills/fyr-triage/SKILL.md"},
+		{"triage-dream", "skills/fyr-triage/SKILL.md"},
+		{"dream", "skills/fyr-dream/SKILL.md"},
+		{"dreamer", "skills/fyr-dream/SKILL.md"},
+		{"triage-dream", "skills/fyr-dream/SKILL.md"},
+	} {
+		row, ok := rowByID(trackedMapped, tc[0])
+		if !ok || !rowNamesTarget(row, tc[1]) {
+			t.Errorf("tracked GUIDE-eval row %q failed to map to %q (found=%v)", tc[0], tc[1], ok)
+		}
 	}
 
 	// Pre-dispatch check must quarantine 0-row skill without consuming a daily worker slot or cooldown.

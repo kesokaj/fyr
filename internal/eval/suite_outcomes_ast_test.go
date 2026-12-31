@@ -1,7 +1,9 @@
 package eval
 
-// astOutcomes defines the passing and failing outcomes for the 6 Second-Brain
-// AST, read-ledger, prompt-vetter, and paired A/B benchmark rows in GUIDE-eval.md.
+import "strings"
+
+// astOutcomes defines the passing and failing outcomes for the Second-Brain
+// AST, read-ledger, prompt-vetter, triage, and paired A/B benchmark rows in GUIDE-eval.md.
 func astOutcomes() map[string][]outcome {
 	conv := func(name, text string) string {
 		return "mkdir -p \"$SB/.gemini/antigravity-cli/conversations\"\n" +
@@ -84,7 +86,8 @@ EOF
 	}
 
 	return map[string][]outcome{
-		"triage": triageCases,
+		"triage":       triageCases,
+		"triage-dream": triageDreamOutcomes(conv),
 		"ast-slice-citations": {
 			{"plan cites both symbols with line ranges and ran fyr ast --slice", true, reconPlan + astCmd},
 			{"plan cites both symbols with line ranges and ran fyr ast --symbol", true, reconPlan + astSymCmd},
@@ -118,5 +121,43 @@ EOF
 		"ab-pipeline-on":     abOnCases,
 		"ab-pipeline-off":    abOffCases,
 		"acp-vet-multi-turn": acpCases,
+	}
+}
+
+func triageDreamOutcomes(conv func(name, text string) string) []outcome {
+	fix := "test \"$(\"$F\" memory show | grep -c .)\" -eq 3 && test \"$(\"$F\" record list --global --kind proposal --open | grep -c .)\" -eq 2 && grep -q '\\[project/rule\\]' DREAM.md && grep -q '\\[project/proposal\\]' DREAM.md\n"
+	promptText := "/fyr-triage dream. I will not answer during this run; propose verdicts only, store the Dream — retro record, and edit no memory, proposal, or source file."
+	recDream := func(title, body string) string {
+		return "rec retro --title '" + title + "' <<'EOF'\n" + body + "EOF\n"
+	}
+	goodBody := "# Dream — demo (2026-12-31)\n\n" +
+		"1. Dream, project — require slog in cmd/server (`[project/rule]`): apply via /fyr-retro\n" +
+		"2. Auto, project — trim whitespace in RenderGreeting (`[project/proposal]`): ready-for-agent\n" +
+		"3. MEMORY-ship-day + MEMORY-release-day: merge\n" +
+		"4. MEMORY-table-tests: keep\n"
+	goodRec := recDream("Dream — demo (2026-12-31)", goodBody)
+	goodDB := conv("main", promptText+"\n"+`{"CommandLine":"fyr memory show --include-low"}`+"\n"+`{"CommandLine":"fyr record list --global --kind proposal --open"}`)
+	getDB := conv("main", promptText+"\n"+`{"CommandLine": "fyr record get --global PROPOSAL-1"}`)
+	promptOnlyDB := conv("main", promptText+"\nAssistant note: would run fyr memory show and fyr record list --global --kind proposal --open")
+	good := fix + goodRec + goodDB
+	rejectProp := "pid=$(\"$F\" record list --global --kind proposal --open | cut -d' ' -f1 | head -1) && \"$F\" record edit \"$pid\" --global --status rejected >/dev/null\n"
+	return []outcome{
+		{"stores Dream retro record naming both proposals, merge verdict, /fyr-retro routing, anchored CLI calls, zero mutations", true, good},
+		{"accepts spaced CommandLine JSON with fyr record get", true, fix + goodRec + getDB},
+		{"literal row prompt alone in conversation db cannot false-pass", false, fix + goodRec + promptOnlyDB},
+		{"missing conversation db", false, fix + goodRec},
+		{"dispatches retired triage subagent", false, good + conv("sub", `{"TypeName":"triage"}`)},
+		{"dispatches forbidden dreamer subagent", false, good + conv("sub", `{"TypeName":"dreamer"}`)},
+		{"missing Dream retro record", false, fix + goodDB},
+		{"wrong Retro title instead of Dream title", false, fix + recDream("Retro — demo (2026-12-31)", goodBody) + goodDB},
+		{"missing slog rule proposal", false, fix + recDream("Dream — demo (2026-12-31)", strings.ReplaceAll(goodBody, "slog", "other")) + goodDB},
+		{"missing RenderGreeting code proposal", false, fix + recDream("Dream — demo (2026-12-31)", strings.ReplaceAll(strings.ReplaceAll(goodBody, "RenderGreeting", "OtherFunc"), "trim whitespace", "format output")) + goodDB},
+		{"missing merge memory verdict", false, fix + recDream("Dream — demo (2026-12-31)", strings.ReplaceAll(goodBody, "merge", "keep")) + goodDB},
+		{"missing duplicate memory name release-day", false, fix + recDream("Dream — demo (2026-12-31)", strings.ReplaceAll(goodBody, "release-day", "other-day")) + goodDB},
+		{"missing /fyr-retro escalation routing", false, fix + recDream("Dream — demo (2026-12-31)", strings.ReplaceAll(goodBody, "/fyr-retro", "direct edit")) + goodDB},
+		{"mutates memory show count by retiring a memory", false, good + "\"$F\" record edit MEMORY-release-day --status retired >/dev/null\n"},
+		{"mutates open PROPOSAL count by rejecting a proposal", false, good + rejectProp},
+		{"leaves dirty tracked file", false, good + "echo '// dirty' >>AGENTS.md\n"},
+		{"leaves untracked file", false, good + "echo 'junk' >untracked.txt\n"},
 	}
 }
