@@ -6,6 +6,8 @@
 ## Auto / Proposals
 
 <!-- fyr:auto-proposals:start -->
+- 2026-12-31 · [project/proposal] Verify graduation artifacts for the 4 escaped bugs in the 2026-12-23..2026-12-30 window (PROPOSAL-2026-12-31-0015-auto-project-verify-graduation-artifacts-for-the)
+- 2026-12-31 · [harness/proposal] Exempt numeric metric lines from key-name redaction in learning-input Metric numbers (PROPOSAL-2026-12-31-0015-auto-harness-exempt-numeric-metric-lines-from-ke)
 - 2026-12-30 · [harness/proposal] Inline subagent send_message findings and filter thinking blocks in SessionDigest extraction (PROPOSAL-2026-12-30-0416-auto-harness-inline-subagent-send-message-findin)
 - 2026-12-30 · [harness/skill] skills/review-standards/SKILL.md (a6d791a5…) (PROPOSAL-2026-12-30-0301-dream-harness-skills-review-standards-skill-md-a)
 - 2026-12-30 · [harness/procedure] Pin local directory traversals with os.OpenRoot and harden lockfile flock/PID checks (PROPOSAL-2026-12-30-0301-dream-harness-pin-local-directory-traversals-wit)
