@@ -6,7 +6,7 @@ The `testing` package, hand-written fakes, `httptest`, `-race`, and the two newe
 
 A test is evidence only when it has been seen red for the right reason. A new test runs bare before the code exists (or against the old behaviour) and fails with the message the bug or the task predicted; a test that passes before the change is not the test. When a reviewer or a bug record cites a must-fail mutation as evidence, the mutation follows `review-standards` § 2: one unique target, the mutated code compiled and a NAMED test failed, the original restored from a saved copy and `git diff` read. Coverage claims name what is not covered.
 
-Run from the module root, bare, and read the exit status: `go vet ./... && go test -race ./...`. Useful flags: `-run 'Name'`, `-count=1` (no cache), `-shuffle=on`, `-timeout` (default 10m), `-cover` (`-covermode=atomic` is implied under `-race`), `-v` only when reading a failure.
+Run from the module root, bare, and read the exit status: `go vet ./... && go test -race ./...`. Useful flags: `-run '^Name$'` (anchor patterns and fail closed if output prints `[no tests to run]`, because a mismatched filter exits `0`), `-count=1` (no cache), `-shuffle=on`, `-timeout` (default 10m), `-cover` (`-covermode=atomic` is implied under `-race`), `-v` only when reading a failure.
 
 Every Go block below compiles beside the first block's `greet.go` (one package, `<project>/internal/greet`); the blocks that name another package say which file they sit in.
 
@@ -41,7 +41,7 @@ func TestHello(t *testing.T) {
 }
 ```
 
-`t.Errorf` keeps going (every row reports), `t.Fatalf` stops the subtest (use it when the next line would dereference the failed result). Subtests run in parallel with `t.Parallel()` only when they share no mutable state; the `tests` analyzer in `go vet` (1.24) rejects malformed test names and signatures.
+`t.Errorf` keeps going (every row reports), `t.Fatalf` stops the subtest (use it when the next line would dereference the failed result). Subtests run in parallel with `t.Parallel()` only when they share no mutable state — give each subtest its own injected clock/options, size concurrent worker error channels for all workers (or drain concurrently) so failure paths never deadlock, and never delete `Chdir` merely to add `t.Parallel()` (relative paths and decoy symlinks then resolve against the static package dir instead of `t.TempDir()`, silently masking path-guard regressions; keep CWD-dependent symlink tests sequential with active-CWD decoy assertions or inject explicit workspace roots). The `tests` analyzer in `go vet` (1.24) rejects malformed test names and signatures.
 
 ## Fakes by hand, at the boundary
 

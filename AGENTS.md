@@ -10,13 +10,14 @@ Agent harness (`context/`, `rules/`, `skills/`, `agents/`) and `fyr` binary for 
 
 ```bash
 test -z "$(gofmt -l .)" && go vet ./... && go test -race -timeout 30m ./... # auto: test
+go build -o .agents/scratch/fyr-head ./cmd/fyr   # self-verify working-tree CLI/check
 go run ./cmd/fyr install --home .agents/scratch/home   # scratch install
 go run ./cmd/fyr list   # check skills & agents
 go mod download   # offline cache (R4)
 "$(go env GOPATH)/bin/govulncheck" ./...   # watch NEW (known: DEPLOY-local § Operator steps)
 ```
 
-`context/*.md`/`rules/*.md` must pass `internal/harness/size_test.go` (`TDD.md` § T1); never raise limits. No `toolchain` in `go.mod` (`ADR-029`).
+Full `-race` needs `>= 480s` (`cmd/fyr` ~452s). `context/*.md`/`rules/*.md` must pass `internal/harness/size_test.go` (`TDD.md` § T1); never raise limits. No `toolchain` in `go.mod` (`ADR-029`). Never hand-edit `docs/cli-reference.md` (regenerate per `.agents/rules/delivery-map.md` #7).
 
 ## Layout
 
@@ -30,5 +31,6 @@ Trail & activity log: `~/.config/fyr/brain.db` (`fyr record log`; `fyr record ex
 
 - **Scratch `--home` always:** Pass `--home .agents/scratch/<name>` on `fyr install` and writes (`record`, `memory add`, `index`, `search`, `metrics ingest`, `dream`, `eval`, `auto`; `ADR-505` `cmd/fyr/realhome_guard.go`). Except: `fyr eval` (`~/.config/fyr/dev/fyr-eval`), approved `fyr dream` (`GUIDE-testing` § 3e, § 4), `DEPLOY-local` § Operator steps.
 - **Dependencies:** Stdlib only except `modernc.org/sqlite` in `internal/sqliteutil` (`internal/{search,metrics,brain}`, RO `internal/dream`; `R4`, `ADR-045`, `ADR-063`; never installer); others need `PRD.md` change.
+- **DB schema bumps:** Follow `.agents/rules/eval-and-release.md` (lease `manifest.go` + `archive_security_test.go`, `TableCols` RO guards, no parallel bumps).
 - **Deploy & releases:** Steps live in `docs/deploy.md` (host perms: `DEPLOY-local` § Operator steps). Never auto-release; after user-facing changes ahead of tag, state `Time for a new release (<patch|minor|major>) — /fyr-release vX.Y.Z`.
 - **Git:** Commit and push on `main` per task.
