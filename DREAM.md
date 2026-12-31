@@ -6,6 +6,9 @@
 ## Auto / Proposals
 
 <!-- fyr:auto-proposals:start -->
+- 2026-12-31 · [project/proposal] Document fyr-head self-verification, 480s -race timeout, and cli-reference… (`PROPOSAL-2026-12-31-0318-auto-project-document-fyr-head-self-verification`)
+- 2026-12-31 · [harness/proposal] Split who: AI Closeout from who: user Release phases in fyr-feature and… (`PROPOSAL-2026-12-31-0318-auto-harness-split-who-ai-closeout-from-who-user`)
+- 2026-12-31 · [harness/proposal] Add Go t.Parallel() Chdir/symlink, shared-clock, and anchored -run filter… (`PROPOSAL-2026-12-31-0318-auto-harness-add-go-t-parallel-chdir-symlink-sha`)
 - 2026-12-31 · [project/proposal] Verify graduation artifacts for the 4 escaped bugs in the… (`PROPOSAL-2026-12-31-0015-auto-project-verify-graduation-artifacts-for-the`)
 - 2026-12-31 · [harness/proposal] Exempt numeric metric lines from key-name redaction in learning-input Metric… (`PROPOSAL-2026-12-31-0015-auto-harness-exempt-numeric-metric-lines-from-ke`)
 - 2026-12-30 · [harness/proposal] Inline subagent send_message findings and filter thinking blocks in… (`PROPOSAL-2026-12-30-0416-auto-harness-inline-subagent-send-message-findin`)
