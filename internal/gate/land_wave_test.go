@@ -601,8 +601,8 @@ func testLandWaveFallbackRelease(t *testing.T) {
 	}
 	defer releaseLandLock(lockFile)
 
-	// Also place a sibling fallback worktree dir entry to confirm isLandWorktreeStatusEntry exempts land-wt-*.
-	siblingDir := filepath.Join(repo, ".agents", "scratch", "land-wt-sibling")
+	// Also place a sibling fallback worktree dir entry to confirm isLandWorktreeStatusEntry exempts land-wt-<digits>.
+	siblingDir := filepath.Join(repo, ".agents", "scratch", "land-wt-999999")
 	writeFile(t, filepath.Join(siblingDir, "keep.txt"), "sibling\n")
 	defer func() { _ = os.RemoveAll(siblingDir) }()
 

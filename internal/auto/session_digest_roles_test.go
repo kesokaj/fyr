@@ -32,10 +32,10 @@ func TestSessionDigestResolveStepRoleSkipsGenericThoughtAndSystem(t *testing.T) 
 
 func TestSessionDigestChecksFailReIncludesDenied(t *testing.T) {
 	t.Parallel()
-	if !checksFailRe.MatchString("tool call denied by hook") {
-		t.Error("checksFailRe should match denied")
+	if !isErrorLine("> **Checks:** go test passed; tool call denied") {
+		t.Error("isErrorLine should flag a Checks line containing denied")
 	}
-	if !negatedStatusRe.MatchString("no denied calls") {
-		t.Error("negatedStatusRe should still negate 'no denied'")
+	if isErrorLine("> **Checks:** go test passed; no denied calls") {
+		t.Error("isErrorLine should exclude a Checks line with negated 'no denied'")
 	}
 }

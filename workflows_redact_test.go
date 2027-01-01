@@ -79,13 +79,16 @@ for k, v in red_dict.items():
     else:
         assert v == "[REDACTED]", f"sensitive dict key not redacted: {k!r}={v!r}"
 
-# Finding #4: cookie idempotency on JSON/quoted [REDACTED], empty, and null; live cookies still redact.
+# Finding #4: cookie idempotency on JSON/HTTP/document.cookie and bypass regressions.
 for idem in (
     '{"cook' + 'ie": "[REDACTED]"}',
     '{"set-cook' + 'ie": "[REDACTED]", "ok": true}',
     '{"cook' + 'ie": ""}',
     '{"cook' + 'ie": null}',
+    'Cook' + 'ie: [REDACTED]',
+    'Set-Cook' + 'ie: [REDACTED];',
     'document.cook' + 'ie = "[REDACTED]";',
+    'document.cook' + 'ie = "";',
 ):
     assert mod.redact_text(idem) == idem, f"cookie not idempotent: {idem!r} -> {mod.redact_text(idem)!r}"
 
@@ -93,11 +96,24 @@ for sample, leak in (
     ('{"cook' + 'ie": "sid=SyntheticCookieVal99"}', "SyntheticCookieVal99"),
     ('Set-Cook' + 'ie: sid=SyntheticSetCookie99; HttpOnly', "SyntheticSetCookie99"),
     ('document.cook' + 'ie = "sid=SyntheticDocCookie99";', "SyntheticDocCookie99"),
+    ('document.cook' + 'ie = "" + "sid=SyntheticDocConcat99";', "SyntheticDocConcat99"),
+    ('document.cook' + 'ie = "[REDACTED]" + "; sid=SyntheticDocRedConcat99";', "SyntheticDocRedConcat99"),
+    ('document.cook' + 'ie = [REDACTED] + "sid=SyntheticDocBareConcat99";', "SyntheticDocBareConcat99"),
+    ('document.cook' + 'ie = "[REDACTED]; sid=SyntheticDocInnerSemi99"; console.log(1)', "SyntheticDocInnerSemi99"),
+    ('Cook' + 'ie: [REDACTED]; sid=SyntheticHttpSemi99', "SyntheticHttpSemi99"),
+    ('Set-Cook' + 'ie: null; sid=SyntheticHttpNull99', "SyntheticHttpNull99"),
+    ('Cook' + 'ie: ""; sid=SyntheticHttpEmpty99', "SyntheticHttpEmpty99"),
+    ('Cook' + 'ie: "[REDACTED]"; sid=SyntheticHttpQuoted99', "SyntheticHttpQuoted99"),
+    ('Cook' + 'ie: [REDACTED], sid=SyntheticHttpComma99', "SyntheticHttpComma99"),
+    ('header="Cook' + 'ie: [REDACTED]; sid=SyntheticQuotedHeader99"', "SyntheticQuotedHeader99"),
+    ('{"cook' + 'ie": "[REDACTED]"; "x": "sid=SyntheticJsonSemi99"}', "SyntheticJsonSemi99"),
+    ('{"cook' + 'ie": "[REDACTED]", "set-cook' + 'ie": "sid=SyntheticSecondCookie99"}', "SyntheticSecondCookie99"),
 ):
     out = mod.redact_text(sample)
     assert leak not in out and "[REDACTED]" in out, f"cookie leaked {leak!r} in {out!r}"
 
-# Finding #2 (sibling): linear-time CLI-flag scanner (no quadratic ReDoS) + live CLI redaction.
+# Finding #2 (sibling): linear-time CLI-flag scanner (no quadratic ReDoS) + CR/VT/FF/U+2028,
+# tool-specific flags, multi-flag lines, and quoted placeholder trailing boundaries.
 for label, adv in (
     ("ldap_repeat", "ldapsearch " * 4000),
     ("mysql_repeat", "mysql " * 4000),
@@ -108,14 +124,38 @@ for label, adv in (
     dt = time.monotonic() - t0
     assert dt < 0.5, f"CLI flag scanner too slow on {label}: {dt:.3f}s"
 
-for sample, leak in (
-    ("my" + "sql -h db.internal -u root -p SyntheticMysqlPass99", "SyntheticMysqlPass99"),
-    ("ld" + "apsearch -x -D cn=admin -w SyntheticLdapPass99", "SyntheticLdapPass99"),
-    ("lf" + "tp -u alice,SyntheticLftpPass99 ftp.example.invalid", "SyntheticLftpPass99"),
+for sample, leaks in (
+    ("my" + "sql -h db.internal -u root -p SyntheticMysqlPass99", ("SyntheticMysqlPass99",)),
+    ("ld" + "apsearch -x -D cn=admin -w SyntheticLdapPass99", ("SyntheticLdapPass99",)),
+    ("lf" + "tp -u alice,SyntheticLftpPass99 ftp.example.invalid", ("SyntheticLftpPass99",)),
+    ("my" + "sql -u root\r-p SyntheticCrPass99", ("SyntheticCrPass99",)),
+    ("ld" + "apsearch -x\x0b-w SyntheticVtPass99", ("SyntheticVtPass99",)),
+    ("lf" + "tp\x0c-u alice,SyntheticFfPass99 ftp.example.invalid", ("SyntheticFfPass99",)),
+    ("my" + "sql -u root\u2028-p SyntheticLsPass99", ("SyntheticLsPass99",)),
+    ("redis-" + "cli -p 6379 -a SyntheticRedisPass99", ("SyntheticRedisPass99",)),
+    ("my" + "sql -P 3306 -u root -p SyntheticMysqlPortPass99", ("SyntheticMysqlPortPass99",)),
+    ("sql" + "cmd -S db -U sa -p -P SyntheticSqlcmdPass99", ("SyntheticSqlcmdPass99",)),
+    ("lf" + "tp -u a,SyntheticLftp1 -u b,SyntheticLftp2 ftp.example.invalid", ("SyntheticLftp1", "SyntheticLftp2")),
+    ("ld" + "apsearch -w SyntheticLdap1 -w SyntheticLdap2", ("SyntheticLdap1", "SyntheticLdap2")),
+    ("my" + "sql -u root -p [REDACTED] -p SyntheticSecondMysql99", ("SyntheticSecondMysql99",)),
+    ("my" + 'sql -p "[REDACTED]"SyntheticTrail1', ("SyntheticTrail1",)),
+    ("my" + 'sql -p "[REDACTED]""SyntheticTrail2"', ("SyntheticTrail2",)),
+    ("my" + """sql -p "[REDACTED]"'SyntheticTrail3'""", ("SyntheticTrail3",)),
+    ("my" + "sql -p '[REDACTED]'SyntheticTrail4", ("SyntheticTrail4",)),
+    ("ld" + 'apsearch -w "[REDACTED]"SyntheticTrail5', ("SyntheticTrail5",)),
+    ("lf" + 'tp -u alice,"[REDACTED]"SyntheticTrail6 host.invalid', ("SyntheticTrail6",)),
 ):
     out = mod.redact_text(sample)
-    assert leak not in out and "[REDACTED]" in out, f"CLI secret leaked {leak!r} in {out!r}"
+    for leak in leaks:
+        assert leak not in out and "[REDACTED]" in out, f"CLI secret leaked {leak!r} in {out!r}"
     assert mod.redact_text(out) == out, f"CLI redaction not idempotent: {out!r}"
+
+for cli_idem in (
+    "my" + 'sql -p "[REDACTED]"',
+    '{"cmd": "' + "my" + "sql -p '[REDACTED]'\"}",
+    "my" + "sql -p [REDACTED]",
+):
+    assert mod.redact_text(cli_idem) == cli_idem, f"CLI idempotency broken: {cli_idem!r}"
 `
 	if out, err := exec.Command(pyBin, "-B", "-c", pyCheck, filepath.Join("workflows", "fyr_wf_redact.py")).CombinedOutput(); err != nil {
 		t.Fatalf("fyr_wf_redact Phase 4 hardening check failed: %v\n%s", err, out)

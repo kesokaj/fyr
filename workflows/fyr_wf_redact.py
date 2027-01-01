@@ -109,14 +109,14 @@ _REDACT_PATTERNS = (
         r"|[A-Za-z0-9._\-]+[ \t]+(?!\[REDACTED\](?![^\s,;\"'\]}]))(?:\[REDACTED\])?[A-Za-z0-9._\-~+/=:,]+))"
     ),
     re.compile(r"(?i)" + _WORD_BOUNDARY + r"bear" + r"er\s+(?!\[REDACTED\](?![^\s,;\"']))(?:\[REDACTED\])?[A-Za-z0-9._\-~+/]{12,}=*"),
-    re.compile(r"(?i)(?:set-)?" + r"cook" + r"ie[\"']?[ \t]*:[ \t]*(?![ \t]*(?:\"(?:\[REDACTED\]|)\"(?=[ \t]*(?:[,;\]}]|$|\r|\n))|'(?:\[REDACTED\]|)'(?=[ \t]*(?:[,;\]}]|$|\r|\n))|(?:null|\[REDACTED\])(?=[ \t]*(?:[,;\"'\]}]|$|\r|\n))))[^\r\n]+"),
+    re.compile(r"(?i)(?:(?:\"(?:set-)?cook" + r"ie\"|'(?:set-)?cook" + r"ie')[ \t]*:[ \t]*(?![ \t]*(?:\"(?:\[REDACTED\]|)\"|'(?:\[REDACTED\]|)'|null|\[REDACTED\])[ \t]*(?:[,\]}]|\r|\n|$))[^\r\n]+|(?:set-)?cook" + r"ie[ \t]*:[ \t]*(?![ \t]*(?:\"(?:\[REDACTED\]|)\"|'(?:\[REDACTED\]|)'|null|\[REDACTED\])[ \t]*;?[ \t]*(?:\r|\n|$))[^\r\n]+)"),
     re.compile(
         r"(?i)(?:^|(?<=\s))(?:-b|--cook" + r"ie)[ =]"
         r"(?:\"(?!\[REDACTED\])[^\s\"=\r\n]+=[^\s\"\r\n][^\"\r\n]*\""
         r"|'(?!\[REDACTED\])[^\s'=\r\n]+=[^\s'\r\n][^'\r\n]*'"
         r"|[\"']?(?!\[REDACTED\])\S+=\S+)"
     ),
-    re.compile(r"(?i)document\.cook" + r"ie[ \t]*=[ \t]*(?![ \t]*(?:\"(?:\[REDACTED\]|)\"|'(?:\[REDACTED\]|)'|\[REDACTED\](?![^\s,;\"'])))[^\r\n;]+"),
+    re.compile(r"(?i)document\.cook" + r"ie[ \t]*=[ \t]*(?![ \t]*(?:\"(?:\[REDACTED\]|)\"|'(?:\[REDACTED\]|)'|\[REDACTED\])[ \t]*(?:;|\r|\n|$))(?:\"(?:[^\"\\\r\n]|\\.)*(?:\"|$)|'(?:[^'\\\r\n]|\\.)*(?:'|$)|[^\r\n;\"'])+"),
     re.compile(_TOK_BOUNDARY + r"ey" + r"J[A-Za-z0-9_\-]{8,}\.(?:[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]*|[A-Za-z0-9_\-]*\.[A-Za-z0-9_\-]{8,})"),
     re.compile(_SCHEME_BOUNDARY + r"[A-Za-z][A-Za-z0-9+.\-]{0,31}:" + r"//[^/\s:@\"'<>]*:(?!\[REDACTED\]@)[^/\s@\"'<>]+@"),
     re.compile(_SCHEME_BOUNDARY + r"[A-Za-z][A-Za-z0-9+.\-]{0,31}:" + r"//(?!\[REDACTED\]@)[^/\s:@\"'<>]{16,}:?@"),
@@ -449,26 +449,32 @@ def _is_benign_numeric_token_count(key, val):
     return is_metric and _is_json_metric_number(val.rstrip(",;)}]"))
 
 _CLI_FLAG_SPECS = (
-    (("ssh" + "pass", "my" + "sql", "maria" + "db", "redis-", "lo" + "gin", "mon" + "go", "sql" + "cmd"), re.compile(r"(?i)\b(?:ssh" + r"pass|my" + r"sql\S*|maria" + r"db\S*|redis-" + r"cli|docker[ \t]+lo" + r"gin|podman[ \t]+lo" + r"gin|mon" + r"go(?:sh)?|sql" + r"cmd)\b"), re.compile(r"(?i)[ \t\r\f\v]-[pa][ \t\r\f\v]*(?!\"\[REDACTED\]\"|'\[REDACTED\]'|\[REDACTED\](?![^\s,;\"']))\S+")),
-    (("ld" + "ap",), re.compile(r"(?i)\bld" + r"ap\w+\b"), re.compile(r"[ \t\r\f\v]-w[ \t\r\f\v]*(?!\"\[REDACTED\]\"|'\[REDACTED\]'|\[REDACTED\](?![^\s,;\"']))\S+")),
-    (("lf" + "tp",), re.compile(r"(?i)\blf" + r"tp\b"), re.compile(r"(?i)[ \t\r\f\v]-u[ \t\r\f\v]*[^\s,]+,(?!\"\[REDACTED\]\"|'\[REDACTED\]'|\[REDACTED\](?![^\s,;\"']))\S+")),
+    (("ssh" + "pass", "my" + "sql", "maria" + "db", "lo" + "gin", "mon" + "go"), re.compile(r"(?i)\b(?:ssh" + r"pass|my" + r"sql\S*|maria" + r"db\S*|docker[^\S\n]+lo" + r"gin|podman[^\S\n]+lo" + r"gin|mon" + r"go(?:sh)?)\b"), re.compile(r"[^\S\n]-p[^\S\n]*(?!(?:(?:\"\[REDACTED\]\"|'\[REDACTED\]'|\[REDACTED\])|\"\[REDACTED\]\"'|'\[REDACTED\]'\"|\[REDACTED\][\"'])(?=[^\S\n]|[,;\]}]|$))\S+")),
+    (("redis-",), re.compile(r"(?i)\bredis-" + r"cli\b"), re.compile(r"[^\S\n]-a[^\S\n]*(?!(?:(?:\"\[REDACTED\]\"|'\[REDACTED\]'|\[REDACTED\])|\"\[REDACTED\]\"'|'\[REDACTED\]'\"|\[REDACTED\][\"'])(?=[^\S\n]|[,;\]}]|$))\S+")),
+    (("sql" + "cmd",), re.compile(r"(?i)\bsql" + r"cmd\b"), re.compile(r"[^\S\n]-P[^\S\n]*(?!(?:(?:\"\[REDACTED\]\"|'\[REDACTED\]'|\[REDACTED\])|\"\[REDACTED\]\"'|'\[REDACTED\]'\"|\[REDACTED\][\"'])(?=[^\S\n]|[,;\]}]|$))\S+")),
+    (("ld" + "ap",), re.compile(r"(?i)\bld" + r"ap\w+\b"), re.compile(r"[^\S\n]-w[^\S\n]*(?!(?:(?:\"\[REDACTED\]\"|'\[REDACTED\]'|\[REDACTED\])|\"\[REDACTED\]\"'|'\[REDACTED\]'\"|\[REDACTED\][\"'])(?=[^\S\n]|[,;\]}]|$))\S+")),
+    (("lf" + "tp",), re.compile(r"(?i)\blf" + r"tp\b"), re.compile(r"(?i)[^\S\n]-u[^\S\n]*[^\s,]+,(?!(?:(?:\"\[REDACTED\]\"|'\[REDACTED\]'|\[REDACTED\])|\"\[REDACTED\]\"'|'\[REDACTED\]'\"|\[REDACTED\][\"'])(?=[^\S\n]|[,;\]}]|$))\S+")),
 )
 
 def _find_cli_flag_secret_spans(s):
     spans, off = [], 0
-    for line in s.splitlines(keepends=True):
+    for line in s.split("\n"):
         low = line.lower()
         for needles, tool_re, flag_re in _CLI_FLAG_SPECS:
             if not any(nd in low for nd in needles): continue
-            pos = 0
-            while pos < len(line):
-                tm = tool_re.search(line, pos)
-                if tm is None: break
-                fm = flag_re.search(line, tm.end())
-                if fm is None: break
-                spans.append((off + tm.start(), off + fm.end()))
-                pos = fm.end()
-        off += len(line)
+            tm = tool_re.search(line, 0)
+            while tm is not None:
+                next_tm = tool_re.search(line, tm.end())
+                limit = next_tm.start() if next_tm is not None else len(line)
+                fpos, last_end = tm.end(), -1
+                while fpos < limit:
+                    fm = flag_re.search(line, fpos, limit)
+                    if fm is None: break
+                    last_end = fm.end()
+                    fpos = fm.end()
+                if last_end != -1: spans.append((off + tm.start(), off + last_end))
+                tm = next_tm
+        off += len(line) + 1
     return spans
 
 def _is_exempt_assign_match(pat, m):

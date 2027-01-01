@@ -109,9 +109,6 @@ func validateJudgePanelModels(explicit []string) error {
 		if id == "" {
 			return refusef("judge model entry %d is empty", i+1)
 		}
-		if models.IsTierAlias(id) {
-			return refusef("judge model entry %d %q: bare tier alias is forbidden", i+1, id)
-		}
 		key := strings.ToLower(id)
 		if seen[key] {
 			return refusef("judge models must be distinct: duplicate %q", id)

@@ -155,7 +155,7 @@ func panelRunCustomSeat(ctx context.Context, runner func(context.Context, JudgeR
 	if res.Verdict != "PASS" && res.Verdict != "FAIL" {
 		if res.Verdict != "ERROR" {
 			res.Reason = firstNonEmptyStr(res.Reason, fmt.Sprintf("invalid seat verdict %q", res.Verdict))
-			if !isKnownJudgeErrorCause(res.FailureCause) && classifyJudgeErrorReason(res.Reason) == "" {
+			if !isKnownJudgeErrorCause(res.FailureCause) {
 				res.FailureCause = judgeCauseMalformedVerdict
 			}
 		}
@@ -346,6 +346,10 @@ func classifyJudgeErrorReason(reason string) string {
 	if s == "" {
 		return ""
 	}
+	if judgeReasonHasPrefix(s, "invalid judge json:", "invalid judge verdict ", "invalid seat verdict ",
+		"unexpected trailing tokens", "empty judge response", "empty structured_output") {
+		return judgeCauseMalformedVerdict
+	}
 	if judgeReasonHasAny(s, "policy_blocked", "policy-blocked", "blocked by policy", "policy block",
 		"interactive_only", "interactive-only", "disabled_family", "disabled_model",
 		"belongs to disabled family", "tier_alias", "bare tier alias",
@@ -368,6 +372,15 @@ func classifyJudgeErrorReason(reason string) string {
 		return judgeCauseRunnerError
 	}
 	return ""
+}
+
+func judgeReasonHasPrefix(lower string, prefixes ...string) bool {
+	for _, p := range prefixes {
+		if strings.HasPrefix(lower, p) {
+			return true
+		}
+	}
+	return false
 }
 
 func judgeReasonHasAny(lower string, needles ...string) bool {

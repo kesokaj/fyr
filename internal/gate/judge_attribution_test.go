@@ -288,6 +288,85 @@ func TestPhase4JudgePanelAndClassifierHardening(t *testing.T) {
 		t.Errorf("parseRes.FailureCause = %q, want %q (stderr must not override perr)", parseRes.FailureCause, judgeCauseMalformedVerdict)
 	}
 
+	// Round 3 Fix #9 gap: exit-0 ParseJudgeVerdict echoed JSON keys/verdicts must not spoof timeout/policy_blocked/runner_error.
+	for _, spoof := range []string{
+		`{"verdict":"PASS","timeout":1}`,
+		`{"verdict":"PASS","policy_blocked":1}`,
+		`{"verdict":"policy_blocked"}`,
+		`{"verdict":"timeout"}`,
+		`{"verdict":"judge agy error:"}`,
+	} {
+		spoofRes := buildIsolatedJudgeResult("m1", "", JudgeRequest{}, isolateJudgeExecOutputForTest(spoof, "", 0), nil, "ERROR")
+		if spoofRes.FailureCause != judgeCauseMalformedVerdict {
+			t.Errorf("exit-0 spoof %s classified as %q, want %q", spoof, spoofRes.FailureCause, judgeCauseMalformedVerdict)
+		}
+	}
+	for _, seatReason := range []string{
+		`invalid seat verdict "timeout"`,
+		`invalid seat verdict "policy_blocked"`,
+		`invalid seat verdict "judge agy error:"`,
+	} {
+		if got := classifyJudgeErrorReason(seatReason); got != judgeCauseMalformedVerdict {
+			t.Errorf("classifyJudgeErrorReason(%q) = %q, want %q", seatReason, got, judgeCauseMalformedVerdict)
+		}
+	}
+	// Custom seat returning an unknown verdict with a competing reason must still classify as malformed_verdict.
+	var badSeatRecs []JudgeVerdictRecord
+	_, _ = Gate(ctx, GateOptions{
+		Dir: repo, Target: wt, Home: home, RealHome: t.TempDir(),
+		Lease: []string{"ph.go"}, Judge: "PH returns 9",
+		JudgePanel: true, PanelConsensus: ConsensusThreeOfThree,
+		JudgeModels: []string{"gemini-4-neon-high", "gemini-4-carbon-high", "gemini-4-hydrogen-high"},
+		PanelResolver: func(_ context.Context, _ models.ResolveRoleOptions, _ int, explicit []string) (models.PanelPickResult, error) {
+			var seats []models.PanelSeatPick
+			for i, m := range explicit {
+				seats = append(seats, models.PanelSeatPick{Seat: i + 1, Pick: models.RolePick{Model: m}})
+			}
+			return models.PanelPickResult{Seats: seats}, nil
+		},
+		JudgeRunner: func(_ context.Context, req JudgeRequest) (JudgeResult, error) {
+			if req.Seat == 1 {
+				return JudgeResult{Model: req.ResolvedModel, Verdict: "timeout", Reason: ""}, nil
+			}
+			return JudgeResult{Model: req.ResolvedModel, Verdict: "PASS", Reason: "ok"}, nil
+		},
+		RecordVerdict: func(r JudgeVerdictRecord) error {
+			badSeatRecs = append(badSeatRecs, r)
+			return nil
+		},
+	})
+	foundBadSeat := false
+	for _, r := range badSeatRecs {
+		if r.RowKind == "panel_seat" && r.PanelSeat == 1 && r.PanelRound == 1 {
+			foundBadSeat = true
+			if r.FailureCause != judgeCauseMalformedVerdict {
+				t.Errorf("custom invalid seat verdict FailureCause = %q, want %q", r.FailureCause, judgeCauseMalformedVerdict)
+			}
+		}
+	}
+	if !foundBadSeat {
+		t.Fatalf("missing recorded invalid custom seat 1 in %+v", badSeatRecs)
+	}
+
+	// Round 3 low nit: bare tier alias in panel JudgeModels wraps models.ErrPolicyBlocked and emits panel_final telemetry.
+	var aliasRecs []JudgeVerdictRecord
+	_, aliasErr := Gate(ctx, GateOptions{
+		Dir: repo, Target: wt, Home: home, RealHome: t.TempDir(),
+		Lease: []string{"ph.go"}, Judge: "PH returns 9",
+		JudgePanel: true, PanelConsensus: ConsensusTwoOfThree,
+		JudgeModels: []string{"flash", "gemini-4-carbon-high", "gemini-4-hydrogen-high"},
+		RecordVerdict: func(r JudgeVerdictRecord) error {
+			aliasRecs = append(aliasRecs, r)
+			return nil
+		},
+	})
+	if !errors.Is(aliasErr, ErrRefused) || !errors.Is(aliasErr, models.ErrPolicyBlocked) {
+		t.Fatalf("bare-tier panel Gate err=%v, want ErrRefused+ErrPolicyBlocked", aliasErr)
+	}
+	if len(aliasRecs) != 1 || aliasRecs[0].RowKind != "panel_final" || aliasRecs[0].FailureCause != judgeCausePolicyBlocked || aliasRecs[0].Verdict != "ERROR" {
+		t.Fatalf("bare-tier panel telemetry = %+v, want 1 panel_final ERROR policy_blocked", aliasRecs)
+	}
+
 	// Low: isLandWorktreeStatusEntry requires ASCII digits after land-wt-.
 	if !isLandWorktreeStatusEntry("?? .agents/scratch/land-wt-12345/foo.go") {
 		t.Error("expected numeric land-wt-12345/foo.go to be allowed")

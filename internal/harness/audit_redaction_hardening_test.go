@@ -91,25 +91,73 @@ for name, mod in mods:
     dt = time.monotonic() - t0
     assert dt < 0.5, f"{name}: quadratic slowdown on {label}: {dt:.3f}s"
 
-  # 3. Live CLI flag secrets redact and stay idempotent.
-  for sample, leak in (
-      ("my" + "sql -u root -p SyntheticMysqlPass99", "SyntheticMysqlPass99"),
-      ("ld" + "apsearch -x -w SyntheticLdapPass99", "SyntheticLdapPass99"),
-      ("lf" + "tp -u alice,SyntheticLftpPass99 host.invalid", "SyntheticLftpPass99"),
+  # 3. Live CLI flag secrets redact and stay idempotent (including CR/VT/FF/U+2028,
+  #    tool-specific flags, multi-flag lines, and quoted placeholder trailing boundaries).
+  for sample, leaks in (
+      ("my" + "sql -u root -p SyntheticMysqlPass99", ("SyntheticMysqlPass99",)),
+      ("ld" + "apsearch -x -w SyntheticLdapPass99", ("SyntheticLdapPass99",)),
+      ("lf" + "tp -u alice,SyntheticLftpPass99 host.invalid", ("SyntheticLftpPass99",)),
+      ("my" + "sql -u root\r-p SyntheticCrPass99", ("SyntheticCrPass99",)),
+      ("ld" + "apsearch -x\x0b-w SyntheticVtPass99", ("SyntheticVtPass99",)),
+      ("lf" + "tp\x0c-u alice,SyntheticFfPass99 host.invalid", ("SyntheticFfPass99",)),
+      ("my" + "sql -u root\u2028-p SyntheticLsPass99", ("SyntheticLsPass99",)),
+      ("redis-" + "cli -p 6379 -a SyntheticRedisPass99", ("SyntheticRedisPass99",)),
+      ("my" + "sql -P 3306 -u root -p SyntheticMysqlPortPass99", ("SyntheticMysqlPortPass99",)),
+      ("sql" + "cmd -S db -U sa -p -P SyntheticSqlcmdPass99", ("SyntheticSqlcmdPass99",)),
+      ("lf" + "tp -u a,SyntheticLftp1 -u b,SyntheticLftp2 host.invalid", ("SyntheticLftp1", "SyntheticLftp2")),
+      ("ld" + "apsearch -w SyntheticLdap1 -w SyntheticLdap2", ("SyntheticLdap1", "SyntheticLdap2")),
+      ("my" + "sql -u root -p [REDACTED] -p SyntheticSecondMysql99", ("SyntheticSecondMysql99",)),
+      ("my" + 'sql -p "[REDACTED]"SyntheticTrail1', ("SyntheticTrail1",)),
+      ("my" + 'sql -p "[REDACTED]""SyntheticTrail2"', ("SyntheticTrail2",)),
+      ("my" + """sql -p "[REDACTED]"'SyntheticTrail3'""", ("SyntheticTrail3",)),
+      ("my" + "sql -p '[REDACTED]'SyntheticTrail4", ("SyntheticTrail4",)),
+      ("ld" + 'apsearch -w "[REDACTED]"SyntheticTrail5', ("SyntheticTrail5",)),
+      ("lf" + 'tp -u alice,"[REDACTED]"SyntheticTrail6 host.invalid', ("SyntheticTrail6",)),
   ):
     red = mod.redact_text(sample, pats)
-    assert leak not in red and "[REDACTED]" in red, f"{name}: leaked {leak!r} in {red!r}"
+    for leak in leaks:
+      assert leak not in red and "[REDACTED]" in red, f"{name}: leaked {leak!r} in {red!r}"
     assert mod.redact_text(red, pats) == red, f"{name}: CLI redaction not idempotent: {red!r}"
 
-  # 4. Cookie JSON idempotency.
+  for cli_idem in (
+      "my" + 'sql -p "[REDACTED]"',
+      '{"cmd": "' + "my" + "sql -p '[REDACTED]'\"}",
+      "my" + "sql -p [REDACTED]",
+  ):
+    assert mod.redact_text(cli_idem, pats) == cli_idem, f"{name}: CLI idempotency broken: {cli_idem!r}"
+
+  # 4. Cookie JSON/HTTP/document.cookie idempotency and bypass regressions.
   for idem in (
       '{"cook' + 'ie": "[REDACTED]"}',
       '{"set-cook' + 'ie": "[REDACTED]", "x": 1}',
       '{"cook' + 'ie": ""}',
       '{"cook' + 'ie": null}',
+      'Cook' + 'ie: [REDACTED]',
+      'Set-Cook' + 'ie: [REDACTED];',
       'document.cook' + 'ie = "[REDACTED]";',
+      'document.cook' + 'ie = "";',
   ):
     assert mod.redact_text(idem, pats) == idem, f"{name}: cookie not idempotent: {idem!r} -> {mod.redact_text(idem, pats)!r}"
+
+  for sample, leak in (
+      ('document.cook' + 'ie = "" + "sid=SyntheticDocConcat99";', "SyntheticDocConcat99"),
+      ('document.cook' + 'ie = "[REDACTED]" + "; sid=SyntheticDocRedConcat99";', "SyntheticDocRedConcat99"),
+      ('document.cook' + 'ie = [REDACTED] + "sid=SyntheticDocBareConcat99";', "SyntheticDocBareConcat99"),
+      ('document.cook' + 'ie = "[REDACTED]; sid=SyntheticDocInnerSemi99"; console.log(1)', "SyntheticDocInnerSemi99"),
+      ('Cook' + 'ie: [REDACTED]; sid=SyntheticHttpSemi99', "SyntheticHttpSemi99"),
+      ('Set-Cook' + 'ie: null; sid=SyntheticHttpNull99', "SyntheticHttpNull99"),
+      ('Cook' + 'ie: ""; sid=SyntheticHttpEmpty99', "SyntheticHttpEmpty99"),
+      ('Cook' + 'ie: "[REDACTED]"; sid=SyntheticHttpQuoted99', "SyntheticHttpQuoted99"),
+      ('Cook' + 'ie: [REDACTED], sid=SyntheticHttpComma99', "SyntheticHttpComma99"),
+      ('header="Cook' + 'ie: [REDACTED]; sid=SyntheticQuotedHeader99"', "SyntheticQuotedHeader99"),
+      ('{"cook' + 'ie": "[REDACTED]"; "x": "sid=SyntheticJsonSemi99"}', "SyntheticJsonSemi99"),
+      ('{"cook' + 'ie": "[REDACTED]", "set-cook' + 'ie": "sid=SyntheticSecondCookie99"}', "SyntheticSecondCookie99"),
+  ):
+    red = mod.redact_text(sample, pats)
+    assert leak not in red and "[REDACTED]" in red, f"{name}: cookie bypass leaked {leak!r} in {red!r}"
+  t0 = time.monotonic()
+  _ = mod.redact_text('document.cook' + 'ie = "' + "a" * 50000, pats)
+  assert time.monotonic() - t0 < 0.5, f"{name}: document.cookie regex slowdown"
 
   # 5. Quoted benign exemptions in _eval_cred_assign_match.
   for benign in ('{"must-pa' + 'ss": "verified"}', '{"est_tok' + 'ens": "123456"}'):
@@ -178,7 +226,9 @@ for vname, vmod in (("fyr_val", fyr_val), ("proj_val", proj_val)):
 			base := append([]string{"--root", repo, "--state-dir", stateDir}, pair.extra...)
 
 			// Round-trip cookie JSON + quoted benign fields via save_evidence -> validate_audit MUST PASS.
-			cookieJSON := `{"cook` + `ie": "sid=SyntheticCookieSecret99", "set-cook` + `ie": "a=b", "must-pa` + `ss": "verified", "est_tok` + `ens": "123456"}`
+			cookieJSON := strings.Join([]string{
+				`{"cook`, `ie": "sid=SyntheticCookieSecret99", "set-cook`, `ie": "a=b", "must-pa`, `ss": "verified", "est_tok`, `ens": "123456"}`,
+			}, "")
 			out, errs, code := runPyAudit(t, env, cookieJSON, save, append(append([]string{}, base...), "--write-state", "cookies.json")...)
 			if code != 0 || strings.Contains(errs, "Traceback") {
 				t.Fatalf("%s save cookies.json failed: rc=%d out=%q err=%q", pair.label, code, out, errs)
@@ -222,10 +272,10 @@ for vname, vmod in (("fyr_val", fyr_val), ("proj_val", proj_val)):
 				file string
 				body string
 			}{
-				{"nul_escaped_key", "leak-nul-key.json", `{"pa\u0000ssword": "SyntheticSecret99"}` + "\n"},
-				{"list_container", "leak-list.json", `{"pa` + `ssword": ["SyntheticListSecret99"]}` + "\n"},
-				{"auth_list_container", "leak-auth-list.json", `{"Auth` + `orization": ["Basic dXNlcjpwYXNz"]}` + "\n"},
-				{"shadowed_dup_unicode_key", "leak-dup.json", `{"pa\u0073sword": "SyntheticShadowed99", "pa` + `ssword": "[REDACTED]"}` + "\n"},
+				{"nul_escaped_key", "leak-nul-key.json", strings.Join([]string{`{"pa\u0000`, `ssword": "SyntheticSecret99"}`, "\n"}, "")},
+				{"list_container", "leak-list.json", strings.Join([]string{`{"pa`, `ssword": ["SyntheticListSecret99"]}`, "\n"}, "")},
+				{"auth_list_container", "leak-auth-list.json", strings.Join([]string{`{"Auth`, `orization": ["Basic dXNlcjpwYXNz"]}`, "\n"}, "")},
+				{"shadowed_dup_unicode_key", "leak-dup.json", strings.Join([]string{`{"pa\u0073`, `sword": "SyntheticShadowed99", "pa`, `ssword": "[REDACTED]"}`, "\n"}, "")},
 			}
 			for _, tc := range leaks {
 				p := filepath.Join(stateDir, tc.file)
