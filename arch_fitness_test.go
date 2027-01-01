@@ -20,8 +20,9 @@ import (
 )
 
 const (
-	fyrModulePath      = "github.com/kesokaj/fyr"
-	defaultFileLOCCeil = 600
+	fyrModulePath          = "github.com/kesokaj/fyr"
+	defaultFileLOCCeil     = 600
+	defaultTestFileLOCCeil = 1000
 )
 
 // fileLOCCeilingTable grandfathers existing non-test .go and workflows/*.py
@@ -33,7 +34,6 @@ const fileLOCCeilingTable = `
 	cmd/fyr/verb_gc.go=665
 	internal/auto/proposal_dedupe.go=613
 	internal/brain/export_sync.go=659
-	internal/check/flags_ast.go=627
 	internal/dream/todo_log_sync.go=610
 	internal/hooks/guard/hook_bash_guard.go=1310
 	internal/hooks/guard/hook_bash_relay.go=612
@@ -42,6 +42,43 @@ const fileLOCCeilingTable = `
 	workflows/audit_parallel.py=1029
 	workflows/phase_loop.py=1020
 	workflows/release_gate.py=1175
+`
+
+// testFileLOCCeilingTable grandfathers existing *_test.go files strictly above
+// defaultTestFileLOCCeil (1000 LOC). Ceiling ratchet: shrinking or removing
+// entries passes; unlisted >1000-LOC test files or growth above ceiling fail.
+const testFileLOCCeilingTable = `
+	cmd/fyr/metrics_test.go=1084
+	cmd/fyr/record_test.go=1276
+	cmd/fyr/verb_models_test.go=1203
+	internal/auto/learning_input_test.go=1426
+	internal/auto/proposal_dedupe_test.go=1472
+	internal/auto/run_test.go=1249
+	internal/auto/session_digest_test.go=1625
+	internal/auto/tasks_test.go=1191
+	internal/brain/export_test.go=1088
+	internal/brain/resume_test.go=1134
+	internal/check/todo_sync_test.go=1004
+	internal/conversations/prune_edges_test.go=1201
+	internal/gate/intent_check_test.go=1138
+	internal/gate/judge_test.go=2423
+	internal/gate/spawn_test.go=2111
+	internal/harness/fyr_audit_test.go=3112
+	internal/harness/project_audit_test.go=2669
+	internal/hooks/hooks_test.go=2458
+	internal/isolate/guard_test.go=1031
+	internal/models/catalog_test.go=1049
+	internal/models/policy_test.go=1585
+	internal/models/rank_feed_test.go=1040
+	internal/redact/redact_test.go=1158
+	internal/search/hook_guard_test.go=1479
+	internal/search/hook_pre_invocation_deadline_test.go=1026
+	internal/search/hook_test.go=1376
+	internal/search/schema_migration_ast_test.go=1542
+	workflows_edges_test.go=6753
+	workflows_phase_loop_land_test.go=1098
+	workflows_phase_loop_test.go=3264
+	workflows_test.go=3984
 `
 
 var (
@@ -446,19 +483,31 @@ func TestFileLOCCeilingRatchet(t *testing.T) {
 	if len(files) == 0 {
 		t.Fatal("git lists no guarded .go or workflows/*.py files")
 	}
-	got := make(map[string]int, len(files))
-	for _, f := range files {
-		data, err := os.ReadFile(f)
-		if err != nil {
-			t.Fatalf("read %s: %v", f, err)
-		}
-		got[f] = countFileLines(data)
-	}
+	got := collectFileLOC(t, files)
 	ceilings := parseCeilingTable(t, fileLOCCeilingTable)
 	for _, msg := range fileLOCCeilingFindings(got, defaultFileLOCCeil, ceilings) {
 		t.Error(msg)
 	}
 	t.Run("catches_unlisted_and_grown_files", testFileLOCCeilingRatchetBites)
+}
+
+// TestTestFileLOCCeilingRatchet enforces the 1000-LOC file ceiling on all
+// *_test.go files, using testFileLOCCeilingTable as a strict grandfather
+// ratchet (shrinking/removal passes; unlisted >1000 LOC or growth above a
+// grandfathered ceiling fails).
+func TestTestFileLOCCeilingRatchet(t *testing.T) {
+	t.Parallel()
+	requireGitCheckout(t)
+	files := guardedTestGoFiles(t)
+	if len(files) == 0 {
+		t.Fatal("git lists no *_test.go files")
+	}
+	got := collectFileLOC(t, files)
+	ceilings := parseCeilingTable(t, testFileLOCCeilingTable)
+	for _, msg := range fileLOCCeilingFindings(got, defaultTestFileLOCCeil, ceilings) {
+		t.Error(msg)
+	}
+	t.Run("catches_unlisted_and_grown_test_files", testTestFileLOCCeilingRatchetBites)
 }
 
 func testFileLOCCeilingRatchetBites(t *testing.T) {
@@ -480,11 +529,53 @@ func testFileLOCCeilingRatchetBites(t *testing.T) {
 	}
 }
 
+func testTestFileLOCCeilingRatchetBites(t *testing.T) {
+	t.Parallel()
+	ceilings := map[string]int{"big_test.go": 1200, "gone_test.go": 1500}
+	clean := map[string]int{"ok_test.go": defaultTestFileLOCCeil, "big_test.go": 1150}
+	if msgs := fileLOCCeilingFindings(clean, defaultTestFileLOCCeil, ceilings); len(msgs) != 0 {
+		t.Fatalf("clean/shrunk/removed test files flagged: %v", msgs)
+	}
+	bad := map[string]int{"unlisted_test.go": defaultTestFileLOCCeil + 1, "big_test.go": 1201}
+	got := fileLOCCeilingFindings(bad, defaultTestFileLOCCeil, ceilings)
+	if len(got) != 2 {
+		t.Fatalf("bad test LOC findings (%d) = %v, want 2", len(got), got)
+	}
+	for _, want := range []string{"big_test.go", "unlisted_test.go"} {
+		if !slices.ContainsFunc(got, func(m string) bool { return strings.Contains(m, want) }) {
+			t.Errorf("missing expected test LOC finding for %q in %v", want, got)
+		}
+	}
+}
+
+func collectFileLOC(t *testing.T, files []string) map[string]int {
+	t.Helper()
+	got := make(map[string]int, len(files))
+	for _, f := range files {
+		data, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatalf("read %s: %v", f, err)
+		}
+		got[f] = countFileLines(data)
+	}
+	return got
+}
+
 func guardedWorkflowPyFiles(t *testing.T) []string {
 	t.Helper()
-	out, err := exec.Command("git", "ls-files", "-z", "-co", "--exclude-standard", "--", "workflows/*.py").Output()
+	return guardedGitFiles(t, "workflows/*.py")
+}
+
+func guardedTestGoFiles(t *testing.T) []string {
+	t.Helper()
+	return guardedGitFiles(t, "*_test.go")
+}
+
+func guardedGitFiles(t *testing.T, pattern string) []string {
+	t.Helper()
+	out, err := exec.Command("git", "ls-files", "-z", "-co", "--exclude-standard", "--", pattern).Output()
 	if err != nil {
-		t.Fatalf("git ls-files workflows/*.py: %v", err)
+		t.Fatalf("git ls-files %s: %v", pattern, err)
 	}
 	var files []string
 	for _, p := range strings.Split(string(out), "\x00") {
