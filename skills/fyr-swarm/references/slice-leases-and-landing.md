@@ -35,3 +35,9 @@ Isolated per-slice passes do not guarantee combined behavior when parallel slice
 
 - After landing coupled slices sequentially onto `main`, run the subsystem's combined integration tests and quality/retrieval benchmarks across the merged tree together rather than relying on isolated slice runs alone.
 - If combined verification regresses even though each slice passed independently, calibrate the coupled slices together on `main` (or in a follow-up calibration slice) before closing the wave.
+
+## 6. Lease Completeness and Same-File Sibling Sweeps
+
+- **Package-wide test caller check before freezing `Files:`:** Alongside `fyr ast --affected` caller closure (`slice-sizing.md` § 1), search every `*_test.go` file in each touched Go package—not just `<stem>_test.go`—for callers and behavioral assertions on modified symbols before locking a slice's `Files:` lease (and `PLAN-*` `files:` line), so `go test` does not fail in an unleased sibling test file.
+- **OS build-tag parity on new test files:** When a slice touches OS-split files (`*_unix.go` / `*_linux.go` / `*_darwin.go` / `*_other.go` or `//go:build` tags) or adds tests calling platform-only `syscall` APIs, lease a build-tagged test file matching the source constraint (`*_unix_test.go` with `//go:build unix` for Unix-wide APIs such as `syscall.Mkfifo`, or `*_linux_test.go` / `*_darwin_test.go` for single-OS APIs) rather than an untagged `*_test.go`.
+- **Same-file sibling and dead-helper sweep inside leased files:** Within each leased file, check sibling handlers or queries sharing the same invariant (for example paired `SELECT`/`DELETE` paths or sibling draft-apply functions) and delete any internal helpers or constants left unreferenced after unexporting or refactoring.
