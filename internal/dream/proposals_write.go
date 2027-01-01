@@ -258,11 +258,13 @@ func cleanSignalID(raw string) string {
 
 func (o Options) buildProposals(head string, props []proposal, ratings []metrics.SessionRating) []brain.Proposal {
 	var ps []brain.Proposal
+	var validProps []proposal
 	for _, raw := range props {
 		p, ok := o.validProposal(raw)
 		if !ok {
 			continue
 		}
+		validProps = append(validProps, p)
 		// The target leads the title, so /retro tells a project's proposals
 		// from the harness's without opening each (security review of the
 		// dream over records, finding 3).
@@ -270,9 +272,12 @@ func (o Options) buildProposals(head string, props []proposal, ratings []metrics
 	}
 	sessionsByTarget := targetSessionCounts(ratings)
 	for _, rt := range ratings {
-		if needsSkillProposal(rt) {
-			target := resolvedSkillTarget(rt.TargetSkill)
-			ps = append(ps, o.ratingProposal(head, rt, sessionsByTarget[target]))
+		if !needsSkillProposal(rt) || explicitProposalsCiteSession(validProps, rt.SessionID) {
+			continue
+		}
+		target := resolvedSkillTarget(rt.TargetSkill)
+		if prop, ok := o.ratingProposal(head, rt, sessionsByTarget[target]); ok {
+			ps = append(ps, prop)
 		}
 	}
 	return ps

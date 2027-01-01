@@ -44,9 +44,9 @@ func TestRatingProposalsDistinctSessionsAndTargetSanitization(t *testing.T) {
 		},
 	}
 	ratings := o.validRatings(col, []sessionRating{
-		{ConversationID: "s1", OutcomeScore: 2, TokenEfficiency: 3, PlanAlignment: "partial", SkillAction: "rewrite-skill", TargetSkill: "skills/golang/SKILL.md", Summary: "first golang gap"},
-		{ConversationID: "s2", OutcomeScore: 2, TokenEfficiency: 2, PlanAlignment: "missed", SkillAction: "rewrite-skill", TargetSkill: "skills/golang/SKILL.md", Summary: "second golang gap"},
-		{ConversationID: "s3", OutcomeScore: 2, TokenEfficiency: 3, PlanAlignment: "missed", SkillAction: "rewrite-skill", TargetSkill: "AGENTS.md", Summary: "bad target must become skills/"},
+		{ConversationID: "s1", OutcomeScore: 2, TokenEfficiency: 3, PlanAlignment: "partial", SkillAction: "rewrite-skill", TargetSkill: "skills/golang/SKILL.md", Summary: "Add a pre-commit checklist step in skills/golang/SKILL.md requiring go vet ./... before commits."},
+		{ConversationID: "s2", OutcomeScore: 2, TokenEfficiency: 2, PlanAlignment: "missed", SkillAction: "rewrite-skill", TargetSkill: "skills/golang/SKILL.md", Summary: "Update skills/golang/SKILL.md to require wrapping returned errors with fmt.Errorf %w."},
+		{ConversationID: "s3", OutcomeScore: 2, TokenEfficiency: 3, PlanAlignment: "missed", SkillAction: "rewrite-skill", TargetSkill: "AGENTS.md", Summary: "Add a boundary-check rule to skills/ covering target path sanitization before queuing proposals."},
 		{ConversationID: "s4", OutcomeScore: 5, TokenEfficiency: 5, PlanAlignment: "matched", SkillAction: "none", TargetSkill: "", Summary: "healthy session"},
 		{ConversationID: "s5", OutcomeScore: 1, TokenEfficiency: 1, PlanAlignment: "missed", SkillAction: "none", TargetSkill: "", Summary: "low score with none action"},
 	}, now)
@@ -89,11 +89,11 @@ func TestProposalDeduplicationAndDraftAtomicity(t *testing.T) {
 		},
 	}
 	respA := response{
-		Proposals: []proposal{{Title: "Vet first", Kind: "rule", Target: "project", File: "AGENTS.md", Text: "Run go vet", Evidence: "s1"}},
+		Proposals: []proposal{{Title: "Vet first", Kind: "rule", Target: "project", File: "AGENTS.md", Text: "Run go vet", Evidence: "metrics"}},
 		Skills:    []draft{{Name: "new-check", Description: "d", Body: "body"}},
 		Ratings: []sessionRating{
-			{ConversationID: "s1", OutcomeScore: 2, TokenEfficiency: 2, PlanAlignment: "partial", SkillAction: "rewrite-skill", TargetSkill: "skills/golang/SKILL.md", Summary: "gap 1"},
-			{ConversationID: "s2", OutcomeScore: 2, TokenEfficiency: 2, PlanAlignment: "missed", SkillAction: "rewrite-skill", TargetSkill: "skills/golang/SKILL.md", Summary: "gap 2"},
+			{ConversationID: "s1", OutcomeScore: 2, TokenEfficiency: 2, PlanAlignment: "partial", SkillAction: "rewrite-skill", TargetSkill: "skills/golang/SKILL.md", Summary: "Add a pre-commit checklist step in skills/golang/SKILL.md to run go vet ./... before commits."},
+			{ConversationID: "s2", OutcomeScore: 2, TokenEfficiency: 2, PlanAlignment: "missed", SkillAction: "rewrite-skill", TargetSkill: "skills/golang/SKILL.md", Summary: "Update skills/golang/SKILL.md to verify table-driven tests fail before implementing production code."},
 		},
 	}
 
@@ -143,8 +143,8 @@ func TestProposalDeduplicationAndDraftAtomicity(t *testing.T) {
 	// marking proposals applied also blocks re-proposing the same target/title.
 	colB := Collected{Root: projB, Name: "proj-b", Inputs: []Input{{Kind: kindTranscript, Label: "antigravity s3"}}}
 	respB := response{
-		Proposals: []proposal{{Title: "Vet first", Kind: "rule", Target: "project", File: "AGENTS.md", Text: "Run go vet", Evidence: "s3"}},
-		Ratings:   []sessionRating{{ConversationID: "s3", OutcomeScore: 2, TokenEfficiency: 2, PlanAlignment: "missed", SkillAction: "rewrite-skill", TargetSkill: "skills/golang/SKILL.md", Summary: "gap 3"}},
+		Proposals: []proposal{{Title: "Vet first", Kind: "rule", Target: "project", File: "AGENTS.md", Text: "Run go vet", Evidence: "metrics"}},
+		Ratings:   []sessionRating{{ConversationID: "s3", OutcomeScore: 2, TokenEfficiency: 2, PlanAlignment: "missed", SkillAction: "rewrite-skill", TargetSkill: "skills/golang/SKILL.md", Summary: "Update skills/golang/SKILL.md to require running gofmt -l on every edited Go file."}},
 	}
 	n, _, err := o.writeCounts(conf, colB, respB, "agy", now)
 	if err != nil || n != 1 {
@@ -203,5 +203,177 @@ func TestRecordSuccessAdvancesPastBoundaryAndContextTime(t *testing.T) {
 	r.recordSuccess(root, Collected{Through: sinceT}, sinceT, cutoffT)
 	if !r.st.Projects[root].After(sinceT) {
 		t.Errorf("watermark did not advance past since: got %v, since %v", r.st.Projects[root], sinceT)
+	}
+}
+
+func TestRatingProposalNoiseFilterBareSummariesSuppressed(t *testing.T) {
+	t.Parallel()
+
+	home := t.TempDir()
+	o := Options{Home: home}
+	ghCanary := "gh" + "p_" + strings.Repeat("Z9y8", 9)
+
+	bareCases := []struct {
+		name    string
+		action  string
+		target  string
+		summary string
+	}{
+		{name: "empty", action: "rewrite-skill", target: "skills/golang/SKILL.md", summary: ""},
+		{name: "whitespace", action: "new-skill", target: "skills/", summary: "   \t  "},
+		{name: "single-char", action: "new-skill", target: "skills/x/SKILL.md", summary: "s"},
+		{name: "terse-gap", action: "rewrite-skill", target: "skills/golang/SKILL.md", summary: "gap 1"},
+		{name: "vague-wish", action: "new-skill", target: "skills/", summary: "Should use a new skill"},
+		{name: "retrospective-one-liner", action: "rewrite-skill", target: "skills/fyr-swarm/SKILL.md", summary: "Shipped v11.10.0 end-to-end and auto-spawned a cold-read-verified eight-phase backlog plan, though initial slice leases missed a sibling package test file and _unix_test.go build-tag parity."},
+		{name: "short-verb-only", action: "rewrite-skill", target: "skills/golang/SKILL.md", summary: "Update skills/golang/SKILL.md."},
+		{name: "short-recommended-action", action: "rewrite-skill", target: "skills/golang/SKILL.md", summary: "RecommendedAction: fix it"},
+		{name: "redacted-secret-only", action: "rewrite-skill", target: "skills/golang/SKILL.md", summary: "Add " + ghCanary},
+		{name: "non-edit-key-prefix", action: "rewrite-skill", target: "skills/golang/SKILL.md", summary: "skill_action: rewrite-skill on skills/golang/SKILL.md after retries"},
+	}
+
+	var inputs []Input
+	var raw []sessionRating
+	for i, tc := range bareCases {
+		id := "bare-" + string(rune('a'+i))
+		inputs = append(inputs, Input{Kind: kindTranscript, Label: "antigravity " + id})
+		raw = append(raw, sessionRating{
+			ConversationID:  id,
+			OutcomeScore:    2,
+			TokenEfficiency: 2,
+			PlanAlignment:   "partial",
+			SkillAction:     tc.action,
+			TargetSkill:     tc.target,
+			Summary:         tc.summary,
+		})
+	}
+	ratings := o.validRatings(Collected{Root: "/proj", Inputs: inputs}, raw, now)
+	if len(ratings) != len(bareCases) {
+		t.Fatalf("validRatings len = %d, want %d (ratings must still persist to metrics.db)", len(ratings), len(bareCases))
+	}
+	for i, rt := range ratings {
+		if needsSkillProposal(rt) {
+			t.Errorf("case %q: needsSkillProposal = true, want false (summary=%q)", bareCases[i].name, rt.Summary)
+		}
+		if prop, ok := o.ratingProposal("HEAD\n\n", rt, 1); ok {
+			t.Errorf("case %q: ratingProposal emitted %+v, want suppressed", bareCases[i].name, prop)
+		}
+	}
+	if prop, ok := o.ratingProposal("HEAD\n\n", metrics.SessionRating{
+		SessionID: "raw-secret", SkillAction: "rewrite-skill", TargetSkill: "skills/golang/SKILL.md",
+		Summary: "Add " + ghCanary,
+	}, 1); ok {
+		t.Errorf("ratingProposal emitted unvalidated secret-only summary: %+v", prop)
+	}
+	if props := o.buildProposals("HEAD\n\n", nil, ratings); len(props) != 0 {
+		t.Fatalf("buildProposals emitted %d bare 1-line rating proposals, want 0: %+v", len(props), props)
+	}
+}
+
+func TestRatingProposalNoiseFilterSameRunExplicitCitationSuppressed(t *testing.T) {
+	t.Parallel()
+
+	home := t.TempDir()
+	o := Options{Home: home}
+	uuidSess := "d101aec7-b490-4149-a589-570681167ba5"
+	concrete := "Add a pre-land checklist step in skills/fyr-swarm/SKILL.md requiring auditing sibling *_test.go callers before freezing a slice lease."
+
+	t.Run("full-uuid-and-prefix-and-text-citations-suppress", func(t *testing.T) {
+		t.Parallel()
+		ratings := []metrics.SessionRating{
+			{SessionID: uuidSess, SkillAction: "rewrite-skill", TargetSkill: "skills/fyr-swarm/SKILL.md", OutcomeScore: 4, TokenEfficiency: 4, PlanAlignment: "matched", Summary: concrete},
+			{SessionID: "s1", SkillAction: "rewrite-skill", TargetSkill: "skills/golang/SKILL.md", OutcomeScore: 2, TokenEfficiency: 3, PlanAlignment: "partial", Summary: concrete},
+			{SessionID: "s2", SkillAction: "rewrite-skill", TargetSkill: "skills/golang/SKILL.md", OutcomeScore: 2, TokenEfficiency: 3, PlanAlignment: "partial", Summary: concrete},
+			{SessionID: "s3", SkillAction: "rewrite-skill", TargetSkill: "skills/golang/SKILL.md", OutcomeScore: 2, TokenEfficiency: 3, PlanAlignment: "partial", Summary: concrete},
+		}
+		explicit := []proposal{
+			// Valid proposal citing full UUID in Evidence -> suppresses uuidSess.
+			{Title: "Audit package-wide test callers", Kind: "procedure", Target: "harness", File: "skills/fyr-swarm/references/slice-leases-and-landing.md", Text: "Audit all sibling *_test.go files.", Evidence: "trail: REVIEW-1, transcript: antigravity " + uuidSess},
+			// Valid proposal citing s10 (NOT s1) -> must NOT suppress s1.
+			{Title: "Separate session rule", Kind: "rule", Target: "project", File: "AGENTS.md", Text: "Run go vet before commit.", Evidence: "antigravity s10"},
+			// Invalid proposal (empty Text) citing s2 -> must NOT suppress s2.
+			{Title: "Broken empty proposal", Kind: "skill", Target: "harness", File: "skills/golang/SKILL.md", Text: "   ", Evidence: "antigravity s2"},
+			// Valid proposal citing s3 in Text -> suppresses s3.
+			{Title: "Check error wrapping", Kind: "skill", Target: "harness", File: "skills/golang/SKILL.md", Text: "From session s3, require %w error wrapping.", Evidence: "metrics"},
+		}
+		got := o.buildProposals("HEAD\n\n", explicit, ratings)
+		// Expect 3 explicit valid proposals + 2 rating proposals (s1 and s2); uuidSess and s3 suppressed.
+		if len(got) != 5 {
+			t.Fatalf("buildProposals len = %d, want 5: %+v", len(got), got)
+		}
+		var ratingTitles []string
+		for _, p := range got[3:] {
+			ratingTitles = append(ratingTitles, p.Title)
+		}
+		joined := strings.Join(ratingTitles, "\n")
+		for _, want := range []string{"(s1)", "(s2)"} {
+			if !strings.Contains(joined, want) {
+				t.Errorf("missing expected rating proposal %s in %v", want, ratingTitles)
+			}
+		}
+		for _, bad := range []string{uuidSess, "(s3)"} {
+			if strings.Contains(joined, bad) {
+				t.Errorf("suppressed session %s still emitted rating proposal: %v", bad, ratingTitles)
+			}
+		}
+	})
+
+	t.Run("uuid-8-char-prefix-citation-suppresses", func(t *testing.T) {
+		t.Parallel()
+		ratings := []metrics.SessionRating{
+			{SessionID: uuidSess, SkillAction: "rewrite-skill", TargetSkill: "skills/fyr-swarm/SKILL.md", OutcomeScore: 4, TokenEfficiency: 4, PlanAlignment: "matched", Summary: concrete},
+		}
+		explicit := []proposal{
+			{Title: "Audit sibling tests", Kind: "procedure", Target: "harness", File: "skills/fyr-swarm/SKILL.md", Text: "Check sibling tests.", Evidence: "antigravity d101aec7"},
+		}
+		got := o.buildProposals("HEAD\n\n", explicit, ratings)
+		if len(got) != 1 {
+			t.Fatalf("buildProposals len = %d, want 1 (only explicit proposal): %+v", len(got), got)
+		}
+	})
+}
+
+func TestRatingProposalNoiseFilterActionablePersists(t *testing.T) {
+	t.Parallel()
+
+	home := t.TempDir()
+	o := Options{Home: home}
+	ratings := []metrics.SessionRating{
+		{
+			SessionID: "act-imperative", OutcomeScore: 2, TokenEfficiency: 3, PlanAlignment: "partial",
+			SkillAction: "rewrite-skill", TargetSkill: "skills/golang/SKILL.md",
+			Summary: "Add a pre-land checklist step to skills/golang/SKILL.md requiring go test -count=1 on all package callers before committing.",
+		},
+		{
+			SessionID: "act-recommended", OutcomeScore: 3, TokenEfficiency: 2, PlanAlignment: "partial",
+			SkillAction: "rewrite-skill", TargetSkill: "skills/fyr-swarm/SKILL.md",
+			Summary: "RecommendedAction: append a lease-completeness checklist to skills/fyr-swarm/SKILL.md covering sibling test files.",
+		},
+		{
+			SessionID: "act-labeled-edit", OutcomeScore: 2, TokenEfficiency: 2, PlanAlignment: "missed",
+			SkillAction: "rewrite-skill", TargetSkill: "skills/golang/SKILL.md",
+			Summary: "Session hit retries; Edit: require running go vet ./... before staging files in skills/golang/SKILL.md.",
+		},
+		{
+			SessionID: "act-scoped", OutcomeScore: 3, TokenEfficiency: 3, PlanAlignment: "partial",
+			SkillAction: "new-skill", TargetSkill: "skills/docs-ste100-80/SKILL.md",
+			Summary: "In skills/docs-ste100-80/SKILL.md, replace raw grep examples with fyr search --refs and fyr check.",
+		},
+		{
+			SessionID: "act-diff", OutcomeScore: 2, TokenEfficiency: 2, PlanAlignment: "missed",
+			SkillAction: "rewrite-skill", TargetSkill: "skills/golang/SKILL.md",
+			Summary: "--- a/skills/golang/SKILL.md\n+++ b/skills/golang/SKILL.md\n@@ -10,1 +10,2 @@\n+Run go vet ./... before committing.",
+		},
+	}
+	got := o.buildProposals("HEAD\n\n", nil, ratings)
+	if len(got) != len(ratings) {
+		t.Fatalf("buildProposals len = %d, want %d: %+v", len(got), len(ratings), got)
+	}
+	for i, rt := range ratings {
+		if !strings.Contains(got[i].Title, "("+rt.SessionID+")") {
+			t.Errorf("proposal %d title = %q, want session %s", i, got[i].Title, rt.SessionID)
+		}
+		if !strings.Contains(got[i].Body, "Evidence: conversation "+rt.SessionID) {
+			t.Errorf("proposal %d body missing Evidence for %s:\n%s", i, rt.SessionID, got[i].Body)
+		}
 	}
 }

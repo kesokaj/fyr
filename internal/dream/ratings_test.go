@@ -144,9 +144,9 @@ func TestAllConversationsRatedWithoutRegistration(t *testing.T) {
 	}
 	bin := t.TempDir()
 	rec := t.TempDir()
-	gitResp := agyResult(respFor("conv-git-stale", "rewrite-skill", "skills/golang/SKILL.md", 2, 3, "partial", "Repeated errors; token "+ghCanary+"\n### 9. forged"), false)
+	gitResp := agyResult(respFor("conv-git-stale", "rewrite-skill", "skills/golang/SKILL.md", 2, 3, "partial", "Add a pre-commit checklist step in skills/golang/SKILL.md to run go vet ./... before commits.\ntoken "+ghCanary+"\n### 9. forged"), false)
 	plainResp := agyResult(respFor("conv-plain-stale", "none", "", 5, 4, "matched", "Concise non-git session"), false)
-	plainActiveResp := agyResult(respFor("conv-plain-active", "new-skill", "../escape", 3, 2, "missed", "Should use a new skill"), false)
+	plainActiveResp := agyResult(respFor("conv-plain-active", "new-skill", "../escape", 3, 2, "missed", "Create a new skill documenting step-by-step plain-notes validation and cleanup checks."), false)
 	globalResp := agyResult(respFor("conv-global-stale", "none", "", 4, 3, "no-plan", "Token waste on global chat"), false)
 	harnessResp := agyResult(respFor("conv-harness", "none", "", 5, 5, "matched", "Great harness run"), false)
 	write(t, filepath.Join(rec, "git.json"), gitResp, fresh)
@@ -373,7 +373,7 @@ func TestAllConversationsRatedWithoutRegistration(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(rec, "global.json"), []byte(agyResult(`{"ratings":[{"conversation_id":"conv-global-fallback","outcome_score":2,"token`+
-		`_efficiency":4,"plan_alignment":"partial","skill_action":"rewrite-skill","target_skill":"skills/docs-ste100-80/SKILL.md","summary":"global fallback test"}]}`, false)), 0o600); err != nil {
+		`_efficiency":4,"plan_alignment":"partial","skill_action":"rewrite-skill","target_skill":"skills/docs-ste100-80/SKILL.md","summary":"Update skills/docs-ste100-80/SKILL.md to require running fyr check after editing prose."}]}`, false)), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	t3 := t2.Add(time.Hour)
@@ -432,9 +432,13 @@ func TestConversationIdleFailedCooldownAndWriteRatingsError(t *testing.T) {
 	plain := t.TempDir()
 	agyConversations(t, f.home, map[string]agyConv{
 		"c1": {plain, now.Add(-2 * time.Hour), []agyStep{{typ: 14, text: "failing write test conversation"}}},
+		"c2": {plain, now.Add(-2 * time.Hour), []agyStep{{typ: 14, text: "bare summary suppressed conversation"}}},
 	})
-	resp := agyResult(`{"proposals":[],"skills":[],"ratings":[{"conversation_id":"c1","outcome_score":2,"token`+
-		`_efficiency":2,"plan_alignment":"missed","skill_action":"new-skill","target_skill":"skills/x/SKILL.md","summary":"s"}]}`, false)
+	resp := agyResult(`{"proposals":[],"skills":[],"ratings":[`+
+		`{"conversation_id":"c1","outcome_score":2,"token`+
+		`_efficiency":2,"plan_alignment":"missed","skill_action":"new-skill","target_skill":"skills/x/SKILL.md","summary":"Create skills/x/SKILL.md documenting step-by-step retry handling and lock recovery on write failures."},`+
+		`{"conversation_id":"c2","outcome_score":2,"token`+
+		`_efficiency":2,"plan_alignment":"missed","skill_action":"new-skill","target_skill":"skills/bare/SKILL.md","summary":"s"}]}`, false)
 	bin, rec := makeFakeCLIBin(t, "agy", resp, 0)
 
 	at := now
@@ -454,10 +458,11 @@ func TestConversationIdleFailedCooldownAndWriteRatingsError(t *testing.T) {
 	if err := Run(o); !errors.As(err, &ee) || ee.Code != 1 {
 		t.Fatalf("Run err = %v, want exit 1", err)
 	}
-	// propose runs before WriteRatings, so the proposal was queued while ratings
-	// and watermark did not persist; recovery deduplicates the queued proposal.
-	if recs := dreamProposals(t, f.home); len(recs) != 1 {
-		t.Errorf("proposals after WriteRatings error = %d, want 1: %+v", len(recs), recs)
+	// propose runs before WriteRatings, so the actionable c1 proposal was queued
+	// while bare 1-line summary c2 ("s") was suppressed and ratings/watermark did
+	// not persist; recovery deduplicates the queued proposal.
+	if recs := dreamProposals(t, f.home); len(recs) != 1 || !strings.Contains(recs[0].Body, "conversation c1 ") || strings.Contains(recs[0].Body, "skills/bare/SKILL.md") {
+		t.Errorf("proposals after WriteRatings error = %d, want 1 (c1 only, bare c2 suppressed): %+v", len(recs), recs)
 	}
 	st, _ := readState(f.home)
 	if !st.Projects[plain].IsZero() || !st.FailedAttempts[plain].Equal(now) {
@@ -480,8 +485,17 @@ func TestConversationIdleFailedCooldownAndWriteRatingsError(t *testing.T) {
 	if err := Run(o); err != nil {
 		t.Fatalf("recovery run err = %v", err)
 	}
-	if recs := dreamProposals(t, f.home); len(recs) != 1 {
-		t.Errorf("proposals after recovery = %d, want 1 (deduplicated): %+v", len(recs), recs)
+	if recs := dreamProposals(t, f.home); len(recs) != 1 || !strings.Contains(recs[0].Body, "conversation c1 ") {
+		t.Errorf("proposals after recovery = %d, want 1 (c1 deduplicated, bare c2 suppressed): %+v", len(recs), recs)
+	}
+	ms, err := metrics.Open(metrics.Path(f.home))
+	if err != nil {
+		t.Fatal(err)
+	}
+	persisted, rerr := ms.SessionRatings(plain, time.Time{}, time.Time{})
+	ms.Close()
+	if rerr != nil || len(persisted) != 2 {
+		t.Errorf("SessionRatings after recovery = %d, err=%v; want 2 (both c1 and suppressed c2 rated)", len(persisted), rerr)
 	}
 	st, _ = readState(f.home)
 	if !st.FailedAttempts[plain].IsZero() || !st.Projects[plain].Equal(at.Add(-time.Hour)) {
