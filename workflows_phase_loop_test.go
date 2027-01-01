@@ -1,6 +1,7 @@
 package fyr
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -9,6 +10,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestWorkflowScriptsPhaseLoop(t *testing.T) {
@@ -638,7 +640,8 @@ with tempfile.TemporaryDirectory() as td:
 
 func TestWorkflowScriptsPhaseLoopFyrHomeNormalization(t *testing.T) {
 	t.Parallel()
-	if _, err := exec.LookPath("python3"); err != nil {
+	pyBin, err := exec.LookPath("python3")
+	if err != nil {
 		t.Skip("python3 not installed")
 	}
 	sliceOne := []map[string]any{
@@ -783,6 +786,7 @@ printf '{"ok":true,"landCommit":"abc1234"}\n'`
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				binDir := t.TempDir()
+				workDir := t.TempDir()
 				argvLog := filepath.Join(t.TempDir(), "fyr-argv.log")
 				writeFakeBin(t, binDir, "fyr", `printf '%s\n' "$*" >> "`+argvLog+`"`)
 				rawArgs, err := json.Marshal(map[string]any{
@@ -793,12 +797,18 @@ printf '{"ok":true,"landCommit":"abc1234"}\n'`
 				if err != nil {
 					t.Fatal(err)
 				}
-				cmd := exec.Command("python3", "-B", "-c", pyWorkflowHarness, absScript, string(rawArgs))
+				ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+				defer cancel()
+				cmd := exec.CommandContext(ctx, pyBin, "-B", "-s", "-u", "-c", pyWorkflowHarness, absScript, string(rawArgs))
+				cmd.Dir = workDir
 				env := overrideEnv(os.Environ(), map[string]string{
 					"HOME":                     "",
 					"PATH":                     binDir + string(os.PathListSeparator) + os.Getenv("PATH"),
 					"FYR_WORKFLOW_MOCKS":       "",
 					"FYR_TEST_CONVERSATION_ID": "",
+					"FYR_EVAL_MODEL":           "",
+					"PYTHONDONTWRITEBYTECODE":  "1",
+					"PYTHONUNBUFFERED":         "1",
 				})
 				if tc.setHome {
 					env = append(env, "HOME="+tc.homeVal)
@@ -809,7 +819,7 @@ printf '{"ok":true,"landCommit":"abc1234"}\n'`
 					t.Fatalf("%s unexpectedly succeeded:\n%s", tc.name, out)
 				}
 				if !strings.Contains(string(out), tc.wantSub) || !strings.Contains(string(out), "fyr_home") {
-					t.Fatalf("%s: expected fail-closed %q/fyr_home error, got:\n%s", tc.name, tc.wantSub, out)
+					t.Fatalf("%s: expected fail-closed %q/fyr_home error (err=%v), got:\n%s", tc.name, tc.wantSub, err, out)
 				}
 				if logged, err := os.ReadFile(argvLog); err == nil {
 					t.Fatalf("%s: unexpectedly invoked fyr:\n%s", tc.name, logged)
@@ -854,10 +864,6 @@ printf '{"ok":true,"landCommit":"pwn"}\n'`)
 
 		// Valid external fyr receives GIT_*-stripped env with GIT_TERMINAL_PROMPT=0 and GIT_NO_LAZY_FETCH=1,
 		// checked via exact JSON env-key inspection immune to multiline values such as ANTIGRAVITY_SOURCE_METADATA.
-		pyBin, err := exec.LookPath("python3")
-		if err != nil {
-			t.Skip("python3 not installed")
-		}
 		extBinDir := t.TempDir()
 		envDump := filepath.Join(t.TempDir(), "fyr.env.jsonl")
 		writeFakeBin(t, extBinDir, "fyr", `"`+pyBin+`" -B -c 'import json, os, sys

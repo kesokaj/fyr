@@ -3356,8 +3356,50 @@ func TestWorkflowRedactionGoPythonParity(t *testing.T) {
 		{Name: "assign_eq_password", Input: j("DB_PASS", "WORD=SyntheticEnvPass99"), MustRedact: true, LeakNeedle: "SyntheticEnvPass99"},
 		{Name: "assign_json_password", Input: j(`{"pass`, `word": "SyntheticJsonPass99"}`), MustRedact: true, LeakNeedle: "SyntheticJsonPass99"},
 		{Name: "assign_colon_password", Input: j("pass", "word: SyntheticColonPass99"), MustRedact: true, LeakNeedle: "SyntheticColonPass99"},
+		// SD16: Bare *_PASS/*_PWD, suffixed credential keys, prose compounds, and numeric token-count parity with internal/redact/redact_secret.go.
+		{Name: "sd16_bare_db_pass_eq", Input: j("DB_PA", "SS=SyntheticDbPass99"), MustRedact: true, LeakNeedle: "SyntheticDbPass99"},
+		{Name: "sd16_bare_ftp_pwd_eq", Input: j("FTP_PW", "D=SyntheticFtpPwd99"), MustRedact: true, LeakNeedle: "SyntheticFtpPwd99"},
+		{Name: "sd16_bare_db_pass_colon", Input: j("db_pa", "ss: SyntheticColonDbPass99"), MustRedact: true, LeakNeedle: "SyntheticColonDbPass99"},
+		{Name: "sd16_bare_db_pass_flag", Input: j("cli --db-pa", "ss SyntheticFlagDbPass99"), MustRedact: true, LeakNeedle: "SyntheticFlagDbPass99"},
+		{Name: "sd16_bare_db_pass_json", Input: j(`{"db_pa`, `ss": "SyntheticJsonDbPass99"}`), MustRedact: true, LeakNeedle: "SyntheticJsonDbPass99"},
+		{Name: "sd16_suffixed_api_key_prod_eq", Input: j("APP_API_", "KEY_PROD=SyntheticProdKey99"), MustRedact: true, LeakNeedle: "SyntheticProdKey99"},
+		{Name: "sd16_suffixed_token_v2_eq", Input: j("SVC_TOK", "EN_V2=SyntheticTokV2_99"), MustRedact: true, LeakNeedle: "SyntheticTokV2_99"},
+		{Name: "sd16_suffixed_secret_2026_eq", Input: j("MY_SEC", "RET_2026=SyntheticSec2026"), MustRedact: true, LeakNeedle: "SyntheticSec2026"},
+		{Name: "sd16_suffixed_db_pass_prod_eq", Input: j("DB_PA", "SS_PROD=SyntheticPassProd99"), MustRedact: true, LeakNeedle: "SyntheticPassProd99"},
+		{Name: "sd16_suffixed_ftp_pwd_v2_eq", Input: j("FTP_PW", "D_V2=SyntheticPwdV2_99"), MustRedact: true, LeakNeedle: "SyntheticPwdV2_99"},
+		{Name: "sd16_suffixed_json_api_key_prod", Input: j(`{"api_`, `key_prod": "SyntheticJsonApiProd99"}`), MustRedact: true, LeakNeedle: "SyntheticJsonApiProd99"},
+		{Name: "sd16_suffixed_json_token_v2", Input: j(`{"tok`, `en_v2": "SyntheticJsonTokV2_99"}`), MustRedact: true, LeakNeedle: "SyntheticJsonTokV2_99"},
+		{Name: "sd16_suffixed_json_secret_2026", Input: j(`{"sec`, `ret_2026": "SyntheticJsonSec2026"}`), MustRedact: true, LeakNeedle: "SyntheticJsonSec2026"},
+		{Name: "sd16_prose_must_pass_eq", Input: j("must-pa", "ss=SyntheticMustPass99"), MustRedact: true, LeakNeedle: "SyntheticMustPass99"},
+		{Name: "sd16_prose_must_pass_quoted", Input: j("must-pa", `ss: "SyntheticQuotedMustPass99"`), MustRedact: true, LeakNeedle: "SyntheticQuotedMustPass99"},
+		{Name: "sd16_prose_must_pass_trailing_secret", Input: j("// Must-pa", "ss: ", "db_pa", "ss: SyntheticTrailingPass99"), MustRedact: true, LeakNeedle: "SyntheticTrailingPass99"},
+		{Name: "sd16_tokens_in_non_numeric", Input: j("tok", "ens_in=SyntheticNotCount99"), MustRedact: true, LeakNeedle: "SyntheticNotCount99"},
+		{Name: "sd16_tokens_in_quoted", Input: j("tok", `ens_in="245000"`), MustRedact: true, LeakNeedle: "245000"},
+		{Name: "sd16_token_count_leading_zero", Input: j("tok", "en_count=012345"), MustRedact: true, LeakNeedle: "012345"},
+		{Name: "sd16_token_count_ten_digits", Input: j("tok", "en_count=1234567890"), MustRedact: true, LeakNeedle: "1234567890"},
+		{Name: "sd16_api_est_tokens", Input: j("api_est_tok", "ens=123456"), MustRedact: true, LeakNeedle: "123456"},
+		{Name: "sd16_flag_est_tokens", Input: j("--est_tok", "ens 123456"), MustRedact: true, LeakNeedle: "123456"},
 
 		// Benign near-misses (MUST NOT be redacted by either Go or Python)
+		{Name: "benign_sd16_prose_must_pass", Input: j("// Must-pa", "ss: canonical install still works."), MustRedact: false},
+		{Name: "benign_sd16_prose_must_pass_underscore", Input: j("// must_pa", "ss: all golden vectors stay green"), MustRedact: false},
+		{Name: "benign_sd16_prose_fast_pass", Input: j("// fast-pa", "ss: skips slow integration checks"), MustRedact: false},
+		{Name: "benign_sd16_prose_smoke_pass", Input: j("// smoke-pa", "ss: verifies basic wiring"), MustRedact: false},
+		{Name: "benign_sd16_prose_bypass", Input: j("by", "pa", "ss=true"), MustRedact: false},
+		{Name: "benign_sd16_prose_compass", Input: j("com", "pa", "ss: enabled"), MustRedact: false},
+		{Name: "benign_sd16_prose_surpass", Input: j("sur", "pa", "ss=1000"), MustRedact: false},
+		{Name: "benign_sd16_tokens_in_eq", Input: j("tok", "ens_in=245000"), MustRedact: false},
+		{Name: "benign_sd16_tokens_out_colon", Input: j("tok", "ens_out: 128500"), MustRedact: false},
+		{Name: "benign_sd16_token_count_eq", Input: j("tok", "en_count=42000"), MustRedact: false},
+		{Name: "benign_sd16_token_count_colon", Input: j("tok", "en_count: 42000"), MustRedact: false},
+		{Name: "benign_sd16_token_budget_json", Input: j(`{"tok`, `en_budget": 200000}`), MustRedact: false},
+		{Name: "benign_sd16_tokens_in_json", Input: j(`{"tok`, `ens_in": 245000}`), MustRedact: false},
+		{Name: "benign_sd16_est_tokens_eq", Input: j("EstTok", "ens=300000"), MustRedact: false},
+		{Name: "benign_sd16_input_tokens_colon", Input: j("input_tok", "ens: 245000"), MustRedact: false},
+		{Name: "benign_sd16_cache_read_tokens", Input: j("cache_read_tok", "ens=180000"), MustRedact: false},
+		{Name: "benign_sd16_mean_token_efficiency_json", Input: j(`{"A.mean_`, "tok", `en_efficiency": 4.8630137}`), MustRedact: false},
+		{Name: "benign_sd16_mean_token_efficiency_eq", Input: j("mean_", "tok", "en_efficiency=4.8630137"), MustRedact: false},
+		{Name: "benign_sd16_mean_token_efficiency_sci", Input: j("mean-", "tok", "en-efficiency: 1.25e-05"), MustRedact: false},
 		{Name: "benign_slack_short", Input: "xoxb-short", MustRedact: false},
 		{Name: "benign_slack_unknown_prefix", Input: "xoxz-1234567890123456", MustRedact: false},
 		{Name: "benign_slack_prose", Input: "the xoxb prefix identifies Slack bot tokens", MustRedact: false},
@@ -3498,6 +3540,11 @@ sensitive_dict = {
     "SharedAccess" + "Key": "val_shared_4",
     "storage_" + "key": "val_stor_5",
     "AZURE_STORAGE_" + "KEY": "val_azstor_6",
+    "db_pa" + "ss": "val_db_pass_7",
+    "ftp_pw" + "d": "val_ftp_pwd_8",
+    "api_" + "key_prod": "val_api_prod_9",
+    "tok" + "en_v2": "val_tok_v2_10",
+    "sec" + "ret_2026": "val_sec_2026_11",
     "cook" + "ie": "sid=abc123",
     "set-cook" + "ie": "sid=xyz789",
     "creden" + "tials": "cred_val_3",
@@ -3511,6 +3558,25 @@ for k in sensitive_dict:
     want = sensitive_dict[k] if k in ("safe_key", "storage_key_name", "account_name") else "[REDACTED]"
     if redacted_dict.get(k) != want:
         raise AssertionError(f"redact_value({k!r}) = {redacted_dict.get(k)!r}, want {want!r}")
+
+# SD16: redact_value preserves numeric token-count metrics while redacting string/API/overlong values.
+metric_dict = {
+    "tok" + "ens_in": 245000,
+    "tok" + "en_count": 42000,
+    "input_tok" + "ens": 180000,
+    "mean_" + "tok" + "en_efficiency": 4.8630137,
+    "api_" + "key_prod": "SyntheticDictKey99",
+    "api_est_tok" + "ens": 123456,
+}
+redacted_metrics = wf.redact_value(metric_dict)
+for k in ("tok" + "ens_in", "tok" + "en_count", "input_tok" + "ens", "mean_" + "tok" + "en_efficiency"):
+    if redacted_metrics.get(k) != metric_dict[k]:
+        raise AssertionError(f"redact_value over-redacted metric {k!r}: got {redacted_metrics.get(k)!r}")
+for k in ("api_" + "key_prod", "api_est_tok" + "ens"):
+    if redacted_metrics.get(k) != "[REDACTED]":
+        raise AssertionError(f"redact_value missed sensitive {k!r}: got {redacted_metrics.get(k)!r}")
+if wf.redact_value({"tok" + "ens_in": "SyntheticNotNum99"}).get("tok" + "ens_in") != "[REDACTED]":
+    raise AssertionError("redact_value missed string value under tokens_in")
 
 # Python-specific benign near-misses & idempotency preservation checks.
 py_benign = [
@@ -3881,6 +3947,36 @@ assert body not in red_esc and end_marker not in red_esc, f"escaped orphan PEM l
 cert = "-----BEG" + "IN CERTIFICATE-----\n" + body + "\n-----E" + "ND CERTIFICATE-----"
 red_cert = mod.redact_text(cert)
 assert red_cert == cert, f"complete CERTIFICATE block unexpectedly altered: {red_cert!r}"
+
+# 4. SD16: NUL-interleaved bare pass / suffixed keys, iterative scan after benign prose/metrics, and ReDoS guard.
+import time
+nul_cred = "D\x00B_PA" + "SS=SyntheticNulPass99"
+red_nul_cred = mod.redact_text(nul_cred)
+assert "SyntheticNulPass99" not in red_nul_cred and "[REDACTED]" in red_nul_cred, f"NUL bare pass leaked: {red_nul_cred!r}"
+nul_key = "API_\x00" + "KEY_PROD=SyntheticNulProdKey99"
+red_nul_key = mod.redact_text(nul_key)
+assert "SyntheticNulProdKey99" not in red_nul_key and "[REDACTED]" in red_nul_key, f"NUL suffixed key leaked: {red_nul_key!r}"
+
+mixed_prose = "// Must-pa" + "ss: db_pa" + "ss: SyntheticAfterProse99"
+red_mixed_prose = mod.redact_text(mixed_prose)
+assert red_mixed_prose.startswith("// Must-pa" + "ss: ") and "SyntheticAfterProse99" not in red_mixed_prose, f"prose+secret scan failed: {red_mixed_prose!r}"
+
+mixed_metric = "tok" + "ens_in=245000 api_" + "key_prod=SyntheticAfterMetric99"
+red_mixed_metric = mod.redact_text(mixed_metric)
+assert red_mixed_metric.startswith("tok" + "ens_in=245000 ") and "SyntheticAfterMetric99" not in red_mixed_metric, f"metric+secret scan failed: {red_mixed_metric!r}"
+
+spaced_json = '{"api ' + 'key prod": "SyntheticSpacedJsonKey99"}'
+red_spaced = mod.redact_text(spaced_json)
+assert "SyntheticSpacedJsonKey99" not in red_spaced and "[REDACTED]" in red_spaced, f"spaced JSON suffixed key leaked: {red_spaced!r}"
+
+for label, adv in (
+    ("long_assign_prefix", "a_" * 5000 + "tok" + "en" + "_b" * 5000),
+    ("long_assign_no_val", "db_" + "pass_" + "x" * 20000 + " "),
+):
+    t0 = time.monotonic()
+    assert mod.redact_text(adv) == adv, f"adversarial benign string {label} was modified"
+    dt = time.monotonic() - t0
+    assert dt < 0.5, f"assign regex backtracking too slow on {label}: {dt:.3f}s"
 `
 	if out, err := exec.Command(pyBin, "-B", "-c", pyCheck, filepath.Join("workflows", "fyr_wf_redact.py")).CombinedOutput(); err != nil {
 		t.Fatalf("fyr_wf_redact review hardening check failed: %v\n%s", err, out)

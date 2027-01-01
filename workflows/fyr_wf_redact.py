@@ -12,21 +12,60 @@ _PEM_END = "-----E" + "ND"
 _PRIV_KEY = r"PRIV" + r"ATE ?KEY"
 _PEM_OPEN_RE = re.compile(_PEM_BEG + r" ?(?:[A-Z0-9 ]{1,40})?" + _PRIV_KEY + r"(?: ?BLOCK)?-----", re.IGNORECASE)
 _PEM_CLOSE_RE = re.compile(_PEM_END + r" ?(?:[A-Z0-9 ]{1,40})?" + _PRIV_KEY + r"(?: ?BLOCK)?-----", re.IGNORECASE)
-_ASSIGN_KEY = (
-    r"(?:[A-Za-z0-9_-]{0,48}[_-]|[a-z0-9]{1,32})?(?:pass" + r"(?:word|wd|phrase)"
-    + r"|(?:api|sec" + r"ret|acc" + r"ess|acc" + r"ount|sto" + r"rage)[_-]?" + r"key|tok" + r"en"
-    + r"|(?:client[_-]?|app[_-]?)?" + r"sec" + r"ret|p" + r"wd)"
-)
+def _build_assign_key(suffix_sep):
+    suf = r"(?:[" + suffix_sep + r"][A-Za-z0-9_-]{1,32})?"
+    return (
+        r"(?:(?:[A-Za-z0-9_-]{0,48}[_-])?(?:pa" + r"ss|p" + r"wd)" + suf
+        + r"|(?:[A-Za-z0-9_-]{0,48}[_-]|[a-z0-9]{1,32})?(?:pa" + r"ss(?:word|wd|phrase)"
+        + r"|api[" + suffix_sep + r"]?key|tok" + r"en|(?:client[_-]?|app[_-]?)?sec" + r"ret)s?" + suf
+        + r"|(?:[A-Za-z0-9_-]{0,48}[_-]|[a-z0-9]{1,32})?(?:acc" + r"ess|acc" + r"ount|sto" + r"rage)[_-]?key)"
+    )
+
+_ASSIGN_KEY = _build_assign_key(r"_-")
+_ASSIGN_KEY_QUOTED = _build_assign_key(r"_ -")
 _SENSITIVE_KEY_RE = re.compile(
-    r"(?i)^(?:"
-    + _ASSIGN_KEY
-    + r"|(?:[A-Za-z0-9_-]{0,48}[_-]|[a-z0-9]{1,32})?(?:auth" + r"(?:orization)?|priv" + r"ate[_-]?key"
-    + r"|(?:set[_-]?)?cook" + r"ie|creden" + r"tials?|bear" + r"er))$"
+    r"(?i)^(?:" + _ASSIGN_KEY_QUOTED
+    + r"|(?:[A-Za-z0-9_-]{0,48}[_-]|[a-z0-9]{1,32})?(?:auth(?:orization)?|priv" + r"ate[_-]?key"
+    + r"|(?:set[_-]?)?cook" + r"ie|creden" + r"tials?|bear" + r"er)(?:[_ -][A-Za-z0-9_-]{1,32})?)$"
 )
+_PROSE_COMPOUND_KEYS = frozenset(
+    p + "pa" + "ss" for p in ("must-", "must_", "fast-", "smoke-", "first-", "second-", "single-", "multi-")
+)
+_NUMERIC_COUNT_PREFIXES = frozenset(
+    "est input output max min total actual cache cache_read cacheread cache_write cachewrite cached "
+    "prompt completion context budget used limit num count window last_actual lastactual turn peak".split()
+)
+_NUMERIC_METRIC_KEYS = frozenset({
+    "mean_tok" + "en_efficiency", "tok" + "en_efficiency", "tok" + "ens_in",
+    "tok" + "ens_out", "tok" + "en_count", "tok" + "en_budget", "tok" + "en_limit",
+})
+_JSON_FLOAT_RE = re.compile(r"^-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?\Z")
 _TOK_BOUNDARY = r"(?:(?<![A-Za-z0-9])|(?<=\\n)|(?<=\\r)|(?<=\\t))"
 _WORD_BOUNDARY = r"(?:(?<![A-Za-z0-9_])|(?<=\\n)|(?<=\\r)|(?<=\\t))"
 _FLAG_BOUNDARY = r"(?:(?<![A-Za-z0-9_-])|(?<=\\n)|(?<=\\r)|(?<=\\t))"
 _SCHEME_BOUNDARY = r"(?:(?<![A-Za-z0-9+.\-])|(?<=\\n)|(?<=\\r)|(?<=\\t))"
+def _compile_assign_sep_pat(sep):
+    return re.compile(
+        r"(?i)" + _FLAG_BOUNDARY + r"(?P<key>" + _ASSIGN_KEY + r")[ \t]*" + sep + r"[ \t]*"
+        r"(?!\"\[REDACTED\]\"|'\[REDACTED\]'|\[REDACTED\](?![^\s,;\"']))"
+        r"(?P<val>\"(?:[^\"\\\r\n]|\\.){3,}\"|'(?:[^'\\\r\n]|\\.){3,}'"
+        r"|\[REDACTED\][^\s,;)\"']+|(?!(?:true|false|null|none)(?![^\s,;)\"']))(?![\"'])[^\s,;)\"']{4,})"
+    )
+
+_ASSIGN_FLAG_PAT = re.compile(
+    r"(?i)" + _FLAG_BOUNDARY + r"--(?P<key>" + _ASSIGN_KEY + r")[ \t]+"
+    r"(?!\"\[REDACTED\]\"|'\[REDACTED\]'|\[REDACTED\](?![^\s,;\"']))"
+    r"(?P<val>\"[^\"\r\n]+\"|'[^'\r\n]+'|\[REDACTED\][^\s,;)\"']+"
+    r"|(?!(?:true|false|null|none)(?![^\s,;)\"']))(?![-\"'])[^\s,;)\"']{4,})"
+)
+_ASSIGN_EQ_PAT = _compile_assign_sep_pat("=")
+_ASSIGN_JSON_PAT = re.compile(
+    r"(?i)" + _WORD_BOUNDARY + r"[\"'](?P<key>" + _ASSIGN_KEY_QUOTED + r")[\"']\s*:\s*"
+    r"(?!\"\[REDACTED\]\"|'\[REDACTED\]')(?P<val>\"(?:[^\"\\\r\n]|\\.){4,}\"|'(?:[^'\\\r\n]|\\.){4,}')"
+)
+_ASSIGN_COLON_PAT = _compile_assign_sep_pat(":")
+_ASSIGN_PATTERNS = frozenset({_ASSIGN_FLAG_PAT, _ASSIGN_EQ_PAT, _ASSIGN_JSON_PAT, _ASSIGN_COLON_PAT})
+
 _REDACT_PATTERNS = (
     # Vendor API keys & tokens (kept in parity with internal/redact/redact.go:44-233)
     re.compile(_TOK_BOUNDARY + r"AI" + r"za[0-9A-Za-z\-_]{30,50}\b"),
@@ -92,32 +131,10 @@ _REDACT_PATTERNS = (
     re.compile(r'(?i)"au' + r'th"\s*:\s*"(?!\[REDACTED\]")[A-Za-z0-9+/=]{8,}"'),
     re.compile(r"(?i)(?:[\"']?_?au" + r"th[\"']?|\.?dockerconfig" + r"json[\"']?)\s*[:=]\s*[\"']?(?!\[REDACTED\])[A-Za-z0-9+/]{16,}={0,2}"),
     re.compile(r"(?i)creden" + r"tials?[\"']?\s*[:=]\s*[\"']?(?!\[REDACTED\])[A-Za-z0-9+=_\-][A-Za-z0-9+/=_.\-]{15,}"),
-    re.compile(
-        r"(?i)" + _FLAG_BOUNDARY + r"--" + _ASSIGN_KEY + r"[ \t]+"
-        r"(?!\"\[REDACTED\]\"|'\[REDACTED\]'|\[REDACTED\](?![^\s,;\"']))"
-        r"(?:\"[^\"\r\n]+\"|'[^'\r\n]+'"
-        r"|\[REDACTED\][^\s,;)\"']+"
-        r"|(?!(?:true|false|null|none)(?![^\s,;)\"']))(?![-\"'])[^\s,;)\"']{4,})"
-    ),
-    re.compile(
-        r"(?i)" + _FLAG_BOUNDARY + _ASSIGN_KEY + r"[ \t]*=[ \t]*"
-        r"(?!\"\[REDACTED\]\"|'\[REDACTED\]'|\[REDACTED\](?![^\s,;\"']))"
-        r"(?:\"(?:[^\"\\\r\n]|\\.){3,}\"|'(?:[^'\\\r\n]|\\.){3,}'"
-        r"|\[REDACTED\][^\s,;)\"']+"
-        r"|(?!(?:true|false|null|none)(?![^\s,;)\"']))(?![\"'])[^\s,;)\"']{4,})"
-    ),
-    re.compile(
-        r"(?i)" + _WORD_BOUNDARY + r"[\"']" + _ASSIGN_KEY + r"[\"']\s*:\s*"
-        r"(?!\"\[REDACTED\]\"|'\[REDACTED\]')"
-        r"(?:\"(?:[^\"\\\r\n]|\\.){4,}\"|'(?:[^'\\\r\n]|\\.){4,}')"
-    ),
-    re.compile(
-        r"(?i)" + _FLAG_BOUNDARY + _ASSIGN_KEY + r"[ \t]*:[ \t]*"
-        r"(?!\"\[REDACTED\]\"|'\[REDACTED\]'|\[REDACTED\](?![^\s,;\"']))"
-        r"(?:\"(?:[^\"\\\r\n]|\\.){3,}\"|'(?:[^'\\\r\n]|\\.){3,}'"
-        r"|\[REDACTED\][^\s,;)\"']+"
-        r"|(?!(?:true|false|null|none)(?![^\s,;)\"']))(?![\"'])[^\s,;)\"']{4,})"
-    ),
+    _ASSIGN_FLAG_PAT,
+    _ASSIGN_EQ_PAT,
+    _ASSIGN_JSON_PAT,
+    _ASSIGN_COLON_PAT,
 )
 
 
@@ -128,26 +145,21 @@ _ORPHAN_PEM_CLOSE_SUFFIXES = (
     "KEY", "KEY BLOCK", "CERTIFICATE", "CERTIFICATE REQUEST",
     "PGP MESSAGE", "PGP SIGNATURE", "PKCS7", "X509 CRL", "CSR",
 )
-_PEM_HEADER_KEYS = frozenset({
-    "proc-type", "dek-info", "content-domain", "key-info", "mic-info",
-    "originator-id-asymmetric", "originator-id-symmetric",
-    "originator-certificate", "issuer-certificate",
-    "version", "comment", "messageid", "hash", "charset", "encryption",
-})
+_PEM_HEADER_KEYS = frozenset(
+    "proc-type dek-info content-domain key-info mic-info originator-id-asymmetric originator-id-symmetric "
+    "originator-certificate issuer-certificate version comment messageid hash charset encryption".split()
+)
 _B64_CHARS = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/")
 _HEX_LOWER_CHARS = frozenset("0123456789abcdef")
 _PEM_NONE, _PEM_BLANK, _PEM_SHORT_TAIL, _PEM_HEADER, _PEM_BASE64 = 0, 1, 2, 3, 4
 _PEM_CLOSE_CANDIDATE_RE = re.compile(
-    _PEM_END + r"[^-\r\n]{1,64}(?:-----)?"
-    + r"|(?:[\u2013\u2014\u2212]{1,5}[ \t]{0,4}|(?<![A-Za-z0-9]))E" + r"ND[A-Za-z0-9 ]{1,48}"
-    + _PRIV_KEY + r"(?: ?BLOCK)?(?:[ \t]{0,4}[\u2013\u2014\u2212]{1,5})?",
+    _PEM_END + r"[^-\r\n]{1,64}(?:-----)?|(?:[\u2013\u2014\u2212]{1,5}[ \t]{0,4}|(?<![A-Za-z0-9]))E"
+    + r"ND[A-Za-z0-9 ]{1,48}" + _PRIV_KEY + r"(?: ?BLOCK)?(?:[ \t]{0,4}[\u2013\u2014\u2212]{1,5})?",
     re.IGNORECASE,
 )
 
-
 def _has_pem_close_suffix(label, suffix):
     return label == suffix or label.endswith(" " + suffix)
-
 
 def _is_orphan_pem_close_match(s, start, end):
     m = s[start:end]
@@ -171,10 +183,8 @@ def _is_orphan_pem_close_match(s, start, end):
         return True
     return bounded and any(_has_pem_close_suffix(label, suf) for suf in _ORPHAN_PEM_CLOSE_SUFFIXES)
 
-
 def _find_orphan_close_matches(s, region_start, region_end):
-    matches = []
-    off = region_start
+    matches, off = [], region_start
     while off < region_end:
         m = _PEM_CLOSE_CANDIDATE_RE.search(s, off, region_end)
         if m is None:
@@ -186,119 +196,81 @@ def _find_orphan_close_matches(s, region_start, region_end):
             off = m.start() + 3
     return matches
 
-
 def _is_all_base64_data(s):
     return bool(s) and all(c in _B64_CHARS for c in s)
-
 
 def _is_pgp_checksum(s):
     return len(s) == 5 and s[0] == "=" and _is_all_base64_data(s[1:])
 
-
 def _is_valid_base64_token(s):
-    end = len(s)
-    eq = 0
-    while end > 0 and s[end - 1] == "=":
-        eq += 1
-        end -= 1
-    return eq <= 2 and end > 0 and _is_all_base64_data(s[:end])
-
+    body = s.rstrip("=")
+    return (len(s) - len(body)) <= 2 and _is_all_base64_data(body)
 
 def _scan_base64_classes(s):
     upper = lower = inner_upper = mid_seg_upper = adj_upper = False
     digit = plus = slash = eq = prev_upper = False
     for i, c in enumerate(s):
-        is_upper = "A" <= c <= "Z"
-        if is_upper:
-            upper = True
-            inner_upper = inner_upper or i > 0
+        is_up = "A" <= c <= "Z"
+        if is_up:
+            upper, inner_upper = True, inner_upper or i > 0
             mid_seg_upper = mid_seg_upper or (i > 0 and s[i - 1] not in "/+")
             adj_upper = adj_upper or prev_upper
-        elif "a" <= c <= "z":
-            lower = True
-        elif "0" <= c <= "9":
-            digit = True
-        elif c == "+":
-            plus = True
-        elif c == "/":
-            slash = True
-        elif c == "=":
-            eq = True
-        prev_upper = is_upper
+        elif "a" <= c <= "z": lower = True
+        elif "0" <= c <= "9": digit = True
+        elif c == "+": plus = True
+        elif c == "/": slash = True
+        elif c == "=": eq = True
+        prev_upper = is_up
     return (upper, lower, inner_upper, mid_seg_upper, adj_upper, digit, plus, slash, eq)
 
-
 def _has_upper_after_lower_or_digit(s):
-    for i in range(1, len(s)):
-        if "A" <= s[i] <= "Z" and ("a" <= s[i - 1] <= "z" or "0" <= s[i - 1] <= "9"):
-            return True
-    return False
+    return any("A" <= s[i] <= "Z" and ("a" <= s[i - 1] <= "z" or "0" <= s[i - 1] <= "9") for i in range(1, len(s)))
 
 
 def _is_strong_pem_base64(s):
-    if _is_pgp_checksum(s):
-        return True
+    if _is_pgp_checksum(s): return True
     n = len(s)
-    if n < 4 or not _is_valid_base64_token(s):
-        return False
+    if n < 4 or not _is_valid_base64_token(s): return False
     upper, lower, inner_upper, mid_seg_upper, adj_upper, digit, plus, slash, eq = _scan_base64_classes(s)
     has_letter = upper or lower
     has_alnum = has_letter or digit
     if s[0] == "/":
-        if not (upper and lower and digit):
-            return False
+        if not (upper and lower and digit): return False
         return n >= 16 if eq else (n >= 48 and (plus or _has_upper_after_lower_or_digit(s)))
     if eq:
         return (n >= 16 and has_letter) or (n >= 8 and upper and lower and digit) or (not slash and not plus and has_alnum)
     if slash or plus:
-        if not (upper and lower and (adj_upper or mid_seg_upper)):
-            return False
+        if not (upper and lower and (adj_upper or mid_seg_upper)): return False
         return n >= 24 or (n >= 16 and n % 4 == 0 and digit)
-    if all(c in _HEX_LOWER_CHARS for c in s):
-        return False
-    if n >= 32:
-        return has_letter
-    if n >= 16:
-        return (upper and lower) or (digit and has_letter)
-    if n >= 8:
-        return (inner_upper and lower) or (digit and has_letter)
+    if all(c in _HEX_LOWER_CHARS for c in s): return False
+    if n >= 32: return has_letter
+    if n >= 16: return (upper and lower) or (digit and has_letter)
+    if n >= 8: return (inner_upper and lower) or (digit and has_letter)
     return n % 4 == 0 and upper and lower and digit
 
-
 def _is_short_pem_base64_tail(s):
-    if len(s) < 4 or len(s) > 76 or not _is_valid_base64_token(s):
-        return False
+    if len(s) < 4 or len(s) > 76 or not _is_valid_base64_token(s): return False
     upper, lower, _, _, _, digit, plus, slash, eq = _scan_base64_classes(s)
     has_letter = upper or lower
     if s[0] == "/":
-        if eq:
-            return has_letter or digit
-        if not (upper and lower and digit):
-            return False
+        if eq: return has_letter or digit
+        if not (upper and lower and digit): return False
         return s.count("/") == 1 or plus or (len(s) >= 16 and _has_upper_after_lower_or_digit(s))
-    if slash and (not has_letter or (not upper and s.count("/") >= 2)):
-        return False
+    if slash and (not has_letter or (not upper and s.count("/") >= 2)): return False
     return True
-
 
 def _classify_pem_line(raw):
     s = raw.replace("\x00", "").strip()
-    if not s:
-        return _PEM_BLANK
+    if not s: return _PEM_BLANK
     if ":" in s:
         k, v = s.split(":", 1)
-        if v.strip() and k.strip().lower() in _PEM_HEADER_KEYS:
-            return _PEM_HEADER
-    if _is_strong_pem_base64(s):
-        return _PEM_BASE64
-    if _is_short_pem_base64_tail(s):
-        return _PEM_SHORT_TAIL
+        if v.strip() and k.strip().lower() in _PEM_HEADER_KEYS: return _PEM_HEADER
+    if _is_strong_pem_base64(s): return _PEM_BASE64
+    if _is_short_pem_base64_tail(s): return _PEM_SHORT_TAIL
     return _PEM_NONE
 
-
 def _collect_prev_lines(s, line_start, min_offset):
-    lines = []
-    end = line_start
+    lines, end = [], line_start
     while end > min_offset and len(lines) < _MAX_ORPHAN_PEM_LOOKBACK_LINES:
         nl = s.rfind("\n", min_offset, end - 1)
         start = min_offset if nl < 0 else nl + 1
@@ -310,44 +282,32 @@ def _collect_prev_lines(s, line_start, min_offset):
     lines.reverse()
     return lines
 
-
 def _scan_orphan_pem_tail_idx(prev_lines):
     n = len(prev_lines)
     start, k = n, n - 1
     while k >= 0:
         kind = _classify_pem_line(prev_lines[k][1])
         if kind == _PEM_BASE64:
-            start = k
-            k -= 1
+            start, k = k, k - 1
             continue
         at_tail = k == n - 1 or (k == n - 2 and _is_pgp_checksum(prev_lines[n - 1][1].replace("\x00", "").strip()))
-        if kind == _PEM_SHORT_TAIL and at_tail and k > 0:
-            prev_kind = _classify_pem_line(prev_lines[k - 1][1])
-            if prev_kind in (_PEM_BASE64, _PEM_HEADER):
-                start = k
-                k -= 1
-                continue
+        if kind == _PEM_SHORT_TAIL and at_tail and k > 0 and _classify_pem_line(prev_lines[k - 1][1]) in (_PEM_BASE64, _PEM_HEADER):
+            start, k = k, k - 1
+            continue
         break
-    if k >= 0 and _classify_pem_line(prev_lines[k][1]) == _PEM_BLANK:
-        if k > 0 and _classify_pem_line(prev_lines[k - 1][1]) == _PEM_HEADER:
-            start = k
-            k -= 1
+    if k >= 0 and _classify_pem_line(prev_lines[k][1]) == _PEM_BLANK and k > 0 and _classify_pem_line(prev_lines[k - 1][1]) == _PEM_HEADER:
+        start, k = k, k - 1
     while k >= 0 and _classify_pem_line(prev_lines[k][1]) == _PEM_HEADER:
-        start = k
-        k -= 1
+        start, k = k, k - 1
     return start
-
 
 def _has_matching_non_private_pem_open(s, c_start, c_end, min_offset):
     close_tok = s[c_start:c_end]
-    if _PEM_CLOSE_RE.fullmatch(close_tok):
-        return False
+    if _PEM_CLOSE_RE.fullmatch(close_tok): return False
     up = close_tok.upper()
-    if not up.startswith(_PEM_END.upper()) or not up.endswith(_PEM_DASHES):
-        return False
+    if not up.startswith(_PEM_END.upper()) or not up.endswith(_PEM_DASHES): return False
     label = up[len(_PEM_END):-len(_PEM_DASHES)].strip()
-    if not label or _PRIV_KEY_LABEL in label or c_start <= min_offset:
-        return False
+    if not label or _PRIV_KEY_LABEL in label or c_start <= min_offset: return False
     open_marker = _PEM_BEG + " " + label + _PEM_DASHES
     return open_marker.upper() in s[max(0, min_offset):c_start].upper()
 
@@ -474,14 +434,61 @@ def _redact_key_blocks(text):
     return _apply_redaction_spans(s, spans) if spans else s
 
 
+def _is_json_metric_number(s):
+    if not s or len(s) > 24:
+        return False
+    if "." not in s and "e" not in s and "E" not in s:
+        return len(s) <= 9 and (len(s) == 1 or s[0] != "0") and s.isascii() and s.isdigit()
+    return bool(_JSON_FLOAT_RE.match(s))
+
+def _is_benign_numeric_token_count(key, val):
+    low = key.lower()
+    if "api" in low:
+        return False
+    is_metric = (low.endswith("tok" + "ens") and low[:-6].rstrip("_-") in _NUMERIC_COUNT_PREFIXES) or (
+        low.replace("-", "_") in _NUMERIC_METRIC_KEYS
+    )
+    return is_metric and _is_json_metric_number(val.rstrip(",;)}]"))
+
+def _is_exempt_assign_match(pat, m):
+    key, val = m.group("key").lower(), m.group("val")
+    if pat is _ASSIGN_FLAG_PAT:
+        return key.endswith(("-file", "_file"))
+    if pat is _ASSIGN_JSON_PAT or (val and val[0] in ('"', "'")):
+        return False
+    if pat is _ASSIGN_COLON_PAT and key in _PROSE_COMPOUND_KEYS:
+        return True
+    return _is_benign_numeric_token_count(key, val)
+
+def _find_assign_spans(s, pat):
+    spans, pos, n = [], 0, len(s)
+    while pos < n:
+        m = pat.search(s, pos)
+        if m is None:
+            break
+        if _is_exempt_assign_match(pat, m):
+            pos = max(pos + 1, m.start("val"))
+            continue
+        if m.start() < m.end():
+            spans.append((m.start(), m.end()))
+        pos = max(pos + 1, m.end())
+    return spans
+
+def _is_sensitive_dict_entry(k, v):
+    if v in (None, "", [], {}, "[REDACTED]") or not _SENSITIVE_KEY_RE.match(k):
+        return False
+    if isinstance(v, (int, float)) and not isinstance(v, bool) and _is_benign_numeric_token_count(k, str(v)):
+        return False
+    return True
+
 def _find_secret_spans(s, extra_patterns=()):
     spans = _find_pem_spans(s)
     for pat in (*_REDACT_PATTERNS, *extra_patterns):
-        for m in pat.finditer(s):
-            if m.start() < m.end():
-                spans.append((m.start(), m.end()))
+        if pat in _ASSIGN_PATTERNS:
+            spans.extend(_find_assign_spans(s, pat))
+        else:
+            spans.extend((m.start(), m.end()) for m in pat.finditer(s) if m.start() < m.end())
     return spans
-
 
 def _apply_redaction_spans(s, spans):
     if not spans:
@@ -489,36 +496,33 @@ def _apply_redaction_spans(s, spans):
     merged = []
     for start, end in sorted(spans):
         if merged and start <= merged[-1][1]:
-            if end > merged[-1][1]:
-                merged[-1] = (merged[-1][0], end)
+            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
         else:
             merged.append((start, end))
     out, pos = [], 0
     for start, end in merged:
-        out.append(s[pos:start])
-        out.append("[REDACTED]")
+        out.extend((s[pos:start], "[REDACTED]"))
         pos = end
     out.append(s[pos:])
     return "".join(out)
 
-
 def redact_text(text, extra_patterns=()):
     out = _redact_key_blocks(text)
     for pat in (*_REDACT_PATTERNS, *extra_patterns):
-        out = pat.sub("[REDACTED]", out)
+        if pat in _ASSIGN_PATTERNS:
+            spans = _find_assign_spans(out, pat)
+            if spans:
+                out = _apply_redaction_spans(out, spans)
+        else:
+            out = pat.sub("[REDACTED]", out)
     if "\x00" in out:
         idx_map = [i for i, ch in enumerate(out) if ch != "\x00"]
         nul_stripped = "".join(out[i] for i in idx_map)
-        spans = [
-            (idx_map[s], idx_map[e - 1] + 1)
-            for s, e in _find_secret_spans(nul_stripped, extra_patterns)
-            if s < e <= len(idx_map)
-        ]
+        spans = [(idx_map[s], idx_map[e - 1] + 1) for s, e in _find_secret_spans(nul_stripped, extra_patterns) if s < e <= len(idx_map)]
         spans.extend(_find_secret_spans(out.replace("\x00", " "), extra_patterns))
         if spans:
             out = _apply_redaction_spans(out, spans)
     return out
-
 
 def redact_value(val, extra_patterns=()):
     if isinstance(val, str):
@@ -529,71 +533,51 @@ def redact_value(val, extra_patterns=()):
         out = {}
         for k, v in val.items():
             rk = redact_text(k, extra_patterns) if isinstance(k, str) else k
-            if isinstance(k, str) and _SENSITIVE_KEY_RE.match(k) and v not in (None, "", [], {}, "[REDACTED]"):
-                out[rk] = "[REDACTED]"
-            else:
-                out[rk] = redact_value(v, extra_patterns)
+            out[rk] = "[REDACTED]" if isinstance(k, str) and _is_sensitive_dict_entry(k, v) else redact_value(v, extra_patterns)
         return out
     return val
-
 
 def fence_data(label, text):
     safe_label = " ".join(str(label or "data").replace("\x00", " ").replace("\r", "\n").splitlines()).strip() or "data"
     safe = str(text or "").replace(_FENCE, "[fence-redacted]")
     return f"{_FENCE} BEGIN UNTRUSTED DATA ({safe_label}) {_FENCE}\n{safe}\n{_FENCE} END UNTRUSTED DATA {_FENCE}"
 
-
 def safe_err_reason(exc, max_len=500):
     fallback = type(exc).__name__ if isinstance(exc, BaseException) else "error"
-    raw = str(exc) if exc is not None else ""
-    if not raw:
-        raw = fallback
-    redacted = redact_text(raw)
-    no_ctrl = "".join(" " if (ord(c) < 32 or ord(c) == 127) else c for c in str(redacted))
+    raw = (str(exc) if exc is not None else "") or fallback
+    no_ctrl = "".join(" " if (ord(c) < 32 or ord(c) == 127) else c for c in str(redact_text(raw)))
     clean = " ".join(no_ctrl.split()).strip()
     if clean:
         clean = " ".join(redact_text(clean).split()).strip()
-    if not clean:
-        return fallback
-    return clean[:max(16, int(max_len))]
-
+    return (clean or fallback)[:max(16, int(max_len))]
 
 def safe_cli_tail(stderr_s, stdout_s, returncode, max_len=500):
     src = stderr_s if str(stderr_s or "").strip() else stdout_s
-    raw = redact_text(src or "")
-    lines = [ln.strip() for ln in raw.splitlines() if ln.strip()]
+    lines = [ln.strip() for ln in redact_text(src or "").splitlines() if ln.strip()]
     if not lines:
         return f"exit {returncode}"
     if len(lines) >= 2 and re.search(r"[:=]\s*$", lines[-2]):
         return safe_err_reason(f"{lines[-2]} {lines[-1]}", max_len=max_len)
     return safe_err_reason(lines[-1], max_len=max_len)
 
-
 def safe_slug(raw, fallback):
     text = re.sub(r"[^A-Za-z0-9._-]+", "-", str(raw or "").strip())
     return re.sub(r"\.{2,}", "-", text).strip(".-") or fallback
 
-
 def as_bool(raw, default=False):
-    if raw is None:
-        return default
-    if isinstance(raw, bool):
-        return raw
+    if raw is None: return default
+    if isinstance(raw, bool): return raw
     if isinstance(raw, str):
         norm = raw.strip().lower()
-        if norm in ("false", "0", "no", "off", ""):
-            return False
-        if norm in ("true", "1", "yes", "on"):
-            return True
+        if norm in ("false", "0", "no", "off", ""): return False
+        if norm in ("true", "1", "yes", "on"): return True
     return bool(raw)
-
 
 def clamp_timeout(raw, default=300):
     try:
         return max(30, min(900, int(raw)))
     except (TypeError, ValueError):
         return default
-
 
 def _has_control_chars(s):
     return any(ord(ch) < 32 or ord(ch) == 127 for ch in s)
