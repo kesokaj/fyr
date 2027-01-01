@@ -109,14 +109,14 @@ _REDACT_PATTERNS = (
         r"|[A-Za-z0-9._\-]+[ \t]+(?!\[REDACTED\](?![^\s,;\"'\]}]))(?:\[REDACTED\])?[A-Za-z0-9._\-~+/=:,]+))"
     ),
     re.compile(r"(?i)" + _WORD_BOUNDARY + r"bear" + r"er\s+(?!\[REDACTED\](?![^\s,;\"']))(?:\[REDACTED\])?[A-Za-z0-9._\-~+/]{12,}=*"),
-    re.compile(r"(?i)(?:(?:\"(?:set-)?cook" + r"ie\"|'(?:set-)?cook" + r"ie')[ \t]*:[ \t]*(?![ \t]*(?:\"(?:\[REDACTED\]|)\"|'(?:\[REDACTED\]|)'|null|\[REDACTED\])[ \t]*(?:[,\]}]|\r|\n|$))[^\r\n]+|(?:set-)?cook" + r"ie[ \t]*:[ \t]*(?![ \t]*(?:\"(?:\[REDACTED\]|)\"|'(?:\[REDACTED\]|)'|null|\[REDACTED\])[ \t]*;?[ \t]*(?:\r|\n|$))[^\r\n]+)"),
+    re.compile(r"(?i)(?:(?:\"(?:set-)?cook" + r"ie\"|'(?:set-)?cook" + r"ie')[ \t]*:[ \t]*(?![ \t])(?!(?:\"(?:\[REDACTED\]|)\"|'(?:\[REDACTED\]|)'|null|\[REDACTED\])[ \t]*(?:[,\]}]|\r|\n|$))[^\r\n]+|(?:set-)?cook" + r"ie[ \t]*:[ \t]*(?![ \t])(?!(?:\"(?:\[REDACTED\]|)\"|'(?:\[REDACTED\]|)'|null|\[REDACTED\])[ \t]*;?[ \t]*(?:\r|\n|$))[^\r\n]+)"),
     re.compile(
         r"(?i)(?:^|(?<=\s))(?:-b|--cook" + r"ie)[ =]"
         r"(?:\"(?!\[REDACTED\])[^\s\"=\r\n]+=[^\s\"\r\n][^\"\r\n]*\""
         r"|'(?!\[REDACTED\])[^\s'=\r\n]+=[^\s'\r\n][^'\r\n]*'"
         r"|[\"']?(?!\[REDACTED\])\S+=\S+)"
     ),
-    re.compile(r"(?i)document\.cook" + r"ie[ \t]*=[ \t]*(?![ \t]*(?:\"(?:\[REDACTED\]|)\"|'(?:\[REDACTED\]|)'|\[REDACTED\])[ \t]*(?:;|\r|\n|$))(?:\"(?:[^\"\\\r\n]|\\.)*(?:\"|$)|'(?:[^'\\\r\n]|\\.)*(?:'|$)|[^\r\n;\"'])+"),
+    re.compile(r"(?i)document\.cook" + r"ie[ \t]*=[ \t]*(?![ \t])(?!(?:\"(?:\[REDACTED\]|)\"|'(?:\[REDACTED\]|)'|`(?:\[REDACTED\]|)`|\[REDACTED\])[ \t]*(?:;|\r|\n|$))(?:\"(?:[^\"\\\r\n]|\\.)*(?:\"|(?=[\r\n])|$)|'(?:[^'\\\r\n]|\\.)*(?:'|(?=[\r\n])|$)|`(?:[^`\\\r\n]|\\.)*(?:`|(?=[\r\n])|$)|[^\r\n;\"'`])+"),
     re.compile(_TOK_BOUNDARY + r"ey" + r"J[A-Za-z0-9_\-]{8,}\.(?:[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]*|[A-Za-z0-9_\-]*\.[A-Za-z0-9_\-]{8,})"),
     re.compile(_SCHEME_BOUNDARY + r"[A-Za-z][A-Za-z0-9+.\-]{0,31}:" + r"//[^/\s:@\"'<>]*:(?!\[REDACTED\]@)[^/\s@\"'<>]+@"),
     re.compile(_SCHEME_BOUNDARY + r"[A-Za-z][A-Za-z0-9+.\-]{0,31}:" + r"//(?!\[REDACTED\]@)[^/\s:@\"'<>]{16,}:?@"),
@@ -441,19 +441,17 @@ def _is_json_metric_number(s):
 
 def _is_benign_numeric_token_count(key, val):
     low = key.lower()
-    if "api" in low:
-        return False
-    is_metric = (low.endswith("tok" + "ens") and low[:-6].rstrip("_-") in _NUMERIC_COUNT_PREFIXES) or (
-        low.replace("-", "_") in _NUMERIC_METRIC_KEYS
-    )
+    if "api" in low: return False
+    is_metric = (low.endswith("tok" + "ens") and low[:-6].rstrip("_-") in _NUMERIC_COUNT_PREFIXES) or low.replace("-", "_") in _NUMERIC_METRIC_KEYS
     return is_metric and _is_json_metric_number(val.rstrip(",;)}]"))
 
+_CLI_REDACTED_VAL_RE = re.compile(r'(?:\[REDACTED\]|"\[REDACTED\]"|\'\[REDACTED\]\')[,;\]}]*|(?:\[REDACTED\]["\']|"\[REDACTED\]"\'|\'\[REDACTED\]\'")[,\]}]*')
 _CLI_FLAG_SPECS = (
-    (("ssh" + "pass", "my" + "sql", "maria" + "db", "lo" + "gin", "mon" + "go"), re.compile(r"(?i)\b(?:ssh" + r"pass|my" + r"sql\S*|maria" + r"db\S*|docker[^\S\n]+lo" + r"gin|podman[^\S\n]+lo" + r"gin|mon" + r"go(?:sh)?)\b"), re.compile(r"[^\S\n]-p[^\S\n]*(?!(?:(?:\"\[REDACTED\]\"|'\[REDACTED\]'|\[REDACTED\])|\"\[REDACTED\]\"'|'\[REDACTED\]'\"|\[REDACTED\][\"'])(?=[^\S\n]|[,;\]}]|$))\S+")),
-    (("redis-",), re.compile(r"(?i)\bredis-" + r"cli\b"), re.compile(r"[^\S\n]-a[^\S\n]*(?!(?:(?:\"\[REDACTED\]\"|'\[REDACTED\]'|\[REDACTED\])|\"\[REDACTED\]\"'|'\[REDACTED\]'\"|\[REDACTED\][\"'])(?=[^\S\n]|[,;\]}]|$))\S+")),
-    (("sql" + "cmd",), re.compile(r"(?i)\bsql" + r"cmd\b"), re.compile(r"[^\S\n]-P[^\S\n]*(?!(?:(?:\"\[REDACTED\]\"|'\[REDACTED\]'|\[REDACTED\])|\"\[REDACTED\]\"'|'\[REDACTED\]'\"|\[REDACTED\][\"'])(?=[^\S\n]|[,;\]}]|$))\S+")),
-    (("ld" + "ap",), re.compile(r"(?i)\bld" + r"ap\w+\b"), re.compile(r"[^\S\n]-w[^\S\n]*(?!(?:(?:\"\[REDACTED\]\"|'\[REDACTED\]'|\[REDACTED\])|\"\[REDACTED\]\"'|'\[REDACTED\]'\"|\[REDACTED\][\"'])(?=[^\S\n]|[,;\]}]|$))\S+")),
-    (("lf" + "tp",), re.compile(r"(?i)\blf" + r"tp\b"), re.compile(r"(?i)[^\S\n]-u[^\S\n]*[^\s,]+,(?!(?:(?:\"\[REDACTED\]\"|'\[REDACTED\]'|\[REDACTED\])|\"\[REDACTED\]\"'|'\[REDACTED\]'\"|\[REDACTED\][\"'])(?=[^\S\n]|[,;\]}]|$))\S+")),
+    (("ssh" + "pass", "my" + "sql", "maria" + "db", "lo" + "gin", "mon" + "go"), re.compile(r"(?i)\b(?:ssh" + r"pass|my" + r"sql\S*|maria" + r"db\S*|docker[^\S\n]+lo" + r"gin|podman[^\S\n]+lo" + r"gin|mon" + r"go(?:sh)?)\b"), re.compile(r"[^\S\n]-p[^\S\n]*(?P<val>\S+)")),
+    (("redis-",), re.compile(r"(?i)\bredis-" + r"cli\b"), re.compile(r"[^\S\n]-a[^\S\n]*(?P<val>\S+)")),
+    (("sql" + "cmd",), re.compile(r"(?i)\bsql" + r"cmd\b"), re.compile(r"[^\S\n]-P[^\S\n]*(?P<val>\S+)")),
+    (("ld" + "ap",), re.compile(r"(?i)\bld" + r"ap\w+\b"), re.compile(r"[^\S\n]-w[^\S\n]*(?P<val>\S+)")),
+    (("lf" + "tp",), re.compile(r"(?i)\blf" + r"tp\b"), re.compile(r"(?i)[^\S\n]-u[^\S\n]*[^\s,]+,(?P<val>\S+)")),
 )
 
 def _find_cli_flag_secret_spans(s):
@@ -462,18 +460,20 @@ def _find_cli_flag_secret_spans(s):
         low = line.lower()
         for needles, tool_re, flag_re in _CLI_FLAG_SPECS:
             if not any(nd in low for nd in needles): continue
-            tm = tool_re.search(line, 0)
-            while tm is not None:
-                next_tm = tool_re.search(line, tm.end())
-                limit = next_tm.start() if next_tm is not None else len(line)
-                fpos, last_end = tm.end(), -1
-                while fpos < limit:
-                    fm = flag_re.search(line, fpos, limit)
-                    if fm is None: break
-                    last_end = fm.end()
-                    fpos = fm.end()
-                if last_end != -1: spans.append((off + tm.start(), off + last_end))
-                tm = next_tm
+            pos = 0
+            while (tm := tool_re.search(line, pos)) is not None:
+                fpos, fm = tm.end(), None
+                while (cand := flag_re.search(line, fpos)) is not None:
+                    if not _CLI_REDACTED_VAL_RE.fullmatch(cand.group("val")): fm = cand; break
+                    fpos = cand.end()
+                if fm is None: break
+                cur_tm = tm
+                while (ntm := tool_re.search(line, cur_tm.end(), fm.start())) is not None: cur_tm = ntm
+                span_start, span_end, fpos = cur_tm.start(), fm.end(), fm.end()
+                while (nfm := flag_re.search(line, fpos)) is not None and tool_re.search(line, fpos, nfm.start()) is None:
+                    if not _CLI_REDACTED_VAL_RE.fullmatch(nfm.group("val")): span_end = nfm.end()
+                    fpos = nfm.end()
+                spans.append((off + span_start, off + span_end)); pos = span_end
         off += len(line) + 1
     return spans
 

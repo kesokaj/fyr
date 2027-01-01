@@ -113,6 +113,22 @@ for name, mod in mods:
       ("my" + "sql -p '[REDACTED]'SyntheticTrail4", ("SyntheticTrail4",)),
       ("ld" + 'apsearch -w "[REDACTED]"SyntheticTrail5', ("SyntheticTrail5",)),
       ("lf" + 'tp -u alice,"[REDACTED]"SyntheticTrail6 host.invalid', ("SyntheticTrail6",)),
+      # Round 3b: passwords matching sibling tool_re keywords & punctuation smuggling after [REDACTED].
+      ("my" + "sql -u root -p mysqlSyntheticPass99", ("mysqlSyntheticPass99",)),
+      ("my" + 'sql -u root -p "mysqlSyntheticPass99"', ("mysqlSyntheticPass99",)),
+      ("docker lo" + "gin -u admin -p mysqlSecretPass99 registry.invalid", ("mysqlSecretPass99",)),
+      ("my" + "sql -u root -p mongo/Secret99", ("mongo/Secret99",)),
+      ("my" + "sql -p [REDACTED] -p mysqlSecond99", ("mysqlSecond99",)),
+      ("ld" + "apsearch -x -D cn=admin -w ldapSyntheticPass99", ("ldapSyntheticPass99",)),
+      ("redis-" + "cli -a redis-cli", ("-a redis-cli",)),
+      ("sql" + "cmd -S db -U sa -P sqlcmd", ("-P sqlcmd",)),
+      ("lf" + "tp -u alice,lftp ftp.example.invalid", ("alice,lftp",)),
+      ("my" + "sql -p [REDACTED],SecretAfterComma99", ("SecretAfterComma99",)),
+      ("my" + "sql -p [REDACTED]]SecretAfterBracket99", ("SecretAfterBracket99",)),
+      ("my" + "sql -p [REDACTED]}SecretAfterBrace99", ("SecretAfterBrace99",)),
+      ("lf" + "tp -u alice,[REDACTED],SecretLftpComma99 ftp.example.invalid", ("SecretLftpComma99",)),
+      ("my" + 'sql -p [REDACTED]";SecretAfterSemi99', ("SecretAfterSemi99",)),
+      ("my" + "sql -p [REDACTED]',SecretAfterSqComma99", ("SecretAfterSqComma99",)),
   ):
     red = mod.redact_text(sample, pats)
     for leak in leaks:
@@ -152,12 +168,26 @@ for name, mod in mods:
       ('header="Cook' + 'ie: [REDACTED]; sid=SyntheticQuotedHeader99"', "SyntheticQuotedHeader99"),
       ('{"cook' + 'ie": "[REDACTED]"; "x": "sid=SyntheticJsonSemi99"}', "SyntheticJsonSemi99"),
       ('{"cook' + 'ie": "[REDACTED]", "set-cook' + 'ie": "sid=SyntheticSecondCookie99"}', "SyntheticSecondCookie99"),
+      # Round 3b: multiline unclosed quotes + backtick template literals.
+      ('document.cook' + 'ie="sid=SyntheticUnclosedNoSpace99\nnextline', "SyntheticUnclosedNoSpace99"),
+      ('document.cook' + 'ie = "sid=SyntheticUnclosedSpace99\nnextline', "SyntheticUnclosedSpace99"),
+      ("document.cook" + "ie='sid=SyntheticUnclosedSq99\r\nnextline", "SyntheticUnclosedSq99"),
+      ('document.cook' + 'ie = "a=1" + "; sid=SyntheticConcatUnclosed99\nnext', "SyntheticConcatUnclosed99"),
+      ("document.cook" + "ie = \x60a=1; sid=SyntheticBacktick99\x60; console.log(1)", "SyntheticBacktick99"),
   ):
     red = mod.redact_text(sample, pats)
     assert leak not in red and "[REDACTED]" in red, f"{name}: cookie bypass leaked {leak!r} in {red!r}"
-  t0 = time.monotonic()
-  _ = mod.redact_text('document.cook' + 'ie = "' + "a" * 50000, pats)
-  assert time.monotonic() - t0 < 0.5, f"{name}: document.cookie regex slowdown"
+  assert mod.redact_text("document.cook" + "ie = \x60[REDACTED]\x60;", pats) == "document.cook" + "ie = \x60[REDACTED]\x60;"
+  for label, adv in (
+      ("cookie_json_spaces", '{"cook' + 'ie": ' + " " * 50000 + '"[REDACTED]"}'),
+      ("cookie_http_spaces", 'Cook' + 'ie: ' + " " * 50000 + '[REDACTED]'),
+      ("doc_cookie_spaces", 'document.cook' + 'ie = ' + " " * 50000 + '"[REDACTED]";'),
+      ("doc_cookie_unclosed", 'document.cook' + 'ie = "' + "a" * 50000),
+  ):
+    t0 = time.monotonic()
+    _ = mod.redact_text(adv, pats)
+    dt = time.monotonic() - t0
+    assert dt < 0.6, f"{name}: cookie regex slowdown on {label}: {dt:.3f}s"
 
   # 5. Quoted benign exemptions in _eval_cred_assign_match.
   for benign in ('{"must-pa' + 'ss": "verified"}', '{"est_tok' + 'ens": "123456"}'):
