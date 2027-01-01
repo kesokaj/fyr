@@ -212,6 +212,9 @@ func checkEditImmutability(r Record, in EditInput) error {
 		if in.Status == nil || !superseded.MatchString(*in.Status) {
 			return refuse("%s: adr records are immutable (only --status superseded:ADR-NNN transitions are allowed)", r.ID)
 		}
+		if strings.EqualFold(strings.TrimPrefix(*in.Status, "superseded:"), r.ID) {
+			return refuse("%s: adr cannot supersede itself", r.ID)
+		}
 	}
 	return nil
 }

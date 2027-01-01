@@ -2,6 +2,7 @@ package graph
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"go/parser"
 	"go/token"
@@ -12,6 +13,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 func sampleMaliciousInput() Input {
@@ -756,7 +758,9 @@ func TestGraphJSRuntimeBehavior(t *testing.T) {
 	if err := os.WriteFile(harnessPath, []byte(graphJSBehavioralHarness), 0o600); err != nil {
 		t.Fatalf("write harness.js: %v", err)
 	}
-	out, err := exec.Command(nodeBin, harnessPath, bundlePath, payloadPath, emptyPath).CombinedOutput()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, nodeBin, harnessPath, bundlePath, payloadPath, emptyPath).CombinedOutput()
 	if err != nil {
 		t.Fatalf("node graph JS behavioral harness failed: %v\n%s", err, out)
 	}

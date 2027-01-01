@@ -284,7 +284,7 @@ func finalizeParallelEnvelope(ctx context.Context, d Deps, o Options, pCat preIn
 	if ctx != nil && ctx.Err() != nil {
 		return "", ""
 	}
-	if skipWrites || !hasRemainingBudgetAt(ctx, budgetNow(d, o), postParallelTelemetryMinBudget) {
+	if skipWrites || !hasRemainingBudgetAt(ctx, budgetNow(o), postParallelTelemetryMinBudget) {
 		sysMsg, banner := telemetry.BuildTurnEnvelopeWithMeta(&vetRes, slice, brainCtx, meta)
 		if vetRes.Gate == vet.GatePassThrough && !vetRes.Bypassed && !state.Compacted && len(sections) == 0 && len(vetRes.Conflicts) == 0 {
 			return "", ""
@@ -536,12 +536,9 @@ func reconcileParallelScopeSnapshot(sliceCtx context.Context, d Deps, root strin
 	return parallelSliceOutcome{dirtySummary: dirtySummary, fastPath: fast, leftOut: append([]string(nil), prepSc.LeftOut...)}
 }
 
-func budgetNow(d Deps, o Options) time.Time {
-	if d.Now != nil {
-		return d.Now()
-	}
-	if o.NowFunc != nil {
-		return o.NowFunc()
+func budgetNow(o Options) time.Time {
+	if o.budgetNow != nil {
+		return o.budgetNow()
 	}
 	return time.Now()
 }

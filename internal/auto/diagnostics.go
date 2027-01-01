@@ -104,7 +104,7 @@ func isProjectRemediationRecord(rec brain.Record, cutoff time.Time) bool {
 	if rec.Kind != "bug" && rec.Kind != "plan" && rec.Kind != "proposal" {
 		return false
 	}
-	if rec.Status == "rejected" {
+	if rec.Status == "rejected" || rec.Status == "obsolete" {
 		return false
 	}
 	return rec.Status == "open" || rec.Status == "queued" || recordUpdatedAfter(rec, cutoff)

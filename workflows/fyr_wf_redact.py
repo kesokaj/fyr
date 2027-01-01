@@ -13,12 +13,12 @@ _PRIV_KEY = r"PRIV" + r"ATE ?KEY"
 _PEM_OPEN_RE = re.compile(_PEM_BEG + r" ?(?:[A-Z0-9 ]{1,40})?" + _PRIV_KEY + r"(?: ?BLOCK)?-----", re.IGNORECASE)
 _PEM_CLOSE_RE = re.compile(_PEM_END + r" ?(?:[A-Z0-9 ]{1,40})?" + _PRIV_KEY + r"(?: ?BLOCK)?-----", re.IGNORECASE)
 def _build_assign_key(suffix_sep):
-    suf = r"(?:[" + suffix_sep + r"][A-Za-z0-9_-]{1,32})?"
+    suf = r"(?:[" + suffix_sep + r"][A-Za-z0-9_-]{1,32}|[0-9]{1,8}(?:[" + suffix_sep + r"][A-Za-z0-9_-]{1,32})?)?"
     return (
-        r"(?:(?:[A-Za-z0-9_-]{0,48}[_-])?(?:pa" + r"ss|p" + r"wd)" + suf
-        + r"|(?:[A-Za-z0-9_-]{0,48}[_-]|[a-z0-9]{1,32})?(?:pa" + r"ss(?:word|wd|phrase)"
-        + r"|api[" + suffix_sep + r"]?key|tok" + r"en|(?:client[_-]?|app[_-]?)?sec" + r"ret)s?" + suf
-        + r"|(?:[A-Za-z0-9_-]{0,48}[_-]|[a-z0-9]{1,32})?(?:acc" + r"ess|acc" + r"ount|sto" + r"rage)[_-]?key)"
+        r"(?:(?:[A-Za-z0-9_-]{0,48}[_-])?pa" + r"ss" + suf
+        + r"|(?:[A-Za-z0-9_-]{0,48}[_-]|[a-z0-9]{1,32})?(?:pa" + r"ss(?:word|wd|phrase)|p" + r"wd"
+        + r"|(?:api|sec" + r"ret)[" + suffix_sep + r"]?key|tok" + r"en|(?:client[_-]?|app[_-]?)?sec" + r"ret)s?" + suf
+        + r"|(?:[A-Za-z0-9_-]{0,48}[_-]|[a-z0-9]{1,32})?(?:acc" + r"ess|acc" + r"ount|sto" + r"rage)[" + suffix_sep + r"]?key(?![" + suffix_sep + r"]name\b)" + suf + r")"
     )
 
 _ASSIGN_KEY = _build_assign_key(r"_-")
@@ -26,13 +26,13 @@ _ASSIGN_KEY_QUOTED = _build_assign_key(r"_ -")
 _SENSITIVE_KEY_RE = re.compile(
     r"(?i)^(?:" + _ASSIGN_KEY_QUOTED
     + r"|(?:[A-Za-z0-9_-]{0,48}[_-]|[a-z0-9]{1,32})?(?:auth(?:orization)?|priv" + r"ate[_-]?key"
-    + r"|(?:set[_-]?)?cook" + r"ie|creden" + r"tials?|bear" + r"er)(?:[_ -][A-Za-z0-9_-]{1,32})?)$"
+    + r"|(?:set[_-]?)?cook" + r"ie|creden" + r"tials?|bear" + r"er)(?:[_ -][A-Za-z0-9_-]{1,32})?)\Z"
 )
 _PROSE_COMPOUND_KEYS = frozenset(
     p + "pa" + "ss" for p in ("must-", "must_", "fast-", "smoke-", "first-", "second-", "single-", "multi-")
 )
 _NUMERIC_COUNT_PREFIXES = frozenset(
-    "est input output max min total actual cache cache_read cacheread cache_write cachewrite cached "
+    "est always_on_est input output max min total actual cache cache_read cacheread cache_write cachewrite cached "
     "prompt completion context budget used limit num count window last_actual lastactual turn peak".split()
 )
 _NUMERIC_METRIC_KEYS = frozenset({
@@ -61,7 +61,8 @@ _ASSIGN_FLAG_PAT = re.compile(
 _ASSIGN_EQ_PAT = _compile_assign_sep_pat("=")
 _ASSIGN_JSON_PAT = re.compile(
     r"(?i)" + _WORD_BOUNDARY + r"[\"'](?P<key>" + _ASSIGN_KEY_QUOTED + r")[\"']\s*:\s*"
-    r"(?!\"\[REDACTED\]\"|'\[REDACTED\]')(?P<val>\"(?:[^\"\\\r\n]|\\.){4,}\"|'(?:[^'\\\r\n]|\\.){4,}')"
+    r"(?!\"\[REDACTED\]\"|'\[REDACTED\]'|\[REDACTED\](?![^\s,;\"'\]}]))"
+    r"(?P<val>\"(?:[^\"\\\r\n]|\\.){4,}\"|'(?:[^'\\\r\n]|\\.){4,}'|\[REDACTED\][^\s,;)\"'\]}]+|(?!(?:true|false|null|none)(?![^\s,;)\"'\]}]))(?![\"'{\[])[^\s,;)\"'\]}]{4,})"
 )
 _ASSIGN_COLON_PAT = _compile_assign_sep_pat(":")
 _ASSIGN_PATTERNS = frozenset({_ASSIGN_FLAG_PAT, _ASSIGN_EQ_PAT, _ASSIGN_JSON_PAT, _ASSIGN_COLON_PAT})
@@ -108,25 +109,22 @@ _REDACT_PATTERNS = (
         r"|[A-Za-z0-9._\-]+[ \t]+(?!\[REDACTED\](?![^\s,;\"'\]}]))(?:\[REDACTED\])?[A-Za-z0-9._\-~+/=:,]+))"
     ),
     re.compile(r"(?i)" + _WORD_BOUNDARY + r"bear" + r"er\s+(?!\[REDACTED\](?![^\s,;\"']))(?:\[REDACTED\])?[A-Za-z0-9._\-~+/]{12,}=*"),
-    re.compile(r"(?i)(?:set-)?" + r"cook" + r"ie[\"']?\s*:\s*(?!\[REDACTED\](?![^\s,;\"']))[^\r\n]+"),
+    re.compile(r"(?i)(?:set-)?" + r"cook" + r"ie[\"']?[ \t]*:[ \t]*(?![ \t]*(?:\"(?:\[REDACTED\]|)\"(?=[ \t]*(?:[,;\]}]|$|\r|\n))|'(?:\[REDACTED\]|)'(?=[ \t]*(?:[,;\]}]|$|\r|\n))|(?:null|\[REDACTED\])(?=[ \t]*(?:[,;\"'\]}]|$|\r|\n))))[^\r\n]+"),
     re.compile(
         r"(?i)(?:^|(?<=\s))(?:-b|--cook" + r"ie)[ =]"
         r"(?:\"(?!\[REDACTED\])[^\s\"=\r\n]+=[^\s\"\r\n][^\"\r\n]*\""
         r"|'(?!\[REDACTED\])[^\s'=\r\n]+=[^\s'\r\n][^'\r\n]*'"
         r"|[\"']?(?!\[REDACTED\])\S+=\S+)"
     ),
-    re.compile(r"(?i)document\.cook" + r"ie\s*=\s*(?!\[REDACTED\])[^\r\n;]+"),
+    re.compile(r"(?i)document\.cook" + r"ie[ \t]*=[ \t]*(?![ \t]*(?:\"(?:\[REDACTED\]|)\"|'(?:\[REDACTED\]|)'|\[REDACTED\](?![^\s,;\"'])))[^\r\n;]+"),
     re.compile(_TOK_BOUNDARY + r"ey" + r"J[A-Za-z0-9_\-]{8,}\.(?:[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]*|[A-Za-z0-9_\-]*\.[A-Za-z0-9_\-]{8,})"),
     re.compile(_SCHEME_BOUNDARY + r"[A-Za-z][A-Za-z0-9+.\-]{0,31}:" + r"//[^/\s:@\"'<>]*:(?!\[REDACTED\]@)[^/\s@\"'<>]+@"),
     re.compile(_SCHEME_BOUNDARY + r"[A-Za-z][A-Za-z0-9+.\-]{0,31}:" + r"//(?!\[REDACTED\]@)[^/\s:@\"'<>]{16,}:?@"),
-    # Command-line credentials
+    # Command-line credentials (multi-token CLI flag patterns scanned linearly by _find_cli_flag_secret_spans)
     re.compile(r"(?i)" + _FLAG_BOUNDARY + r"(?:-" + r"u|--us" + r"er|--user" + r"name)(?:\s+|=|[\"']\s*,\s*[\"'])?\\?[\"']?(?:[A-Za-z0-9_.][^\s:%\"']*)?[\"']?[:%][\"']?(?!\[REDACTED\])[^\s\"']+"),
-    re.compile(r"(?i)\b(?:ssh" + r"pass|my" + r"sql\S*|maria" + r"db\S*|redis-" + r"cli|docker\s+lo" + r"gin|podman\s+lo" + r"gin|mon" + r"go(?:sh)?|sql" + r"cmd)\b[^\n]*?\s-[pa]\s*(?!\[REDACTED\])\S+"),
     re.compile(r"(?i)\bht" + r"passwd\s+-[a-z]*b[a-z]*(?:\s+\S+)*"),
-    re.compile(r"(?i:\bld" + r"ap\w+\b)[^\n]*?\s-w\s*(?!\[REDACTED\])\S+"),
     re.compile(r"(?i)-pa" + r"ss(?:in|out|word)?\s+[\"']?pa" + r"ss:(?!\[REDACTED\])\S+"),
     re.compile(r"(?i)-(?:src|dest)?(?:sto" + r"re|ke" + r"y)pa" + r"ss\s+(?!\[REDACTED\])\S+"),
-    re.compile(r"(?i)\blf" + r"tp\b[^\n]*?\s-u\s*[^\s,]+,(?!\[REDACTED\])\S+"),
     # Auth / credentials keys & generic secret assignments
     re.compile(r'(?i)"au' + r'th"\s*:\s*"(?!\[REDACTED\]")[A-Za-z0-9+/=]{8,}"'),
     re.compile(r"(?i)(?:[\"']?_?au" + r"th[\"']?|\.?dockerconfig" + r"json[\"']?)\s*[:=]\s*[\"']?(?!\[REDACTED\])[A-Za-z0-9+/]{16,}={0,2}"),
@@ -450,78 +448,86 @@ def _is_benign_numeric_token_count(key, val):
     )
     return is_metric and _is_json_metric_number(val.rstrip(",;)}]"))
 
+_CLI_FLAG_SPECS = (
+    (("ssh" + "pass", "my" + "sql", "maria" + "db", "redis-", "lo" + "gin", "mon" + "go", "sql" + "cmd"), re.compile(r"(?i)\b(?:ssh" + r"pass|my" + r"sql\S*|maria" + r"db\S*|redis-" + r"cli|docker[ \t]+lo" + r"gin|podman[ \t]+lo" + r"gin|mon" + r"go(?:sh)?|sql" + r"cmd)\b"), re.compile(r"(?i)[ \t\r\f\v]-[pa][ \t\r\f\v]*(?!\"\[REDACTED\]\"|'\[REDACTED\]'|\[REDACTED\](?![^\s,;\"']))\S+")),
+    (("ld" + "ap",), re.compile(r"(?i)\bld" + r"ap\w+\b"), re.compile(r"[ \t\r\f\v]-w[ \t\r\f\v]*(?!\"\[REDACTED\]\"|'\[REDACTED\]'|\[REDACTED\](?![^\s,;\"']))\S+")),
+    (("lf" + "tp",), re.compile(r"(?i)\blf" + r"tp\b"), re.compile(r"(?i)[ \t\r\f\v]-u[ \t\r\f\v]*[^\s,]+,(?!\"\[REDACTED\]\"|'\[REDACTED\]'|\[REDACTED\](?![^\s,;\"']))\S+")),
+)
+
+def _find_cli_flag_secret_spans(s):
+    spans, off = [], 0
+    for line in s.splitlines(keepends=True):
+        low = line.lower()
+        for needles, tool_re, flag_re in _CLI_FLAG_SPECS:
+            if not any(nd in low for nd in needles): continue
+            pos = 0
+            while pos < len(line):
+                tm = tool_re.search(line, pos)
+                if tm is None: break
+                fm = flag_re.search(line, tm.end())
+                if fm is None: break
+                spans.append((off + tm.start(), off + fm.end()))
+                pos = fm.end()
+        off += len(line)
+    return spans
+
 def _is_exempt_assign_match(pat, m):
     key, val = m.group("key").lower(), m.group("val")
-    if pat is _ASSIGN_FLAG_PAT:
-        return key.endswith(("-file", "_file"))
-    if pat is _ASSIGN_JSON_PAT or (val and val[0] in ('"', "'")):
-        return False
-    if pat is _ASSIGN_COLON_PAT and key in _PROSE_COMPOUND_KEYS:
-        return True
+    if pat is _ASSIGN_FLAG_PAT: return key.endswith(("-file", "_file"))
+    if val and val[0] in ('"', "'"): return False
+    if pat in (_ASSIGN_COLON_PAT, _ASSIGN_JSON_PAT) and key in _PROSE_COMPOUND_KEYS: return True
     return _is_benign_numeric_token_count(key, val)
 
 def _find_assign_spans(s, pat):
     spans, pos, n = [], 0, len(s)
     while pos < n:
         m = pat.search(s, pos)
-        if m is None:
-            break
-        if _is_exempt_assign_match(pat, m):
-            pos = max(pos + 1, m.start("val"))
-            continue
-        if m.start() < m.end():
-            spans.append((m.start(), m.end()))
+        if m is None: break
+        if _is_exempt_assign_match(pat, m): pos = max(pos + 1, m.start("val")); continue
+        if m.start() < m.end(): spans.append((m.start(), m.end()))
         pos = max(pos + 1, m.end())
     return spans
 
 def _is_sensitive_dict_entry(k, v):
-    if v in (None, "", [], {}, "[REDACTED]") or not _SENSITIVE_KEY_RE.match(k):
-        return False
-    if isinstance(v, (int, float)) and not isinstance(v, bool) and _is_benign_numeric_token_count(k, str(v)):
-        return False
-    return True
+    if v in (None, "", [], {}, "[REDACTED]"): return False
+    cands = (k, k.strip(), k.replace("\x00", ""), k.replace("\x00", "").strip(), k.replace("\x00", " ").strip()) if ("\x00" in k or k != k.strip()) else (k,)
+    matched = next((c for c in cands if c and _SENSITIVE_KEY_RE.match(c)), "")
+    if not matched: return False
+    return not (isinstance(v, (int, float)) and not isinstance(v, bool) and _is_benign_numeric_token_count(matched, str(v)))
 
 def _find_secret_spans(s, extra_patterns=()):
-    spans = _find_pem_spans(s)
+    spans = _find_pem_spans(s) + _find_cli_flag_secret_spans(s)
     for pat in (*_REDACT_PATTERNS, *extra_patterns):
-        if pat in _ASSIGN_PATTERNS:
-            spans.extend(_find_assign_spans(s, pat))
-        else:
-            spans.extend((m.start(), m.end()) for m in pat.finditer(s) if m.start() < m.end())
+        if pat in _ASSIGN_PATTERNS: spans.extend(_find_assign_spans(s, pat))
+        else: spans.extend((m.start(), m.end()) for m in pat.finditer(s) if m.start() < m.end())
     return spans
 
 def _apply_redaction_spans(s, spans):
-    if not spans:
-        return s
+    if not spans: return s
     merged = []
     for start, end in sorted(spans):
-        if merged and start <= merged[-1][1]:
-            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
-        else:
-            merged.append((start, end))
+        if merged and start <= merged[-1][1]: merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+        else: merged.append((start, end))
     out, pos = [], 0
-    for start, end in merged:
-        out.extend((s[pos:start], "[REDACTED]"))
-        pos = end
+    for start, end in merged: out.extend((s[pos:start], "[REDACTED]")); pos = end
     out.append(s[pos:])
     return "".join(out)
 
 def redact_text(text, extra_patterns=()):
     out = _redact_key_blocks(text)
+    cli_spans = _find_cli_flag_secret_spans(out)
+    if cli_spans: out = _apply_redaction_spans(out, cli_spans)
     for pat in (*_REDACT_PATTERNS, *extra_patterns):
         if pat in _ASSIGN_PATTERNS:
             spans = _find_assign_spans(out, pat)
-            if spans:
-                out = _apply_redaction_spans(out, spans)
-        else:
-            out = pat.sub("[REDACTED]", out)
+            if spans: out = _apply_redaction_spans(out, spans)
+        else: out = pat.sub("[REDACTED]", out)
     if "\x00" in out:
         idx_map = [i for i, ch in enumerate(out) if ch != "\x00"]
         nul_stripped = "".join(out[i] for i in idx_map)
         spans = [(idx_map[s], idx_map[e - 1] + 1) for s, e in _find_secret_spans(nul_stripped, extra_patterns) if s < e <= len(idx_map)]
         spans.extend(_find_secret_spans(out.replace("\x00", " "), extra_patterns))
-        if spans:
-            out = _apply_redaction_spans(out, spans)
+        if spans: out = _apply_redaction_spans(out, spans)
     return out
 
 def redact_value(val, extra_patterns=()):

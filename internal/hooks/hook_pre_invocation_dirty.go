@@ -266,10 +266,11 @@ func reconcileHookScopeView(ctx context.Context, d Deps, root string, st *Store,
 	if !canReconcileHookScopeView(d) {
 		return &Scope{St: st, Projects: []string{root}}, "", false, nil
 	}
-	if ctx != nil {
-		if err := ctx.Err(); err != nil {
-			return nil, "", false, err
-		}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, "", false, err
 	}
 	view, leftOut, err := d.GitView(root)
 	if err != nil {

@@ -338,14 +338,13 @@ func TestHandleParallelHookTurnSkipsTelemetryWritesOnLowBudget(t *testing.T) {
 		ctx, cancel := context.WithDeadline(context.Background(), dl)
 		defer cancel()
 		fakeNow := dl.Add(-budget)
-		deps := Deps{Now: func() time.Time { return fakeNow }}
 		in := HookInput{
 			ConversationID:        "conv-budget",
 			ArtifactDirectoryPath: brainConv,
 		}
 		state := readledger.SessionState{ConversationID: "conv-budget", GenerationID: 1, TurnCount: 1}
 		prompt := "Design and implement a new caching layer in service.go"
-		sysMsg, _ := HandleParallelHookTurn(ctx, deps, Options{Home: home}, sc, dir, in, state, prompt, prompt, fakeNow)
+		sysMsg, _ := HandleParallelHookTurn(ctx, Deps{}, Options{Home: home, budgetNow: func() time.Time { return fakeNow }}, sc, dir, in, state, prompt, prompt, fakeNow)
 		rec.mu.Lock()
 		vetWrites := len(rec.vetHistoryConvs)
 		rec.mu.Unlock()
@@ -378,6 +377,17 @@ func TestHandleParallelHookTurnSkipsTelemetryWritesOnLowBudget(t *testing.T) {
 		}
 		if !hasArtifact {
 			t.Fatal("fyr-process.md was not written despite sufficient hook budget")
+		}
+	})
+
+	t.Run("historical_domain_clock_does_not_spoof_wall_budget", func(t *testing.T) {
+		t.Parallel()
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Millisecond)
+		defer cancel()
+		// Even if domain Now/NowFunc is pinned to 2020, budgetNow(o) must use real wall clock (not domain clock).
+		o := Options{NowFunc: func() time.Time { return time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC) }}
+		if hasRemainingBudgetAt(ctx, budgetNow(o), postParallelTelemetryMinBudget) {
+			t.Fatal("historical domain clock spoofed remaining hook deadline budget")
 		}
 	})
 }

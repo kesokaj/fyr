@@ -17,7 +17,7 @@ var (
 	zeroFailureKVRe     = regexp.MustCompile(`\b(?:failed|failures?|errors)\s*[:=]\s*0\b`)
 	nonZeroExitRe       = regexp.MustCompile(`\b(?:exit(?:\s+(?:status|code))?|exited\s+with\s+code)\s+[0-9]*[1-9][0-9]*\b`)
 	checksPassRe        = regexp.MustCompile(`\b(?:pass(?:ed|ing)?|ok|green|clean)\b`)
-	checksFailRe        = regexp.MustCompile(`\b(?:fail(?:ed|ing|ures?)?|blocked)\b|\b(?:error|panic):`)
+	checksFailRe        = regexp.MustCompile(`\b(?:fail(?:ed|ing|ures?)?|blocked|denied)\b|\b(?:error|panic):`)
 	fileLinkBulletRe    = regexp.MustCompile(`^[-*]\s+(?:\*\*)?\[[^\]]+\]\((?:file://[^)\s]+|[^):\s]+(?:/|\.[a-z0-9]{1,8})(?:#[^)\s]*)?)\)`)
 	negatedStatusRe     = regexp.MustCompile(`\b(?:(?:no|zero|none)\s+(?:[a-z0-9_-]+\s+){0,2}|(?:not|never)\s+(?:(?:be|been|an?)\s+)?|without\s+(?:[a-z0-9_-]+\s+){0,3})(?:failed|failures?|errors?|denied|panic)\b:?|\b(?:expect(?:ed|ing|s)?|should|want(?:s|ed)?)\s+(?:to\s+)?(?:exit(?:\s+(?:status|code))?|exited\s+with\s+code)\s+[0-9]*[1-9][0-9]*\b`)
 )
@@ -274,20 +274,22 @@ func parseTranscriptStep(line string) transcriptStep {
 	if st.content == "" && st.status == "ERROR" {
 		st.content = firstString(m, "error", "stderr")
 	}
-	if st.content == "" {
-		if isStructuredEmptyStep(m, st) {
-			st.suppressRaw = true
-		} else {
-			st.content = line
-			st.rawJSON = true
-		}
+	if st.content == "" && isStructuredEmptyStep(m, st) {
+		st.suppressRaw = true
+	} else if st.content == "" {
+		st.content, st.rawJSON = line, true
 	}
 	return st
 }
 
 func resolveStepRole(m map[string]any) string {
+	for _, k := range []string{"type", "role", "source"} {
+		if v := firstString(m, k); isSkippedStepRole(v) || isThinkingRole(v) {
+			return v
+		}
+	}
 	role := firstString(m, "type", "role", "source")
-	if isSkippedStepRole(role) || isThinkingRole(role) || isRequestRole(role) {
+	if isRequestRole(role) {
 		return role
 	}
 	if src := firstString(m, "source", "role"); isRequestRole(src) || (!isToolResultRole(role) && !isAssistantRole(role) && isAssistantRole(src)) {

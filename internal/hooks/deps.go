@@ -175,6 +175,7 @@ type Options struct {
 	HookDeadline          time.Duration
 	HookDispatch          func(context.Context, Options, string, string, HookInput, io.Writer) error
 	NowFunc               func() time.Time
+	budgetNow             func() time.Time
 }
 
 // Deps supplies store, index, git, and text callbacks from internal/search so

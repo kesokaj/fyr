@@ -2,6 +2,7 @@ package gate
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -30,6 +31,7 @@ type PanelSeatOutcome struct {
 	Family         string `json:"family,omitempty"`
 	Subfamily      string `json:"subfamily,omitempty"`
 	Verdict        string `json:"verdict"`
+	FailureCause   string `json:"failure_cause,omitempty"`
 	Reason         string `json:"reason,omitempty"`
 	FallbackReason string `json:"fallbackReason,omitempty"`
 	DeniedActions  bool   `json:"deniedActions,omitempty"`
@@ -132,6 +134,9 @@ func EvaluateJudgePanel(ctx context.Context, opts GateOptions, tgt gateTarget) (
 	if home == "" {
 		return JudgePanelReport{}, "", false, refusef("judge home directory required")
 	}
+	if _, _, err := models.LoadPolicy(home); err != nil {
+		return JudgePanelReport{}, "", false, refuseGateJudgeModelErr(err)
+	}
 	if err := panelValidateExplicitModels(home, opts.JudgeModels); err != nil {
 		return JudgePanelReport{}, "", false, err
 	}
@@ -152,10 +157,17 @@ func EvaluateJudgePanel(ctx context.Context, opts GateOptions, tgt gateTarget) (
 	return rep, fallback, truncated, nil
 }
 
+func refusePanelModelErr(prefix string, err error) error {
+	if errors.Is(err, models.ErrPolicyBlocked) {
+		return fmt.Errorf("%w: %s: %w", ErrRefused, prefix, err)
+	}
+	return refusef("%s: %v", prefix, err)
+}
+
 func panelValidateExplicitModels(home string, models []string) error {
 	for i, raw := range models {
 		if _, err := evalGateHeadlessModel(home, raw); err != nil {
-			return refusef("judge panel model entry %d: %v", i+1, err)
+			return refusePanelModelErr(fmt.Sprintf("judge panel model entry %d", i+1), err)
 		}
 	}
 	return nil
@@ -180,7 +192,7 @@ func panelResolveModels(ctx context.Context, home string, opts GateOptions) (str
 		PersistPools: true,
 	}, JudgePanelSize, opts.JudgeModels)
 	if err != nil {
-		return "", models.PanelPickResult{}, "", refusef("judge panel models unavailable: %v", err)
+		return "", models.PanelPickResult{}, "", refusePanelModelErr("judge panel models unavailable", err)
 	}
 	if err := panelValidateResolvedSeats(home, pickRes.Seats); err != nil {
 		return "", models.PanelPickResult{}, "", err
@@ -198,7 +210,7 @@ func panelValidateResolvedSeats(home string, seats []models.PanelSeatPick) error
 		}
 		id, err := evalGateHeadlessModel(home, s.Pick.Model)
 		if err != nil {
-			return refusef("judge panel seat %d: %v", i+1, err)
+			return refusePanelModelErr(fmt.Sprintf("judge panel seat %d", i+1), err)
 		}
 		seats[i].Pick.Model = id
 	}
@@ -363,6 +375,31 @@ func panelFinalizeEscalation(opts GateOptions, tgt gateTarget, rep JudgePanelRep
 func applyGateJudgePanel(ctx context.Context, opts GateOptions, tgt gateTarget, rep *GateReport) error {
 	panelRep, fb, truncated, err := EvaluateJudgePanel(ctx, opts, tgt)
 	if err != nil {
+		if errors.Is(err, models.ErrPolicyBlocked) {
+			cons := strings.TrimSpace(opts.PanelConsensus)
+			if cons == "" {
+				cons = ConsensusTwoOfThree
+			}
+			rep.JudgeModel = "panel:" + cons
+			rep.JudgeVerdict = "ERROR"
+			if opts.RecordVerdict != nil {
+				_ = opts.RecordVerdict(JudgeVerdictRecord{
+					TS:              time.Now().UnixMilli(),
+					ProjectRoot:     tgt.mainRoot,
+					RepoID:          resolveGateRepoID(ctx, tgt.mainRoot),
+					Target:          opts.Target,
+					Model:           rep.JudgeModel,
+					WorkerModel:     firstNonEmptyStr(opts.WorkerModel, resolveGateEnv(opts.Env, "FYR_WORKER_MODEL")),
+					WorkerSessionID: firstNonEmptyStr(opts.WorkerSessionID, resolveGateEnv(opts.Env, "FYR_WORKER_SESSION")),
+					CriterionHash:   panelCriterionHash(opts.Judge),
+					Verdict:         "ERROR",
+					FailureCause:    judgeCausePolicyBlocked,
+					PanelID:         panelNewID(),
+					ConsensusPolicy: cons,
+					RowKind:         "panel_final",
+				})
+			}
+		}
 		return err
 	}
 	rep.JudgeModel = "panel:" + panelRep.Consensus

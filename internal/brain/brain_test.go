@@ -371,12 +371,13 @@ func TestEditADRImmutabilityAndSupersede(t *testing.T) {
 		{"status invalid superseded target", EditInput{ID: id, Status: str("superseded:soon")}},
 		{"superseded plus title", EditInput{ID: id, Status: str("superseded:ADR-002"), Title: str("Use SQLite for brain")}},
 		{"superseded plus body", EditInput{ID: id, Status: str("superseded:ADR-002"), Body: strings.NewReader("Decision body.")}},
+		{"self supersede", EditInput{ID: id, Status: str("superseded:" + id)}},
 	}
 	for _, tc := range refusedCases {
 		t.Run("refuse_"+tc.name, func(t *testing.T) {
 			err := Edit(o2, tc.in)
-			if !IsRefusal(err) || !strings.Contains(err.Error(), "immutable") {
-				t.Fatalf("Edit(%s) err = %v, want refusal mentioning immutable", tc.name, err)
+			if !IsRefusal(err) || (!strings.Contains(err.Error(), "immutable") && !strings.Contains(err.Error(), "supersede itself")) {
+				t.Fatalf("Edit(%s) err = %v, want refusal mentioning immutable or self-supersede", tc.name, err)
 			}
 		})
 	}

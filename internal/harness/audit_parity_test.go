@@ -648,7 +648,7 @@ func assertPreflightHelperASTParityNegativeControls(t *testing.T, fyrScript, pro
 var (
 	sharedGuardRedactionFuncs = []string{
 		"_is_json_metric_number", "_is_numeric_token_metric_key", "_scan_quoted_value",
-		"_eval_cred_assign_match", "_find_cred_assign_spans", "_is_orphan_pem_close_match",
+		"_eval_cred_assign_match", "_find_cred_assign_spans", "_find_cli_flag_secret_spans", "_is_orphan_pem_close_match",
 		"_find_orphan_close_matches", "_is_pgp_checksum", "_is_valid_b64", "_scan_b64_flags",
 		"_is_strong_pem_b64", "_classify_pem_line", "_scan_orphan_pem_tail_idx",
 		"_has_matching_non_private_pem_open", "_prefixed_pem_line_start",
@@ -659,7 +659,7 @@ var (
 	}
 	sharedGuardRedactionConsts = []string{
 		"KEY_BLOCK_OPEN_RE", "KEY_BLOCK_CLOSE_RE", "SENSITIVE_KEY_RE",
-		"_CRED_ASSIGN_RE", "_BUILTIN_PAT_SPECS", "_PEM_CLOSE_CANDIDATE_RE",
+		"_CRED_ASSIGN_RE", "_BUILTIN_PAT_SPECS", "_CLI_FLAG_SPECS", "_PEM_CLOSE_CANDIDATE_RE",
 	}
 	sharedGuardPathFuncs = []string{
 		"_has_control_chars", "_valid_env_home", "_expand_tilde",

@@ -427,7 +427,8 @@ func isLandWorktreeStatusEntry(entry string) bool {
 		return true
 	}
 	rest, ok := strings.CutPrefix(entry, prefix+"-")
-	return ok && strings.IndexByte(rest, '/') > 0
+	slash := strings.IndexByte(rest, '/')
+	return ok && slash > 0 && strings.TrimFunc(rest[:slash], func(r rune) bool { return r >= '0' && r <= '9' }) == ""
 }
 
 func landFilteredStatusHash(ctx context.Context, root string, extraAllowedScratch []string) (string, error) {

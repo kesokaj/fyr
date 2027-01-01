@@ -211,7 +211,7 @@ func TestRatingProposalNoiseFilterBareSummariesSuppressed(t *testing.T) {
 
 	home := t.TempDir()
 	o := Options{Home: home}
-	ghCanary := "gh" + "p_" + strings.Repeat("Z9y8", 9)
+	ghCanary := strings.Join([]string{"gh", "p_", strings.Repeat("Z9y8", 9)}, "")
 
 	bareCases := []struct {
 		name    string

@@ -420,11 +420,13 @@ func buildIsolatedJudgeResult(model, fb string, req JudgeRequest, out isolate.Ju
 		}
 		base.Reason = sanitizeJudgeReason(firstNonEmptyStr(reason, strings.TrimSpace(out.Stderr), errMsg(err), fmt.Sprintf("judge exit %d", out.ExitCode)))
 		if base.Verdict == "ERROR" {
-			base.FailureCause = classifyJudgeExecError(err, base.Reason)
+			execReason := sanitizeJudgeReason(firstNonEmptyStr(strings.TrimSpace(out.Stderr), errMsg(err), fmt.Sprintf("judge exit %d", out.ExitCode)))
+			base.FailureCause = classifyJudgeExecError(err, execReason)
 		}
 		return base
 	}
 	if perr != nil {
+		perrReason := sanitizeJudgeReason(errMsg(perr))
 		msg := firstNonEmptyStr(errMsg(perr), strings.TrimSpace(out.Stderr))
 		if s := strings.TrimSpace(out.Stderr); s != "" && !strings.Contains(msg, s) {
 			msg += ": " + s
@@ -436,12 +438,11 @@ func buildIsolatedJudgeResult(model, fb string, req JudgeRequest, out isolate.Ju
 		}
 		base.Reason = sanitizeJudgeReason(msg)
 		if base.Verdict == "ERROR" {
-			base.FailureCause = classifyJudgeParseError(base.Reason)
+			base.FailureCause = firstNonEmptyStr(classifyJudgeErrorReason(perrReason), classifyJudgeParseError(base.Reason))
 		}
 		return base
 	}
-	base.Verdict = verdict
-	base.Reason = sanitizeJudgeReason(reason)
+	base.Verdict, base.Reason = verdict, sanitizeJudgeReason(reason)
 	return base
 }
 

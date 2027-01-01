@@ -75,7 +75,7 @@ def load_json_dict(path: Path, label: str) -> tuple[dict[str, Any] | None, str |
   try:
     raw = path.read_text(encoding="utf-8", errors="replace")
     data = json.loads(raw)
-  except (OSError, ValueError) as exc:
+  except (OSError, ValueError, RecursionError) as exc:
     return None, f"Invalid JSON in {label}: {exc}"
   if not isinstance(data, dict):
     return None, f"{label} root must be a JSON object, got {type(data).__name__}"
@@ -698,23 +698,34 @@ def _is_core_audit_file(rel: str, suffix: str) -> bool:
   return (rel.startswith("evidence/") and suffix == ".txt") or suffix in CORE_AUDIT_TEXT_EXTS
 
 
+_JSON_OBJ_PAIRS = object()
+
+
 def _scan_decoded_json_secrets(
     obj: Any, patterns: list[re.Pattern[str]], hits: set[int]
 ) -> None:
-  if isinstance(obj, str):
-    hits.update(audit_guard.find_secret_matches(obj, patterns))
-    return
-  if isinstance(obj, list):
-    for item in obj:
-      _scan_decoded_json_secrets(item, patterns, hits)
-    return
-  if isinstance(obj, dict):
-    for k, v in obj.items():
-      if isinstance(k, str):
-        hits.update(audit_guard.find_secret_matches(k, patterns))
-      if audit_guard.is_sensitive_unredacted_pair(k, v):
-        hits.add(2)
-      _scan_decoded_json_secrets(v, patterns, hits)
+  stack: list[Any] = [obj]
+  while stack:
+    cur = stack.pop()
+    if isinstance(cur, str):
+      hits.update(audit_guard.find_secret_matches(cur, patterns))
+    elif isinstance(cur, tuple) and len(cur) == 2 and cur[0] is _JSON_OBJ_PAIRS:
+      for k, v in cur[1]:
+        if isinstance(k, str):
+          hits.update(audit_guard.find_secret_matches(k, patterns))
+        pair_v = {} if (isinstance(v, tuple) and len(v) == 2 and v[0] is _JSON_OBJ_PAIRS and not v[1]) else v
+        if audit_guard.is_sensitive_unredacted_pair(k, pair_v):
+          hits.add(2)
+        stack.append(v)
+    elif isinstance(cur, list):
+      stack.extend(cur)
+    elif isinstance(cur, dict):
+      for k, v in cur.items():
+        if isinstance(k, str):
+          hits.update(audit_guard.find_secret_matches(k, patterns))
+        if audit_guard.is_sensitive_unredacted_pair(k, v):
+          hits.add(2)
+        stack.append(v)
 
 
 def _find_file_secret_hits(
@@ -723,8 +734,11 @@ def _find_file_secret_hits(
   hits = set(audit_guard.find_secret_matches(text, patterns))
   if suffix == ".json":
     try:
-      parsed = json.loads(text)
+      parsed = json.loads(text, object_pairs_hook=lambda pairs: (_JSON_OBJ_PAIRS, pairs))
     except ValueError:
+      parsed = None
+    except RecursionError:
+      hits.add(0)
       parsed = None
     if parsed is not None:
       _scan_decoded_json_secrets(parsed, patterns, hits)
@@ -773,7 +787,10 @@ def scan_state_dir_redaction(
         if not _is_core_audit_file(rel, suffix):
           errors.append(f"Unexpected binary file inside state_dir: {rel}")
       for hit in _find_file_secret_hits(text, suffix, patterns):
-        errors.append(f"Redaction failure: sensitive pattern #{hit} matched in {rel}")
+        if hit == 0:
+          errors.append(f"Redaction failure: deeply nested JSON exceeded recursion limit in {rel}")
+        else:
+          errors.append(f"Redaction failure: sensitive pattern #{hit} matched in {rel}")
   return errors
 
 

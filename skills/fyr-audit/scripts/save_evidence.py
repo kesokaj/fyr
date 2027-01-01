@@ -111,7 +111,7 @@ def _redact_state_payload(name: str, raw: str, patterns: list[re.Pattern[str]]) 
     try:
       parsed = json.loads(raw)
       return json.dumps(audit_guard.redact_obj(parsed, patterns), indent=2) + "\n"
-    except ValueError:
+    except (ValueError, RecursionError):
       pass
   return audit_guard.redact_text(raw, patterns)
 

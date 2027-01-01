@@ -232,8 +232,24 @@ func hasConcreteEditBody(summary string) bool {
 }
 
 func stripRedactedPlaceholder(s string) string {
-	const marker = "[redacted by fyr]"
-	return strings.TrimSpace(strings.ReplaceAll(s, marker, " "))
+	const prefix = "[redacted by fyr"
+	var b strings.Builder
+	for i := 0; i < len(s); {
+		idx := strings.Index(s[i:], prefix)
+		if idx < 0 {
+			b.WriteString(s[i:])
+			break
+		}
+		b.WriteString(s[i : i+idx])
+		end := strings.IndexByte(s[i+idx:], ']')
+		if end < 0 {
+			b.WriteString(s[i+idx:])
+			break
+		}
+		b.WriteByte(' ')
+		i += idx + end + 1
+	}
+	return strings.TrimSpace(b.String())
 }
 
 func hasDiffPatchBody(s string) bool {
@@ -348,6 +364,9 @@ func explicitProposalsCiteSession(props []proposal, sessionID string) bool {
 	}
 	shortUUID := uuidPrefix8(id)
 	for _, p := range props {
+		if p.Target != "harness" {
+			continue
+		}
 		if proposalCitesSession(p, id, shortUUID) {
 			return true
 		}

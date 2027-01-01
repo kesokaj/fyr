@@ -71,14 +71,12 @@ _PEM_BEG, _PEM_END, _PEM_DASHES = "-----BEG" + "IN", "-----E" + "ND", "-----"
 _PRIV_KEY_RE, _PRIV_KEY_LABEL = r"PRIV" + r"ATE ?KEY", "PRIV" + "ATE KEY"
 KEY_BLOCK_OPEN_RE = re.compile(_PEM_BEG + r" ?(?:[A-Z0-9 ]{1,40})?" + _PRIV_KEY_RE + r"(?: ?BLOCK)?-----", re.IGNORECASE)
 KEY_BLOCK_CLOSE_RE = re.compile(_PEM_END + r" ?(?:[A-Z0-9 ]{1,40})?" + _PRIV_KEY_RE + r"(?: ?BLOCK)?-----", re.IGNORECASE)
-PEM_BEGIN_RE = KEY_BLOCK_OPEN_RE
-PEM_END_RE = KEY_BLOCK_CLOSE_RE
 _ASSIGN_KEY = (
     r"(?:[A-Za-z0-9_][A-Za-z0-9_-]{0,63}[_-])?(?:pa" + r"ss|p" + r"wd)(?:[_-][A-Za-z0-9_-]{0,63}|[0-9][A-Za-z0-9_-]{0,63})?"
     + r"|(?:[A-Za-z0-9_][A-Za-z0-9_-]{0,63})?(?:pa" + r"ss(?:word|wd|phrase)|(?:api|sec" + r"ret|acc" + r"ess|acc" + r"ount|sto" + r"rage)[_-]?" + r"key|tok" + r"en|sec" + r"ret)[A-Za-z0-9_-]{0,63}"
 )
 SENSITIVE_KEY_RE = re.compile(
-    r"(?i)^(?:" + _ASSIGN_KEY + r"|(?:[A-Za-z0-9_][A-Za-z0-9_-]{0,63})?(?:auth" + r"(?:orization)?|priv" + r"ate[_-]?key|(?:set[_-]?)?cook" + r"ie|creden" + r"tials?|bear" + r"er)(?:[_-][A-Za-z0-9_-]{1,63})?)$"
+    r"(?i)^(?:" + _ASSIGN_KEY + r"|(?:[A-Za-z0-9_][A-Za-z0-9_-]{0,63})?(?:auth" + r"(?:orization)?|priv" + r"ate[_-]?key|(?:set[_-]?)?cook" + r"ie|creden" + r"tials?|bear" + r"er)(?:[_-][A-Za-z0-9_-]{1,63})?)\Z"
 )
 _TOK_BOUNDARY = r"(?:(?<![A-Za-z0-9])|(?<=\\n)|(?<=\\r)|(?<=\\t))"
 _WORD_BOUNDARY = r"(?:(?<![A-Za-z0-9_])|(?<=\\n)|(?<=\\r)|(?<=\\t))"
@@ -112,16 +110,13 @@ _BUILTIN_PAT_SPECS: list[tuple[re.Pattern[str], tuple[str, ...], bool]] = [
     (re.compile(r"(?i)(?:account" + r"key|sharedaccess" + r"key|storage_" + r"key|access_" + r"key)[ \t]*=[ \t]*(?!\"\[REDACTED\]\"|'\[REDACTED\]'|\[REDACTED\](?![^\s,;\"']))(?:\"(?:[^\"\\\r\n]|\\.)+\"|'(?:[^'\\\r\n]|\\.)+'|[^\s;\"']+)"), ("key",), True),
     (re.compile(r"(?i)" + _WORD_BOUNDARY + r"auth" + r"orization[\"']?[ \t]*(?::[ \t]*(?:\"" + _AUTH_SKIP + r"\")[^\"\r\n]+\"|'" + _AUTH_SKIP + r"')[^'\r\n]+'|" + _AUTH_SKIP + r"(?![^\s,;\"'\]}]))(?:\[REDACTED\])?[^\s\"'][^\r\n\"']*)|=[ \t]*(?:\"" + _AUTH_SKIP + r"\")[^\"\r\n]+\"|'" + _AUTH_SKIP + r"')[^'\r\n]+'|[A-Za-z0-9._\-]+[ \t]+(?!\[REDACTED\](?![^\s,;\"'\]}]))(?:\[REDACTED\])?[A-Za-z0-9._\-~+/=:,]+))"), ("auth" + "orization",), True),
     (re.compile(r"(?i)" + _WORD_BOUNDARY + r"bear" + r"er\s+(?!\[REDACTED\](?![^\s,;\"']))(?:\[REDACTED\])?[A-Za-z0-9._\-~+/]{12,}=*"), ("bear" + "er",), True),
-    (re.compile(r"(?i)(?:set-)?" + r"cook" + r"ie[\"']?\s*:\s*(?!\[REDACTED\](?![^\s,;\"']))[^\r\n]+|document\.cook" + r"ie\s*=\s*(?!\[REDACTED\])[^\r\n;]+"), ("cook" + "ie",), True),
+    (re.compile(r"(?i)(?:set-)?" + r"cook" + r"ie[\"']?[ \t]*:[ \t]*(?![ \t]*(?:\"(?:\[REDACTED\]|)\"(?=[ \t]*(?:[,;\]}]|$|\r|\n))|'(?:\[REDACTED\]|)'(?=[ \t]*(?:[,;\]}]|$|\r|\n))|(?:null|\[REDACTED\])(?=[ \t]*(?:[,;\"'\]}]|$|\r|\n))))[^\r\n]+|document\.cook" + r"ie[ \t]*=[ \t]*(?![ \t]*(?:\"(?:\[REDACTED\]|)\"|'(?:\[REDACTED\]|)'|\[REDACTED\](?![^\s,;\"'])))[^\r\n;]+"), ("cook" + "ie",), True),
     (re.compile(r"(?i)(?:^|(?<=\s))(?:-b|--cook" + r"ie)[ =](?:\"(?!\[REDACTED\])[^\s\"=\r\n]+=[^\s\"\r\n][^\"\r\n]*\"|'(?!\[REDACTED\])[^\s'=\r\n]+=[^\s'\r\n][^'\r\n]*'|[\"']?(?!\[REDACTED\])\S+=\S+)"), ("-b", "--cook" + "ie"), True),
     (re.compile(_TOK_BOUNDARY + r"ey" + r"J[A-Za-z0-9_\-]{8,}\.(?:[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]*|[A-Za-z0-9_\-]*\.[A-Za-z0-9_\-]{8,})"), ("ey" + "J",), False),
     (re.compile(_SCHEME_BOUNDARY + r"[A-Za-z][A-Za-z0-9+.\-]{0,31}:" + r"//(?:[^/\s:@\"'<>]*:(?!\[REDACTED\]@)[^/\s@\"'<>]+@|(?!\[REDACTED\]@)[^/\s:@\"'<>]{16,}:?@)"), ("://",), False),
     (re.compile(r"(?i)" + _FLAG_BOUNDARY + r"(?:-" + r"u|--us" + r"er|--user" + r"name)(?:\s+|=|[\"']\s*,\s*[\"'])?\\?[\"']?(?:[A-Za-z0-9_.][^\s:%\"']*)?[\"']?[:%][\"']?(?!\[REDACTED\])[^\s\"']+"), ("-u", "--us" + "er"), True),
-    (re.compile(r"(?i)\b(?:ssh" + r"pass|my" + r"sql\S*|maria" + r"db\S*|redis-" + r"cli|docker\s+lo" + r"gin|podman\s+lo" + r"gin|mon" + r"go(?:sh)?|sql" + r"cmd)\b[^\n]*?\s-[pa]\s*(?!\[REDACTED\])\S+"), ("ssh" + "pass", "my" + "sql", "maria" + "db", "redis-", "lo" + "gin", "mon" + "go", "sql" + "cmd"), True),
     (re.compile(r"(?i)\bht" + r"passwd\s+-[a-z]*b[a-z]*(?:\s+\S+)*"), ("ht" + "passwd",), True),
-    (re.compile(r"(?i:\bld" + r"ap\w+\b)[^\n]*?\s-w\s*(?!\[REDACTED\])\S+"), ("ld" + "ap",), True),
     (re.compile(r"(?i)-pa" + r"ss(?:in|out|word)?\s+[\"']?pa" + r"ss:(?!\[REDACTED\])\S+|-(?:src|dest)?(?:sto" + r"re|ke" + r"y)pa" + r"ss\s+(?!\[REDACTED\])\S+"), ("pa" + "ss",), True),
-    (re.compile(r"(?i)\blf" + r"tp\b[^\n]*?\s-u\s*[^\s,]+,(?!\[REDACTED\])\S+"), ("lf" + "tp",), True),
     (re.compile(r'(?i)"au' + r'th"\s*:\s*"(?!\[REDACTED\]")[A-Za-z0-9+/=]{8,}"|(?:["\']?_?au' + r'th["\']?|\.?dockerconfig' + r'json["\']?)\s*[:=]\s*["\']?(?!\[REDACTED\])[A-Za-z0-9+/]{16,}={0,2}'), ("au" + "th", "dockerconfig" + "json"), True),
     (re.compile(r"(?i)creden" + r"tials?[\"']?\s*[:=]\s*[\"']?(?!\[REDACTED\])[A-Za-z0-9+=_\-][A-Za-z0-9+/=_.\-]{15,}"), ("creden" + "tial",), True),
 ]
@@ -147,6 +142,23 @@ _PEM_CLOSE_CANDIDATE_RE = re.compile(_PEM_END + r"[^-\r\n]{1,64}(?:-----)?|(?:[\
 _NUMERIC_COUNT_PREFIXES = frozenset({"est", "always_on_est", "input", "output", "max", "min", "total", "actual", "cache", "cache_read", "cacheread", "cache_write", "cachewrite", "cached", "prompt", "completion", "context", "budget", "used", "limit", "num", "count", "window", "last_actual", "lastactual", "turn", "peak"})
 _PROSE_COMPOUND_KEYS = frozenset({"must-pa" + "ss", "must_pa" + "ss", "fast-pa" + "ss", "smoke-pa" + "ss", "first-pa" + "ss", "second-pa" + "ss", "single-pa" + "ss", "multi-pa" + "ss"})
 _NUMERIC_TOK_METRIC_KEYS = frozenset({"mean_tok" + "en_efficiency", "tok" + "en_efficiency", "tok" + "ens_in", "tok" + "ens_out", "tok" + "en_count", "tok" + "en_budget", "tok" + "en_limit"})
+_CLI_FLAG_SPECS: tuple[tuple[tuple[str, ...], re.Pattern[str], re.Pattern[str]], ...] = (
+    (
+        ("ssh" + "pass", "my" + "sql", "maria" + "db", "redis-", "lo" + "gin", "mon" + "go", "sql" + "cmd"),
+        re.compile(r"(?i)\b(?:ssh" + r"pass|my" + r"sql\S*|maria" + r"db\S*|redis-" + r"cli|docker[ \t]+lo" + r"gin|podman[ \t]+lo" + r"gin|mon" + r"go(?:sh)?|sql" + r"cmd)\b"),
+        re.compile(r"(?i)[ \t\r\f\v]-[pa][ \t\r\f\v]*(?!\"\[REDACTED\]\"|'\[REDACTED\]'|\[REDACTED\](?![^\s,;\"']))\S+"),
+    ),
+    (
+        ("ld" + "ap",),
+        re.compile(r"(?i)\bld" + r"ap\w+\b"),
+        re.compile(r"[ \t\r\f\v]-w[ \t\r\f\v]*(?!\"\[REDACTED\]\"|'\[REDACTED\]'|\[REDACTED\](?![^\s,;\"']))\S+"),
+    ),
+    (
+        ("lf" + "tp",),
+        re.compile(r"(?i)\blf" + r"tp\b"),
+        re.compile(r"(?i)[ \t\r\f\v]-u[ \t\r\f\v]*[^\s,]+,(?!\"\[REDACTED\]\"|'\[REDACTED\]'|\[REDACTED\](?![^\s,;\"']))\S+"),
+    ),
+)
 _JSON_FLOAT_RE = re.compile(r"^-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?\Z")
 _BENIGN_BARE_LITERALS = frozenset({"true", "false", "null", "none"})
 
@@ -236,7 +248,15 @@ def _eval_cred_assign_match(s: str, m: re.Match[str]) -> tuple[tuple[int, int] |
   span_start = m.start("flag") if flag else (m.start("qopen") if qopen and qopen == qclose else m.start("key"))
   val_start = m.end()
   quoted, q_end = _scan_quoted_value(s, val_start)
-  if q_end >= 0 and quoted is not None: return ((span_start, q_end), q_end) if quoted and quoted != "[REDACTED]" else (None, sep_end)
+  if q_end >= 0 and quoted is not None:
+    if not quoted or quoted == "[REDACTED]":
+      return None, sep_end
+    key = m.group("key").lower()
+    if sep == ":" and not flag and key in _PROSE_COMPOUND_KEYS:
+      return None, sep_end
+    if not flag and "api" not in key and _is_numeric_token_metric_key(key) and _is_json_metric_number(quoted):
+      return None, sep_end
+    return (span_start, q_end), q_end
   end = val_start
   while end < len(s) and s[end] not in (" ", "\t", "\n", "\f", "\r"): end += 1
   v = s[val_start:end].rstrip(",;)\"'")
@@ -260,6 +280,27 @@ def _find_cred_assign_spans(s: str) -> list[tuple[int, int]]:
     span, next_off = _eval_cred_assign_match(s, m)
     if span is not None: spans.append(span)
     off = next_off if next_off > off else max(m.end(), off + 1)
+  return spans
+
+def _find_cli_flag_secret_spans(s: str) -> list[tuple[int, int]]:
+  spans: list[tuple[int, int]] = []
+  off = 0
+  for line in s.splitlines(keepends=True):
+    low = line.lower()
+    for needles, tool_re, flag_re in _CLI_FLAG_SPECS:
+      if not any(nd in low for nd in needles):
+        continue
+      pos = 0
+      while pos < len(line):
+        tm = tool_re.search(line, pos)
+        if tm is None:
+          break
+        fm = flag_re.search(line, tm.end())
+        if fm is None:
+          break
+        spans.append((off + tm.start(), off + fm.end()))
+        pos = fm.end()
+    off += len(line)
   return spans
 
 def _is_orphan_pem_close_match(s: str, start: int, end: int) -> bool:
@@ -385,7 +426,7 @@ def _orphan_pem_escaped_nl_start(s: str, m_start: int, min_offset: int) -> int:
   off = min_offset
   for seg in parts[:-1]: prev_lines.append((off, seg[:-2] if seg.endswith("\\r") else seg)); off += len(seg) + 2
   prev_lines = prev_lines[-_MAX_ORPHAN_PEM_LOOKBACK_LINES:]
-  n, tail_idx = len(prev_lines), _scan_orphan_pem_tail_idx(prev_lines[-_MAX_ORPHAN_PEM_LOOKBACK_LINES:])
+  n, tail_idx = len(prev_lines), _scan_orphan_pem_tail_idx(prev_lines)
   start_off = prev_lines[tail_idx][0] if tail_idx < n else m_start
   if tail_idx > 0:
     b_off, b_seg = prev_lines[tail_idx - 1]
@@ -467,7 +508,7 @@ def _pat_may_match(pat: re.Pattern[str], text: str, low_cache: list[str | None])
   return any(n in low_cache[0] for n in needles)
 
 def _find_secret_spans(s: str, patterns: list[re.Pattern[str]]) -> list[tuple[int, int]]:
-  spans = _find_pem_spans(s) + _find_cred_assign_spans(s)
+  spans = _find_pem_spans(s) + _find_cred_assign_spans(s) + _find_cli_flag_secret_spans(s)
   low_cache: list[str | None] = [None]
   for pat in patterns:
     if _pat_may_match(pat, s, low_cache): spans.extend((m.start(), m.end()) for m in pat.finditer(s) if m.start() < m.end())
@@ -478,8 +519,6 @@ def redact_key_blocks(text: str) -> str:
   spans = _find_pem_spans(text)
   return _apply_redaction_spans(text, spans) if spans else text
 
-redact_pem_blocks = redact_key_blocks
-
 def redact_text(text: str, patterns: list[re.Pattern[str]]) -> str:
   out = redact_key_blocks(text)
   low_cache: list[str | None] = [None]
@@ -487,8 +526,8 @@ def redact_text(text: str, patterns: list[re.Pattern[str]]) -> str:
     if _pat_may_match(pat, out, low_cache):
       new_out = pat.sub("[REDACTED]", out)
       if new_out != out: out, low_cache[0] = new_out, None
-  assign_spans = _find_cred_assign_spans(out)
-  if assign_spans: out = _apply_redaction_spans(out, assign_spans)
+  extra_spans = _find_cred_assign_spans(out) + _find_cli_flag_secret_spans(out)
+  if extra_spans: out = _apply_redaction_spans(out, extra_spans)
   if "\x00" in out:
     idx_map = [i for i, ch in enumerate(out) if ch != "\x00"]
     nul_stripped = "".join(out[i] for i in idx_map)
@@ -498,30 +537,59 @@ def redact_text(text: str, patterns: list[re.Pattern[str]]) -> str:
   return out
 
 def is_sensitive_unredacted_pair(key: Any, val: Any) -> bool:
-  if not isinstance(key, str) or not isinstance(val, str) or not val or val == "[REDACTED]" or not SENSITIVE_KEY_RE.match(key): return False
-  low = key.lower()
-  return low not in _PROSE_COMPOUND_KEYS and not ("api" not in low and _is_numeric_token_metric_key(low) and _is_json_metric_number(val))
+  if not isinstance(key, str) or val is None or isinstance(val, bool) or val in ("", "[REDACTED]", [], (), {}):
+    return False
+  cands = (key, key.strip(), key.replace("\x00", ""), key.replace("\x00", "").strip(), key.replace("\x00", " ").strip()) if ("\x00" in key or key != key.strip()) else (key,)
+  low = next((c.lower() for c in cands if c and SENSITIVE_KEY_RE.match(c)), "")
+  if not low or low in _PROSE_COMPOUND_KEYS:
+    return False
+  if isinstance(val, str):
+    return not ("api" not in low and _is_numeric_token_metric_key(low) and _is_json_metric_number(val))
+  if isinstance(val, (int, float)):
+    return not ("api" not in low and _is_numeric_token_metric_key(low) and _is_json_metric_number(str(val)))
+  return isinstance(val, (list, tuple, dict))
 
 def redact_obj(obj: Any, patterns: list[re.Pattern[str]]) -> Any:
-  if isinstance(obj, str): return redact_text(obj, patterns)
-  if isinstance(obj, list): return [redact_obj(item, patterns) for item in obj]
-  if isinstance(obj, tuple): return [redact_obj(item, patterns) for item in obj]
-  if isinstance(obj, dict):
-    out: dict[Any, Any] = {}
-    for k, v in obj.items():
-      rk = redact_text(k, patterns) if isinstance(k, str) else k
-      if is_sensitive_unredacted_pair(k, v): rv: Any = "[REDACTED]"
-      else: rv = redact_obj(v, patterns)
-      if rk in out and type(out[rk]) is int and type(rv) is int: out[rk] = out[rk] + rv
-      else: out[rk] = rv
-    return out
-  return obj
+  if isinstance(obj, str):
+    return redact_text(obj, patterns)
+  if not isinstance(obj, (list, tuple, dict)):
+    return obj
+  root_box: list[Any] = [None]
+  stack: list[tuple[Any, Any, Any, bool, bool]] = [(root_box, 0, obj, False, False)]
+  while stack:
+    parent, slot, val, is_dict, raw_done = stack.pop()
+    if raw_done:
+      res: Any = val
+    elif isinstance(val, str):
+      res = redact_text(val, patterns)
+    elif isinstance(val, (list, tuple)):
+      res = [None] * len(val)
+      for idx in range(len(val) - 1, -1, -1):
+        stack.append((res, idx, val[idx], False, False))
+    elif isinstance(val, dict):
+      res = {}
+      for k, v in reversed(list(val.items())):
+        rk = redact_text(k, patterns) if isinstance(k, str) else k
+        if is_sensitive_unredacted_pair(k, v):
+          stack.append((res, rk, "[REDACTED]", True, True))
+        else:
+          stack.append((res, rk, v, True, False))
+    else:
+      res = val
+    if is_dict:
+      if slot in parent and type(parent[slot]) is int and type(res) is int:
+        parent[slot] = parent[slot] + res
+      else:
+        parent[slot] = res
+    else:
+      parent[slot] = res
+  return root_box[0]
 
 def find_secret_matches(text: str, patterns: list[re.Pattern[str]]) -> list[int]:
   variants = [text, text.replace("\x00", ""), text.replace("\x00", " ")] if "\x00" in text else [text]
   hits: list[int] = []
   if any(_find_pem_spans(v) for v in variants): hits.append(1)
-  if any(_find_cred_assign_spans(v) for v in variants): hits.append(2)
+  if any(_find_cred_assign_spans(v) or _find_cli_flag_secret_spans(v) for v in variants): hits.append(2)
   low_caches: list[list[str | None]] = [[None] for _ in variants]
   for idx, pat in enumerate(patterns, start=3):
     if any(_pat_may_match(pat, v, lc) and pat.search(v) for v, lc in zip(variants, low_caches)): hits.append(idx)
@@ -926,7 +994,7 @@ def load_json_dict(path: Path, label: str) -> tuple[dict[str, Any] | None, str |
   try:
     raw = path.read_text(encoding="utf-8", errors="replace")
     data = json.loads(raw)
-  except (OSError, ValueError) as exc:
+  except (OSError, ValueError, RecursionError) as exc:
     return None, f"Invalid JSON in {label}: {exc}"
   if not isinstance(data, dict):
     return None, f"{label} root must be a JSON object, got {type(data).__name__}"
@@ -1488,23 +1556,50 @@ def is_binary_bytes(data: bytes) -> bool:
   return False
 
 
-def _scan_decoded_json_secrets(obj: Any, patterns: list[re.Pattern[str]], hits: set[int]) -> None:
-  if isinstance(obj, str): hits.update(find_secret_matches(obj, patterns)); return
-  if isinstance(obj, list):
-    for item in obj: _scan_decoded_json_secrets(item, patterns, hits)
-    return
-  if isinstance(obj, dict):
-    for k, v in obj.items():
-      if isinstance(k, str): hits.update(find_secret_matches(k, patterns))
-      if is_sensitive_unredacted_pair(k, v): hits.add(2)
-      _scan_decoded_json_secrets(v, patterns, hits)
+_JSON_OBJ_PAIRS = object()
 
-def _find_file_secret_hits(text: str, suffix: str, patterns: list[re.Pattern[str]]) -> list[int]:
+
+def _scan_decoded_json_secrets(
+    obj: Any, patterns: list[re.Pattern[str]], hits: set[int]
+) -> None:
+  stack: list[Any] = [obj]
+  while stack:
+    cur = stack.pop()
+    if isinstance(cur, str):
+      hits.update(find_secret_matches(cur, patterns))
+    elif isinstance(cur, tuple) and len(cur) == 2 and cur[0] is _JSON_OBJ_PAIRS:
+      for k, v in cur[1]:
+        if isinstance(k, str):
+          hits.update(find_secret_matches(k, patterns))
+        pair_v = {} if (isinstance(v, tuple) and len(v) == 2 and v[0] is _JSON_OBJ_PAIRS and not v[1]) else v
+        if is_sensitive_unredacted_pair(k, pair_v):
+          hits.add(2)
+        stack.append(v)
+    elif isinstance(cur, list):
+      stack.extend(cur)
+    elif isinstance(cur, dict):
+      for k, v in cur.items():
+        if isinstance(k, str):
+          hits.update(find_secret_matches(k, patterns))
+        if is_sensitive_unredacted_pair(k, v):
+          hits.add(2)
+        stack.append(v)
+
+
+def _find_file_secret_hits(
+    text: str, suffix: str, patterns: list[re.Pattern[str]]
+) -> list[int]:
   hits = set(find_secret_matches(text, patterns))
   if suffix == ".json":
-    try: parsed = json.loads(text)
-    except ValueError: parsed = None
-    if parsed is not None: _scan_decoded_json_secrets(parsed, patterns, hits)
+    try:
+      parsed = json.loads(text, object_pairs_hook=lambda pairs: (_JSON_OBJ_PAIRS, pairs))
+    except ValueError:
+      parsed = None
+    except RecursionError:
+      hits.add(0)
+      parsed = None
+    if parsed is not None:
+      _scan_decoded_json_secrets(parsed, patterns, hits)
   return sorted(hits)
 
 
@@ -1566,7 +1661,10 @@ def scan_state_dir_redaction(
         errors.append(f"Unexpected binary file in state_dir: {rel}")
       decoded = raw_bytes.decode("utf-8", errors="replace")
       for hit in _find_file_secret_hits(decoded, fp.suffix.lower(), patterns):
-        errors.append(f"Redaction failure: sensitive pattern #{hit} matched in {rel}")
+        if hit == 0:
+          errors.append(f"Redaction failure: deeply nested JSON exceeded recursion limit in {rel}")
+        else:
+          errors.append(f"Redaction failure: sensitive pattern #{hit} matched in {rel}")
   return errors
 
 
