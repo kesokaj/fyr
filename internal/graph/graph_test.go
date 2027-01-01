@@ -682,3 +682,243 @@ func TestGraphA11yToggleAndEmptyState(t *testing.T) {
 		}
 	}
 }
+
+func sampleJSBehavioralInput() Input {
+	return Input{
+		RepoName: "demo-\"q\"\\repo\nline",
+		Packages: []PackageInput{
+			{Path: "cmd/app", Layer: "cmd", FileCount: 1, SymbolCount: 1, LineCount: 40, PageRank: 0.40, Community: 0, GodNode: true},
+			{Path: "internal/core", Layer: "internal", FileCount: 2, SymbolCount: 2, LineCount: 120, PageRank: 0.35, Community: 0},
+			{Path: "web/ui", Layer: "web", FileCount: 1, SymbolCount: 1, LineCount: 60, PageRank: 0.15, Community: 1},
+			{Path: "internal/onlytest", Layer: "internal", FileCount: 1, SymbolCount: 1, LineCount: 30, PageRank: 0.10, Community: 2},
+		},
+		Files: []FileInput{
+			{Path: "cmd/app/main.go", Pkg: "cmd/app", PkgIdx: 0, Layer: "cmd", SymbolCount: 1, LineCount: 40, PageRank: 0.35, Community: 0, ClampHits: 1, RepeatReads: 1, ChurnScore: 2},
+			{Path: "internal/core/engine.go", Pkg: "internal/core", PkgIdx: 1, Layer: "internal", SymbolCount: 1, LineCount: 80, PageRank: 0.30, Community: 0, ClampHits: 3, RepeatReads: 4, ChurnScore: 7},
+			{Path: "internal/core/engine_test.go", Pkg: "internal/core", PkgIdx: 1, Layer: "internal", IsTest: true, SymbolCount: 1, LineCount: 40, PageRank: 0.10, Community: 0},
+			{Path: "web/ui/view.ts", Pkg: "web/ui", PkgIdx: 2, Layer: "web", SymbolCount: 1, LineCount: 60, PageRank: 0.15, Community: 1},
+			{Path: "internal/onlytest/helper_test.go", Pkg: "internal/onlytest", PkgIdx: 3, Layer: "internal", IsTest: true, SymbolCount: 1, LineCount: 30, PageRank: 0.10, Community: 2},
+		},
+		Symbols: []SymbolInput{
+			{Name: "main", QualName: "cmd/app.main", Kind: "func", Pkg: "cmd/app", PkgIdx: 0, File: "cmd/app/main.go", FileIdx: 0, StartLine: 5, EndLine: 20, Sig: "func main()", PageRank: 0.40, Community: 0},
+			{Name: "Run", QualName: "internal/core.Run", Kind: "func", Pkg: "internal/core", PkgIdx: 1, File: "internal/core/engine.go", FileIdx: 1, StartLine: 10, EndLine: 45, Sig: "func Run() error", Exported: true, PageRank: 0.35, Community: 0},
+			{Name: "TestRun", QualName: "internal/core.TestRun", Kind: "func", Pkg: "internal/core", PkgIdx: 1, File: "internal/core/engine_test.go", FileIdx: 2, StartLine: 5, EndLine: 20, IsTest: true, PageRank: 0.10, Community: 0},
+			{Name: "render", QualName: "web/ui.render", Kind: "func", Pkg: "web/ui", PkgIdx: 2, File: "web/ui/view.ts", FileIdx: 3, StartLine: 1, EndLine: 30, Exported: true, PageRank: 0.15, Community: 1},
+		},
+		PkgEdges:       []EdgeInput{{0, 1, 3, 1, KindCall | KindImport}, {1, 0, 2, 0, KindCall}, {1, 2, 1, 0, KindImport}, {3, 1, 0, 2, KindCall}},
+		FileEdges:      []EdgeInput{{0, 1, 3, 0, KindCall}, {1, 3, 1, 0, KindImport}, {2, 1, 0, 4, KindCall}},
+		SymEdges:       []EdgeInput{{0, 1, 2, 0, KindCall}, {2, 1, 0, 3, KindCall}},
+		PkgCycles:      [][]int{{0, 1}},
+		HiddenCoupling: []HiddenCouplingInput{{FileAIdx: 0, FileBIdx: 3, Count: 5, Kind: "co_modified"}},
+		FileLinks:      map[string]RecordLinks{"internal/core/engine.go": {Bugs: 1, ADRs: 1, IDs: []string{"ADR-202", "BUG-101"}}},
+	}
+}
+
+func writeGraphJSFixtureFiles(t *testing.T, dir string) (string, string, string) {
+	t.Helper()
+	bundle := strings.Join([]string{
+		graphJSState, graphJSLayout, graphJSRender, graphJSUI, graphJSBoot,
+		`globalThis.__g = { state, DATA, searchPool, cycleSet, cyclePairs, PACKAGES, FILES, SYMBOLS };`,
+	}, "\n")
+	var popBuf, empBuf bytes.Buffer
+	if err := RenderJSON(&popBuf, Build(sampleJSBehavioralInput())); err != nil {
+		t.Fatalf("RenderJSON populated: %v", err)
+	}
+	if err := RenderJSON(&empBuf, Build(Input{})); err != nil {
+		t.Fatalf("RenderJSON empty: %v", err)
+	}
+	files := [3]struct {
+		name string
+		data []byte
+	}{{"bundle.js", []byte(bundle)}, {"payload.json", popBuf.Bytes()}, {"empty.json", empBuf.Bytes()}}
+	var paths [3]string
+	for i, f := range files {
+		paths[i] = filepath.Join(dir, f.name)
+		if err := os.WriteFile(paths[i], f.data, 0o600); err != nil {
+			t.Fatalf("write %s: %v", f.name, err)
+		}
+	}
+	return paths[0], paths[1], paths[2]
+}
+
+// TestGraphJSRuntimeBehavior executes embedded internal/graph/assets/*.js in
+// Node against real RenderJSON payloads to verify layout, filtering, search,
+// neighborhood focus, escaping, and empty/edge invariants.
+func TestGraphJSRuntimeBehavior(t *testing.T) {
+	t.Parallel()
+	nodeBin, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node not installed; skipping JS behavioral tests")
+	}
+	dir := t.TempDir()
+	bundlePath, payloadPath, emptyPath := writeGraphJSFixtureFiles(t, dir)
+	harnessPath := filepath.Join(dir, "harness.js")
+	if err := os.WriteFile(harnessPath, []byte(graphJSBehavioralHarness), 0o600); err != nil {
+		t.Fatalf("write harness.js: %v", err)
+	}
+	out, err := exec.Command(nodeBin, harnessPath, bundlePath, payloadPath, emptyPath).CombinedOutput()
+	if err != nil {
+		t.Fatalf("node graph JS behavioral harness failed: %v\n%s", err, out)
+	}
+}
+
+const graphJSBehavioralHarness = `'use strict';
+const assert = require('node:assert');
+const fs = require('node:fs');
+const vm = require('node:vm');
+const [bundlePath, payloadPath, emptyPath] = process.argv.slice(2);
+const bundleSrc = fs.readFileSync(bundlePath, 'utf8');
+const eqJSON = (a, b, msg) => assert.strictEqual(JSON.stringify(a), JSON.stringify(b), msg);
+
+function makeClassList() {
+  const s = new Set();
+  return {
+    add: (...xs) => xs.forEach((x) => s.add(x)),
+    remove: (...xs) => xs.forEach((x) => s.delete(x)),
+    contains: (x) => s.has(x),
+    toggle: (x, f) => { const on = f === undefined ? !s.has(x) : !!f; on ? s.add(x) : s.delete(x); return on; },
+  };
+}
+function makeEl(tag) {
+  const listeners = new Map(), attrs = new Map(), noop = () => {};
+  const el = {
+    tagName: String(tag || 'div').toUpperCase(), className: '', textContent: '', value: '',
+    checked: false, type: '', title: '', href: '', download: '', style: {}, dataset: {},
+    children: [], classList: makeClassList(), clientWidth: 1280, clientHeight: 840, width: 0, height: 0,
+    get firstChild() { return el.children[0] || null; },
+    appendChild(c) { el.children.push(c); return c; },
+    removeChild(c) { const i = el.children.indexOf(c); if (i >= 0) el.children.splice(i, 1); return c; },
+    setAttribute(k, v) { attrs.set(k, String(v)); }, getAttribute(k) { return attrs.get(k); },
+    addEventListener(ev, fn) { if (!listeners.has(ev)) listeners.set(ev, []); listeners.get(ev).push(fn); },
+    dispatch(ev, evt) { for (const fn of (listeners.get(ev) || [])) fn(evt || { target: el, preventDefault: noop }); },
+    click() { el.dispatch('click'); }, focus: noop,
+    getBoundingClientRect() { return { left: 0, top: 0, width: 1280, height: 840 }; },
+    toDataURL() { return 'data:image/png;base64,'; },
+    getContext: () => ({
+      save: noop, restore: noop, scale: noop, translate: noop, fillRect: noop, beginPath: noop,
+      moveTo: noop, lineTo: noop, quadraticCurveTo: noop, closePath: noop, fill: noop, stroke: noop,
+      arc: noop, setLineDash: noop, fillText: noop, measureText: (s) => ({ width: String(s).length * 7 }),
+    }),
+  };
+  return el;
+}
+function bootGraph(jsonText) {
+  const byId = new Map(), blobs = [], revoked = [];
+  const dataEl = makeEl('script'); dataEl.textContent = jsonText; byId.set('graphData', dataEl);
+  const lvlBtns = ['pkg', 'file', 'sym'].map((l) => { const b = makeEl('button'); b.dataset.level = l; return b; });
+  const doc = {
+    documentElement: makeEl('html'), activeElement: null,
+    getElementById(id) { if (!byId.has(id)) byId.set(id, makeEl('div')); return byId.get(id); },
+    querySelectorAll: (sel) => (sel === '#levelSeg button' ? lvlBtns : []),
+    createElement: (tag) => makeEl(tag), createTextNode: (t) => ({ nodeType: 3, textContent: String(t) }),
+  };
+  const win = { innerWidth: 1280, innerHeight: 840, devicePixelRatio: 1, addEventListener() {} };
+  const ctx = vm.createContext({
+    document: doc, window: win, Math, Map, Set, Array, Object, String, Number, JSON, Infinity, isNaN,
+    requestAnimationFrame: () => 1, setTimeout: (fn) => { fn(); return 1; },
+    Blob: class { constructor(parts) { blobs.push(parts.join('')); } },
+    URL: { createObjectURL: () => 'blob:test', revokeObjectURL: (u) => revoked.push(u) },
+  });
+  vm.runInContext(bundleSrc, ctx);
+  return { ctx, byId, blobs, revoked };
+}
+
+// 1. Populated RenderJSON: layout, coordinates, physics, hull, hitTest
+const { ctx, byId, blobs, revoked } = bootGraph(fs.readFileSync(payloadPath, 'utf8'));
+const g = ctx.__g, st = g.state;
+assert.strictEqual(st.nodes.length, 3, 'prod pkg view excludes test-only pkg');
+assert.strictEqual(st.edges.length, 3, 'prod pkg view has 3 prod edges');
+assert.strictEqual(byId.get('statNodes').textContent, '3');
+assert.strictEqual(byId.get('statCycles').textContent, '1');
+assert.ok(g.cycleSet.has(0) && g.cycleSet.has(1) && g.cyclePairs.has('0:1') && g.cyclePairs.has('1:0'));
+assert.strictEqual(st.couplingArcs.length, 1, 'pkg hidden coupling aggregated from file pair');
+for (const n of st.nodes) assert.ok(Number.isFinite(n.x) && Number.isFinite(n.y) && n.r > 0);
+assert.ok(st.camZ >= 0.18 && st.camZ <= 2.2, 'fitCamera clamps camZ to [0.18, 2.2]');
+
+const sp = [{ comm: 0, pr: 0.9, hasPos: false, x: 0, y: 0 }, { comm: 0, pr: 0.2, hasPos: false, x: 0, y: 0 }, { comm: 1, pr: 0.5, hasPos: true, x: 42, y: -17 }];
+ctx.computeSpiralFallback(sp, 300);
+assert.ok(sp[2].x === 42 && sp[2].y === -17 && (sp[0].x !== sp[1].x || sp[0].y !== sp[1].y));
+ctx.computeSpiralFallback([], 300);
+assert.strictEqual(ctx.convexHull([[0, 0], [10, 0], [10, 10], [0, 10], [5, 5]]).length, 4);
+eqJSON(ctx.convexHull([[1, 2], [3, 4]]), [[1, 2], [3, 4]], 'hull < 3 returns input');
+
+st.physics = true; st.alpha = 0.5;
+assert.strictEqual(ctx.stepPhysics(), true);
+assert.ok(st.alpha < 0.5, 'stepPhysics decays alpha');
+const n0 = st.nodes[0], sx0 = n0.x, sy0 = n0.y;
+n0.vx = 1e6; n0.vy = -1e6;
+ctx.applySpringsAndGravity(st.nodes, 0.5);
+assert.ok(Math.abs(n0.x - sx0) <= 24.0001 && Math.abs(n0.y - sy0) <= 24.0001, 'velocity clamped to +-24');
+st.physics = false; assert.strictEqual(ctx.stepPhysics(), false);
+st.physics = true; st.alpha = 0.001; assert.strictEqual(ctx.stepPhysics(), false);
+
+const { w, h } = ctx.viewportSize();
+assert.strictEqual(ctx.hitTest((n0.x - st.camX) * st.camZ + w / 2, (n0.y - st.camY) * st.camZ + h / 2).origIdx, n0.origIdx);
+assert.strictEqual(ctx.hitTest(-99999, -99999), null);
+
+// 2. Filter transitions (positive + non-matching negative cases)
+st.includeTests = true; ctx.rebuildGraph();
+assert.strictEqual(st.nodes.length, 4); assert.strictEqual(st.edges.length, 4);
+st.lang = 'ts'; ctx.rebuildGraph();
+assert.strictEqual(st.nodes.length, 1); assert.strictEqual(st.nodes[0].lang, 'ts');
+st.lang = 'rust'; ctx.rebuildGraph();
+assert.ok(st.nodes.length === 0 && st.edges.length === 0 && st.camX === 0 && st.camY === 0 && st.camZ === 1);
+assert.strictEqual(ctx.stepPhysics(), false, 'empty filtered graph stops physics');
+st.lang = 'all'; st.includeTests = false; st.filterComm = 1; ctx.rebuildGraph();
+assert.strictEqual(st.nodes.length, 1); assert.strictEqual(st.nodes[0].comm, 1);
+st.filterComm = 999; ctx.rebuildGraph(); assert.strictEqual(st.nodes.length, 0);
+st.filterComm = null; st.edgeMask = 8; ctx.rebuildGraph(); assert.strictEqual(st.edges.length, 2);
+st.edgeMask = 0; ctx.rebuildGraph();
+
+// 3. Focus neighborhood (1-hop, 2-hop, missing/OOB safety), level drill, symCap, recolor
+ctx.focusNode(0, 1);
+assert.ok(st.focus && st.focus.hops === 1 && byId.get('focusBanner').classList.contains('show'));
+eqJSON(st.nodes.map((n) => n.origIdx).sort((a, b) => a - b), [0, 1], '1-hop from pkg 0');
+ctx.focusNode(0, 2);
+eqJSON(st.nodes.map((n) => n.origIdx).sort((a, b) => a - b), [0, 1, 2], '2-hop reaches pkg 2');
+const prevFocus = st.focus;
+ctx.focusNode(9999, 1); ctx.focusNode(-1, 1);
+assert.strictEqual(st.focus, prevFocus, 'missing origIdx focusNode no-ops');
+st.focus = { level: 'pkg', rootIndices: new Set([-1, 9999]), hops: 1, label: 'bad' };
+eqJSON(ctx.collectFocusedOrigins(g.PACKAGES, g.DATA.pkgEdges), [], 'OOB focus roots return []');
+
+ctx.setLevel('sym', true);
+assert.strictEqual(st.nodes.length, 3, 'prod sym view excludes TestRun');
+st.symCap = 1; ctx.rebuildGraph();
+assert.strictEqual(st.nodes.length, 1); assert.strictEqual(st.nodes[0].label, 'main');
+st.symCap = 400; ctx.rebuildGraph();
+assert.strictEqual(ctx.resolveNodeLinks('sym', g.SYMBOLS[1]).bugs, 1);
+assert.strictEqual(ctx.resolveNodeChurn('sym', g.SYMBOLS[1]).score, 7);
+assert.strictEqual(ctx.resolveNodeLinks('sym', { fileIdx: 9999 }).bugs, 0);
+assert.strictEqual(ctx.resolveNodeChurn('sym', { fileIdx: 9999 }).score, 0);
+for (const mode of ['comm', 'layer', 'churn', 'deg']) {
+  st.colorBy = mode; ctx.recolorNodes();
+  for (const n of st.nodes) assert.ok(n.color.startsWith('#'));
+}
+ctx.selectNode(9999); ctx.draw();
+
+// 4. Search (match + click focus, non-matching .sr-empty, blank clear), DOT escaping & zoom bounds
+const sIn = byId.get('searchInput'), sRes = byId.get('searchResults');
+sIn.value = 'engine'; sIn.dispatch('input');
+assert.ok(sRes.style.display === 'block' && sRes.children.length >= 1 && sRes.children[0].className === 'sr-item');
+sRes.children[0].click();
+assert.ok(sRes.style.display === 'none' && st.focus !== null);
+sIn.value = 'zzz_no_such_symbol_zzz'; sIn.dispatch('input');
+assert.ok(sRes.children.length === 1 && sRes.children[0].className === 'sr-empty' && sRes.children[0].children[0].textContent === 'No matches');
+sIn.value = '   '; sIn.dispatch('input'); assert.strictEqual(sRes.style.display, 'none');
+
+assert.strictEqual(ctx.escapeDotClient('a\\"b\nc\rd\te'), 'a\\\\\\"b\\nc\\rd\\te');
+ctx.exportVisibleDOT();
+assert.ok(blobs.length === 1 && blobs[0].includes('digraph "demo-\\"q\\"\\\\repo\\nline"'));
+eqJSON(revoked, ['blob:test']);
+const canvasEl = byId.get('canvas');
+for (let i = 0; i < 60; i++) canvasEl.dispatch('wheel', { deltaY: -100, clientX: 640, clientY: 420, preventDefault() {} });
+assert.ok(st.camZ <= 6.0 && st.camZ > 5.0, 'wheel zoom-in clamps at 6.0');
+for (let i = 0; i < 120; i++) canvasEl.dispatch('wheel', { deltaY: 100, clientX: 640, clientY: 420, preventDefault() {} });
+assert.ok(st.camZ >= 0.08 && st.camZ < 0.1, 'wheel zoom-out clamps at 0.08');
+
+// 5. Empty RenderJSON payload boot & safe draw
+const emptyRun = bootGraph(fs.readFileSync(emptyPath, 'utf8'));
+assert.ok(emptyRun.ctx.__g.state.nodes.length === 0 && emptyRun.ctx.__g.state.edges.length === 0 && emptyRun.ctx.__g.state.camZ === 1);
+emptyRun.ctx.draw();
+`

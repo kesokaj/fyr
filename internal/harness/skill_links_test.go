@@ -22,9 +22,7 @@ var (
 	// forked skills (skills/VENDORED.md ## Forks) whose links are upstream's own
 	// and must not be edited in place. All other markdown files inside forks
 	// (SKILL.md and locally authored reference docs) are link-checked.
-	verbatimForkDocs = map[string]bool{
-		"frontend-slate-ui/references/README.md": true,
-	}
+	verbatimForkDocs = map[string]bool{}
 )
 
 // TestSkillLinksResolve: every relative link and every backticked

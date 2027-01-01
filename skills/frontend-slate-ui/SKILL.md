@@ -22,7 +22,7 @@ SlateUI (`github.com/angularcafe/slateui`) is an MIT-licensed Angular directive 
 | `references/components/*.ts` | Full verbatim TypeScript source of all 27 directives (`accordion`, `alert-dialog`, `alert`, `avatar`, `badge`, `breadcrumb`, `button`, `card`, `checkbox`, `dialog`, `dropdown-menu`, `form-field`, `input`, `label`, `popover`, `progress`, `radio-group`, `separator`, `sheet`, `skeleton`, `switch`, `table`, `tabs`, `textarea`, `toggle-group`, `toggle`, `tooltip`) + `public-api.ts` |
 | `references/docs/pages/` | Complete `slateui.dev` docs (`introduction`, `installation`, `cli`, `components-json`, `theming`, `dark-mode`, and all 26 component usage/example pages) |
 | `references/themes/` | Upstream `styles.constants.ts` (`neutral`, `slate`, `zinc`, `stone`, `gray`), `docs-styles.css`, `tw-animate.css`, and WCAG AA-verified [antigravity-slate.css](references/themes/antigravity-slate.css) (Dark Obsidian + Crisp Light) |
-| [references/LICENSE](references/LICENSE), [references/README.md](references/README.md), [references/package.json](references/package.json) | Upstream `slateui` MIT licence, overview, and peer package metadata |
+| [references/LICENSE](references/LICENSE) | Upstream `slateui` MIT licence |
 | `references/theme-pkg/projects/theme/src/lib/*.ts`, [public-api.ts](references/theme-pkg/projects/theme/src/public-api.ts) & [LICENSE](references/theme-pkg/LICENSE) | Full verbatim `ThemeService` + `provideSlateUiTheme` source and MIT licence (copy into `src/app/theme/` instead of installing `@slateui/theme` from npm) |
 | `assets/public/assets/slateui-logo*.svg` & `assets/highlight-themes/*.css` | Official SlateUI brand SVGs (`slateui-logo.svg`, `slateui-logo-dark.svg`) and `github.css` / `github-dark.css` syntax themes |
 
