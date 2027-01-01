@@ -37,18 +37,38 @@ VALID_AUTHORITIES = {
 }
 
 
+MAX_PAYLOAD_BYTES = 16 * 1024 * 1024
+_READ_CHUNK_BYTES = 65536
+
+
 def _fail(msg: str, patterns: list[re.Pattern[str]] | None = None) -> int:
   active = audit_guard.BUILTIN_REDACT_PATTERNS if patterns is None else patterns
   print(json.dumps(audit_guard.redact_obj({"error": msg}, active)))
   return 2
 
 
+def _read_stdin_bounded() -> tuple[str | None, str | None]:
+  chunks: list[bytes] = []
+  total = 0
+  buf = getattr(sys.stdin, "buffer", None)
+  try:
+    while True:
+      raw_chunk = buf.read(_READ_CHUNK_BYTES) if buf is not None else sys.stdin.read(_READ_CHUNK_BYTES)
+      if not raw_chunk:
+        break
+      chunk = raw_chunk if isinstance(raw_chunk, bytes) else raw_chunk.encode("utf-8", errors="replace")
+      total += len(chunk)
+      if total > MAX_PAYLOAD_BYTES:
+        return None, f"Stdin payload exceeds {MAX_PAYLOAD_BYTES} byte cap"
+      chunks.append(chunk)
+  except OSError as exc:
+    return None, f"Cannot read stdin: {exc}"
+  return b"".join(chunks).decode("utf-8", errors="replace"), None
+
+
 def _read_payload(input_file: str | None) -> tuple[str | None, str | None]:
   if input_file is None:
-    try:
-      return sys.stdin.read(), None
-    except OSError as exc:
-      return None, f"Cannot read stdin: {exc}"
+    return _read_stdin_bounded()
   raw_path, exp_err = audit_guard._expand_tilde(input_file)
   if exp_err or raw_path is None:
     return None, f"Invalid --input-file {input_file!r}: {exp_err}"
@@ -67,11 +87,17 @@ def _read_payload(input_file: str | None) -> tuple[str | None, str | None]:
     st = os.fstat(fd)
     if not stat.S_ISREG(st.st_mode):
       return None, f"--input-file is not a regular file: {input_file!r}"
+    if st.st_size > MAX_PAYLOAD_BYTES:
+      return None, f"--input-file exceeds {MAX_PAYLOAD_BYTES} byte cap"
     chunks: list[bytes] = []
+    total = 0
     while True:
-      chunk = os.read(fd, 65536)
+      chunk = os.read(fd, _READ_CHUNK_BYTES)
       if not chunk:
         break
+      total += len(chunk)
+      if total > MAX_PAYLOAD_BYTES:
+        return None, f"--input-file exceeds {MAX_PAYLOAD_BYTES} byte cap"
       chunks.append(chunk)
     return b"".join(chunks).decode("utf-8", errors="replace"), None
   except OSError as exc:

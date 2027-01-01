@@ -223,21 +223,63 @@ fyr = load_mod("fyr_audit_guard", Path(sys.argv[2]) / "scripts" / "audit_guard.p
 gh = "gh" + "p_" + "a1B2" * 8
 aws = "AK" + "IA" + "1234567890ABCDEF"
 gcp = "AI" + "za" + "SyA1234567890abcdefghijklmnopQRSTUV"
+goc = "GOC" + "SPX-" + "AbCdEfGhIjKlMnOpQr"
+gref = "1/" + "/0" + "AbCdEfGhIjKlMnOpQrStUvWx"
 jwt = "ey" + "JhbGciOiJIUzI1NiJ9." + "eyJzdWIiOiIxMjM0NTY3ODkwIn0." + "SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c"
 pem = "-----BEG" + "IN RSA PRIV" + "ATE KEY-----\nMIIEowIBAAKCAQEAtestbody\n-----E" + "ND RSA PRIV" + "ATE KEY-----"
+pem_lower = "-----beg" + "in rsa priv" + "ate key-----\nMIIEowIBAAKCAQEAlowerbody99\n-----e" + "nd rsa priv" + "ate key-----"
+pem_orphan_body = "MIIEowIBAAKCAQEA7v8k9mN2pQ4rS6tU8vW0xY2zA4bC6dE8fG0hI2jK4lM6nO8p"
+pem_orphan = "clean before\n" + pem_orphan_body + "\n-----E" + "ND RSA PRIV" + "ATE KEY-----\nclean after"
 auth_hdr = "Auth" + "orization: " + "Bear" + "er " + "topsecretbearertoken12345"
 url_cred = "https:" + "//" + "alice" + ":" + "SuperSecretPass99" + "@example.invalid/db"
 stripe_tok = "sk_" + "live_" + "verysecretvalue999"
+stripe_wh = "wh" + "sec_" + "1234567890abcdef1234"
+pypi_tok = "py" + "pi-" + "AgEIcHlwaS5vcmc1234567890"
+slack_tok = "xap" + "p-1-" + "A0123456789-abcdef1234"
+discord_wh = "https:" + "//disc" + "ord.com/api/web" + "hooks/123456789/SecretWebhookTok99"
+teams_wh = "https:" + "//contoso.web" + "hook.office.com/web" + "hookb2/abcdef123456"
+npm_tok = "npm" + "_" + "1234567890abcdefghijklmnop"
+hf_tok = "hf" + "_" + "1234567890abcdefghijklmnop"
+age_tok = "AGE-" + "SECRET-KEY-1" + "QQQQQQQQQQQQQQQQ"
+do_tok = "do" + "p_v1_" + "1234567890abcdef1234"
+dckr_tok = "dckr" + "_pat_" + "1234567890ab"
+sg_tok = "S" + "G." + "1234567890abcdef" + "." + "fedcba0987654321"
+vault_tok = "hv" + "s." + "1234567890abcdefghij"
+tf_tok = "abc123.at" + "lasv1." + "zzzzzzzzzzzzz"
+nul_gh = "gh" + "p_\x00" + "a1B2" * 8
+nul_assign = "pa" + "ss\x00word=NulSplitSecret99"
+db_p_assign = "db_pa" + "ss=DbPassSecret99"
+prod_p_assign = "PA" + "SS_PROD=ProdPassSecret99"
+v2_tok_assign = "TOK" + "EN_V2=TokV2Secret99"
 kv_assign = "api_" + "key" + "=" + stripe_tok
 json_kv = '{"client_' + 'sec' + 'ret": "' + 'verysecretjsonvalue123"}'
 benign = "normal log line: status=ok count=42 path=/repo/main.go"
+benign_near_misses = [
+  benign,
+  "always_on_est_tok" + "ens: 123456",
+  "est_tok" + "ens: 123456",
+  "must-pa" + "ss: verified",
+  "task_test_helper",
+  "bypass=true",
+  "evidence_authority: fixture-test",
+]
 
 corpus = {
-  "texts": [gh, aws, gcp, jwt, pem, auth_hdr, url_cred, kv_assign, json_kv, benign],
+  "texts": [
+    gh, aws, gcp, goc, gref, jwt, pem, pem_lower, pem_orphan, auth_hdr, url_cred,
+    stripe_tok, stripe_wh, pypi_tok, slack_tok, discord_wh, teams_wh, npm_tok, hf_tok,
+    age_tok, do_tok, dckr_tok, sg_tok, vault_tok, tf_tok,
+    nul_gh, nul_assign, db_p_assign, prod_p_assign, v2_tok_assign,
+    kv_assign, json_kv, *benign_near_misses,
+  ],
   "obj": {
     "api_" + "tok" + "en": "raw-object-" + "tok" + "en-value",
+    "PA" + "SS_PROD": "raw-prod-pass-value",
+    "TOK" + "EN_V2": "raw-tok-v2-value",
+    "evidence_authority": "fixture-test",
+    "always_on_est_tok" + "ens": 123456,
     "safe_field": benign,
-    "nested": [gh, aws, url_cred],
+    "nested": [gh, aws, url_cred, stripe_wh, pypi_tok],
   },
 }
 
@@ -251,8 +293,15 @@ out = {
   "fyr_texts": [fyr.redact_text(s, f_pats) for s in corpus["texts"]],
   "proj_obj": proj.redact_obj(corpus["obj"], p_pats),
   "fyr_obj": fyr.redact_obj(corpus["obj"], f_pats),
-  "benign": benign,
-  "raw_secrets": [gh, aws, gcp, jwt, "MIIEowIBAAKCAQEAtestbody", "topsecretbearertoken12345", "SuperSecretPass99", stripe_tok, "verysecretjsonvalue123", "raw-object-token-value"],
+  "benign_near_misses": benign_near_misses,
+  "raw_secrets": [
+    gh, aws, gcp, goc, gref, jwt, "MIIEowIBAAKCAQEAtestbody", "MIIEowIBAAKCAQEAlowerbody99",
+    pem_orphan_body, "topsecretbearertoken12345", "SuperSecretPass99", stripe_tok, stripe_wh,
+    pypi_tok, slack_tok, "SecretWebhookTok99", "abcdef123456", npm_tok, hf_tok, age_tok,
+    do_tok, dckr_tok, sg_tok, vault_tok, tf_tok, "a1B2" * 8, "NulSplitSecret99",
+    "DbPassSecret99", "ProdPassSecret99", "TokV2Secret99", "verysecretjsonvalue123",
+    "raw-object-token-value", "raw-prod-pass-value", "raw-tok-v2-value",
+  ],
 }
 print(json.dumps(out))
 `
@@ -271,16 +320,19 @@ print(json.dumps(out))
 	}
 	projTexts, _ := res["proj_texts"].([]any)
 	fyrTexts, _ := res["fyr_texts"].([]any)
-	benign, _ := res["benign"].(string)
-	if len(projTexts) == 0 {
-		t.Errorf("project-audit proj_texts empty; want benign tail %q", benign)
-	} else if projTexts[len(projTexts)-1] != benign {
-		t.Errorf("project-audit benign near-miss altered: got %#v, want %q", projTexts[len(projTexts)-1], benign)
+	benignList, _ := res["benign_near_misses"].([]any)
+	if len(benignList) == 0 || len(projTexts) < len(benignList) || len(fyrTexts) < len(benignList) {
+		t.Fatalf("unexpected corpus lengths: proj=%d fyr=%d benign=%d", len(projTexts), len(fyrTexts), len(benignList))
 	}
-	if len(fyrTexts) == 0 {
-		t.Errorf("fyr-audit fyr_texts empty; want benign tail %q", benign)
-	} else if fyrTexts[len(fyrTexts)-1] != benign {
-		t.Errorf("fyr-audit benign near-miss altered: got %#v, want %q", fyrTexts[len(fyrTexts)-1], benign)
+	for i, want := range benignList {
+		pGot := projTexts[len(projTexts)-len(benignList)+i]
+		fGot := fyrTexts[len(fyrTexts)-len(benignList)+i]
+		if pGot != want {
+			t.Errorf("project-audit benign near-miss[%d] altered: got %#v, want %#v", i, pGot, want)
+		}
+		if fGot != want {
+			t.Errorf("fyr-audit benign near-miss[%d] altered: got %#v, want %#v", i, fGot, want)
+		}
 	}
 	rawSecrets, ok := res["raw_secrets"].([]any)
 	if !ok || len(rawSecrets) == 0 {

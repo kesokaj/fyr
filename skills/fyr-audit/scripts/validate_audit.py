@@ -698,6 +698,39 @@ def _is_core_audit_file(rel: str, suffix: str) -> bool:
   return (rel.startswith("evidence/") and suffix == ".txt") or suffix in CORE_AUDIT_TEXT_EXTS
 
 
+def _scan_decoded_json_secrets(
+    obj: Any, patterns: list[re.Pattern[str]], hits: set[int]
+) -> None:
+  if isinstance(obj, str):
+    hits.update(audit_guard.find_secret_matches(obj, patterns))
+    return
+  if isinstance(obj, list):
+    for item in obj:
+      _scan_decoded_json_secrets(item, patterns, hits)
+    return
+  if isinstance(obj, dict):
+    for k, v in obj.items():
+      if isinstance(k, str):
+        hits.update(audit_guard.find_secret_matches(k, patterns))
+      if audit_guard.is_sensitive_unredacted_pair(k, v):
+        hits.add(2)
+      _scan_decoded_json_secrets(v, patterns, hits)
+
+
+def _find_file_secret_hits(
+    text: str, suffix: str, patterns: list[re.Pattern[str]]
+) -> list[int]:
+  hits = set(audit_guard.find_secret_matches(text, patterns))
+  if suffix == ".json":
+    try:
+      parsed = json.loads(text)
+    except ValueError:
+      parsed = None
+    if parsed is not None:
+      _scan_decoded_json_secrets(parsed, patterns, hits)
+  return sorted(hits)
+
+
 def scan_state_dir_redaction(
     state_dir: Path,
     patterns: list[re.Pattern[str]],
@@ -733,12 +766,13 @@ def scan_state_dir_redaction(
       if text is None:
         continue
       in_pyc = rel == "pyc" or rel.startswith("pyc/")
+      suffix = fpath.suffix.lower()
       if has_nul:
-        if in_pyc and fpath.suffix.lower() == ".pyc":
+        if in_pyc and suffix == ".pyc":
           continue
-        if not _is_core_audit_file(rel, fpath.suffix.lower()):
+        if not _is_core_audit_file(rel, suffix):
           errors.append(f"Unexpected binary file inside state_dir: {rel}")
-      for hit in audit_guard.find_secret_matches(text, patterns):
+      for hit in _find_file_secret_hits(text, suffix, patterns):
         errors.append(f"Redaction failure: sensitive pattern #{hit} matched in {rel}")
   return errors
 

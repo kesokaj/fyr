@@ -20,107 +20,504 @@ MAX_REDACT_FILE_BYTES = 64 * 1024
 MAX_REDACT_LINES = 200
 MAX_REDACT_LINE_CHARS = 512
 
-_PEM_BEG = "-----BEG" + "IN "
-_PEM_END = "-----E" + "ND "
-_PRIV_KEY = "PRIV" + "ATE KEY"
-
-KEY_BLOCK_OPEN_RE = re.compile(
-    _PEM_BEG + r"(?:(?:[A-Z0-9 ]+ )?" + _PRIV_KEY + r"(?: BLOCK)?)" + r"-----"
-)
-KEY_BLOCK_CLOSE_RE = re.compile(
-    _PEM_END + r"(?:(?:[A-Z0-9 ]+ )?" + _PRIV_KEY + r"(?: BLOCK)?)" + r"-----"
-)
-
+_PEM_BEG, _PEM_END, _PEM_DASHES = "-----BEG" + "IN", "-----E" + "ND", "-----"
+_PRIV_KEY_RE, _PRIV_KEY_LABEL = r"PRIV" + r"ATE ?KEY", "PRIV" + "ATE KEY"
+KEY_BLOCK_OPEN_RE = re.compile(_PEM_BEG + r" ?(?:[A-Z0-9 ]{1,40})?" + _PRIV_KEY_RE + r"(?: ?BLOCK)?-----", re.IGNORECASE)
+KEY_BLOCK_CLOSE_RE = re.compile(_PEM_END + r" ?(?:[A-Z0-9 ]{1,40})?" + _PRIV_KEY_RE + r"(?: ?BLOCK)?-----", re.IGNORECASE)
 _ASSIGN_KEY = (
-    r"(?:[A-Za-z0-9_]*_)?"
-    + r"(?:pass" + r"(?:word|wd|phrase)"
-    + r"|api[_-]?" + r"key"
-    + r"|tok" + r"en"
-    + r"|(?:client_|app_)?" + r"sec" + r"ret"
-    + r"|p" + r"wd)"
+    r"(?:[A-Za-z0-9_][A-Za-z0-9_-]{0,63}[_-])?(?:pa" + r"ss|p" + r"wd)(?:[_-][A-Za-z0-9_-]{0,63}|[0-9][A-Za-z0-9_-]{0,63})?"
+    + r"|(?:[A-Za-z0-9_][A-Za-z0-9_-]{0,63})?(?:pa" + r"ss(?:word|wd|phrase)|(?:api|sec" + r"ret|acc" + r"ess|acc" + r"ount|sto" + r"rage)[_-]?" + r"key|tok" + r"en|sec" + r"ret)[A-Za-z0-9_-]{0,63}"
 )
 SENSITIVE_KEY_RE = re.compile(
-    r"(?i)^(?:"
-    + _ASSIGN_KEY
-    + r"|(?:[A-Za-z0-9_]*_)?(?:auth" + r"(?:orization)?|priv" + r"ate[_-]?key))$"
+    r"(?i)^(?:" + _ASSIGN_KEY + r"|(?:[A-Za-z0-9_][A-Za-z0-9_-]{0,63})?(?:auth" + r"(?:orization)?|priv" + r"ate[_-]?key|(?:set[_-]?)?cook" + r"ie|creden" + r"tials?|bear" + r"er)(?:[_-][A-Za-z0-9_-]{1,63})?)$"
 )
-
-BUILTIN_REDACT_PATTERNS: list[re.Pattern[str]] = [
-    re.compile(r"\bAI" + r"za[0-9A-Za-z\-_]{30,50}\b"),
-    re.compile(r"\bya" + r"29\.[0-9A-Za-z\-_.]{10,}"),
-    re.compile(r"\bgh" + r"[pousr]_[A-Za-z0-9_]{20,}\b"),
-    re.compile(r"\bgithub_" + r"pat_[A-Za-z0-9_]{20,}\b"),
-    re.compile(r"\bgl" + r"pat-[A-Za-z0-9\-_]{15,}\b"),
-    re.compile(r"\bxo" + r"x[baprs]-[A-Za-z0-9\-]{10,}\b"),
-    re.compile(r"\bsk" + r"-[A-Za-z0-9\-_]{20,}\b"),
-    re.compile(r"\b(?:AK" + r"IA|AS" + r"IA)[0-9A-Z]{16}\b"),
-    re.compile(
-        r"(?i)\bauth" + r"orization[\"']?\s*[:=]\s*[\"']?bear"
-        + r"er\s+(?!\[REDACTED\](?![^\s,;\"']))(?:\[REDACTED\])?[A-Za-z0-9._\-~+/]+=*"
-    ),
-    re.compile(r"\bey" + r"J[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{3,}\.[A-Za-z0-9_\-]{8,}"),
-    re.compile(
-        r"[A-Za-z][A-Za-z0-9+.\-]*:"
-        + r"//[^/\s:@\"'<>]*:(?!\[REDACTED\]@)[^/\s@\"'<>]+@"
-    ),
-    re.compile(
-        r"(?i)(?<![A-Za-z0-9_])"
-        + _ASSIGN_KEY
-        + r"\s*=\s*(?!\"\[REDACTED\]\"|'\[REDACTED\]'|\[REDACTED\](?![^\s,;\"']))"
-        + r"(?:\"[^\"\n]{3,}\"|'[^'\n]{3,}'|(?:\[REDACTED\])?(?!(?:true|false|null|none)\b)[A-Za-z0-9._\-+/@]{4,})"
-    ),
-    re.compile(
-        r"(?i)(?<![A-Za-z0-9_])[\"']"
-        + _ASSIGN_KEY
-        + r"[\"']\s*:\s*[\"'](?!\[REDACTED\][\"'])[^\"'\n]{4,}[\"']"
-    ),
+_TOK_BOUNDARY = r"(?:(?<![A-Za-z0-9])|(?<=\\n)|(?<=\\r)|(?<=\\t))"
+_WORD_BOUNDARY = r"(?:(?<![A-Za-z0-9_])|(?<=\\n)|(?<=\\r)|(?<=\\t))"
+_FLAG_BOUNDARY = r"(?:(?<![A-Za-z0-9_-])|(?<=\\n)|(?<=\\r)|(?<=\\t))"
+_SCHEME_BOUNDARY = r"(?:(?<![A-Za-z0-9+.\-])|(?<=\\n)|(?<=\\r)|(?<=\\t))"
+_CRED_ASSIGN_RE = re.compile(r"(?i)(?:^|[^A-Za-z0-9]|\\[nrt])(?P<flag>--)?(?P<qopen>[\"'])?(?P<key>" + _ASSIGN_KEY + r")(?P<qclose>[\"'])?[ \t]*(?P<sep>[:=]|[ \t])[ \t]*")
+_AUTH_SKIP = r"(?!(?:(?:bear" + r"er|basic|tok" + r"en|digest)[ \t]+)?\[REDACTED\]"
+_BUILTIN_PAT_SPECS: list[tuple[re.Pattern[str], tuple[str, ...], bool]] = [
+    (re.compile(_TOK_BOUNDARY + r"AI" + r"za[0-9A-Za-z\-_]{30,50}\b"), ("AI" + "za",), False),
+    (re.compile(_TOK_BOUNDARY + r"ya" + r"29\.[0-9A-Za-z\-_.]{10,}"), ("ya" + "29.",), False),
+    (re.compile(_TOK_BOUNDARY + r"GOC" + r"SPX-[0-9A-Za-z\-_]{15,}\b"), ("GOC" + "SPX-",), False),
+    (re.compile(_TOK_BOUNDARY + r"1/" + r"/0[A-Za-z0-9_\-]{20,}"), ("1/" + "/0",), False),
+    (re.compile(_TOK_BOUNDARY + r"(?:gh" + r"[pousr]_|github_" + r"pat_)[A-Za-z0-9_]{20,}\b"), ("gh", "github_" + "pat_"), False),
+    (re.compile(_TOK_BOUNDARY + r"gl" + r"(?:pat|dt|rt|ptt)-[A-Za-z0-9_\-]{12,}\b"), ("gl",), False),
+    (re.compile(_TOK_BOUNDARY + r"(?:xo" + r"x(?:[baprs]|e-[0-9])|xap" + r"p-[0-9])-[A-Za-z0-9\-]{10,}"), ("xo", "xap"), False),
+    (re.compile(_TOK_BOUNDARY + r"sk" + r"-(?:(?:ant|proj|svcacct|admin|None)-[A-Za-z0-9_\-]{8,}|[A-Za-z0-9\-_]{20,})\b"), ("sk" + "-",), False),
+    (re.compile(_TOK_BOUNDARY + r"[sr]k" + r"_(?:live|test)_[A-Za-z0-9]{16,}\b"), ("k_",), False),
+    (re.compile(_TOK_BOUNDARY + r"wh" + r"sec_[A-Za-z0-9]{16,}\b"), ("wh" + "sec_",), False),
+    (re.compile(_TOK_BOUNDARY + r"py" + r"pi-[A-Za-z0-9\-_]{15,}\b"), ("py" + "pi-",), False),
+    (re.compile(_TOK_BOUNDARY + r"AGE-" + r"SECRET-KEY-(?:PQ-)?1[0-9A-Z]{9,}\b"), ("AGE-",), False),
+    (re.compile(_TOK_BOUNDARY + r"do" + r"[por]_v1_[A-Za-z0-9]{16,}\b"), ("_v1_",), False),
+    (re.compile(_TOK_BOUNDARY + r"(?:npm|hf)" + r"_[A-Za-z0-9]{20,}\b"), ("npm" + "_", "hf" + "_"), False),
+    (re.compile(_TOK_BOUNDARY + r"dckr" + r"_(?:pat|oat)_[A-Za-z0-9_\-]{8,}"), ("dckr" + "_",), False),
+    (re.compile(_TOK_BOUNDARY + r"(?:AK" + r"IA|AS" + r"IA)[0-9A-Z]{16}\b"), ("AK" + "IA", "AS" + "IA"), False),
+    (re.compile(_TOK_BOUNDARY + r"S" + r"G\.[A-Za-z0-9_\-]{16,}\.[A-Za-z0-9_\-]{16,}\b"), ("S" + "G.",), False),
+    (re.compile(_TOK_BOUNDARY + r"hv" + r"[sbr]\.[A-Za-z0-9_\-]{20,}\b"), ("hv",), False),
+    (re.compile(_TOK_BOUNDARY + r"[A-Za-z0-9]{6,}\.at" + r"lasv1\.[A-Za-z0-9_=\-]{13,}"), (".at" + "lasv1.",), False),
+    (re.compile(r"(?i)(?:https?://)?disc" + r"ord(?:app)?\.com[:.]?[0-9]*/api(?:/v[0-9]+)?/web" + r"hooks/[^\s\"'<>]*"), ("disc" + "ord",), True),
+    (re.compile(r"(?i)(?:https?://[^\s\"'<>]*)?(?:web" + r"hook\.office\.com/|/web" + r"hookb2/)[^\s\"'<>]*"), ("web" + "hook.office.com/", "/web" + "hookb2/"), True),
+    (re.compile(r"(?i)[?&]si" + r"g=[A-Za-z0-9%_\-]{16,}"), ("si" + "g=",), True),
+    (re.compile(r"(?i)(?:account" + r"key|sharedaccess" + r"key|storage_" + r"key|access_" + r"key)[ \t]*=[ \t]*(?!\"\[REDACTED\]\"|'\[REDACTED\]'|\[REDACTED\](?![^\s,;\"']))(?:\"(?:[^\"\\\r\n]|\\.)+\"|'(?:[^'\\\r\n]|\\.)+'|[^\s;\"']+)"), ("key",), True),
+    (re.compile(r"(?i)" + _WORD_BOUNDARY + r"auth" + r"orization[\"']?[ \t]*(?::[ \t]*(?:\"" + _AUTH_SKIP + r"\")[^\"\r\n]+\"|'" + _AUTH_SKIP + r"')[^'\r\n]+'|" + _AUTH_SKIP + r"(?![^\s,;\"'\]}]))(?:\[REDACTED\])?[^\s\"'][^\r\n\"']*)|=[ \t]*(?:\"" + _AUTH_SKIP + r"\")[^\"\r\n]+\"|'" + _AUTH_SKIP + r"')[^'\r\n]+'|[A-Za-z0-9._\-]+[ \t]+(?!\[REDACTED\](?![^\s,;\"'\]}]))(?:\[REDACTED\])?[A-Za-z0-9._\-~+/=:,]+))"), ("auth" + "orization",), True),
+    (re.compile(r"(?i)" + _WORD_BOUNDARY + r"bear" + r"er\s+(?!\[REDACTED\](?![^\s,;\"']))(?:\[REDACTED\])?[A-Za-z0-9._\-~+/]{12,}=*"), ("bear" + "er",), True),
+    (re.compile(r"(?i)(?:set-)?" + r"cook" + r"ie[\"']?\s*:\s*(?!\[REDACTED\](?![^\s,;\"']))[^\r\n]+|document\.cook" + r"ie\s*=\s*(?!\[REDACTED\])[^\r\n;]+"), ("cook" + "ie",), True),
+    (re.compile(r"(?i)(?:^|(?<=\s))(?:-b|--cook" + r"ie)[ =](?:\"(?!\[REDACTED\])[^\s\"=\r\n]+=[^\s\"\r\n][^\"\r\n]*\"|'(?!\[REDACTED\])[^\s'=\r\n]+=[^\s'\r\n][^'\r\n]*'|[\"']?(?!\[REDACTED\])\S+=\S+)"), ("-b", "--cook" + "ie"), True),
+    (re.compile(_TOK_BOUNDARY + r"ey" + r"J[A-Za-z0-9_\-]{8,}\.(?:[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]*|[A-Za-z0-9_\-]*\.[A-Za-z0-9_\-]{8,})"), ("ey" + "J",), False),
+    (re.compile(_SCHEME_BOUNDARY + r"[A-Za-z][A-Za-z0-9+.\-]{0,31}:" + r"//(?:[^/\s:@\"'<>]*:(?!\[REDACTED\]@)[^/\s@\"'<>]+@|(?!\[REDACTED\]@)[^/\s:@\"'<>]{16,}:?@)"), ("://",), False),
+    (re.compile(r"(?i)" + _FLAG_BOUNDARY + r"(?:-" + r"u|--us" + r"er|--user" + r"name)(?:\s+|=|[\"']\s*,\s*[\"'])?\\?[\"']?(?:[A-Za-z0-9_.][^\s:%\"']*)?[\"']?[:%][\"']?(?!\[REDACTED\])[^\s\"']+"), ("-u", "--us" + "er"), True),
+    (re.compile(r"(?i)\b(?:ssh" + r"pass|my" + r"sql\S*|maria" + r"db\S*|redis-" + r"cli|docker\s+lo" + r"gin|podman\s+lo" + r"gin|mon" + r"go(?:sh)?|sql" + r"cmd)\b[^\n]*?\s-[pa]\s*(?!\[REDACTED\])\S+"), ("ssh" + "pass", "my" + "sql", "maria" + "db", "redis-", "lo" + "gin", "mon" + "go", "sql" + "cmd"), True),
+    (re.compile(r"(?i)\bht" + r"passwd\s+-[a-z]*b[a-z]*(?:\s+\S+)*"), ("ht" + "passwd",), True),
+    (re.compile(r"(?i:\bld" + r"ap\w+\b)[^\n]*?\s-w\s*(?!\[REDACTED\])\S+"), ("ld" + "ap",), True),
+    (re.compile(r"(?i)-pa" + r"ss(?:in|out|word)?\s+[\"']?pa" + r"ss:(?!\[REDACTED\])\S+|-(?:src|dest)?(?:sto" + r"re|ke" + r"y)pa" + r"ss\s+(?!\[REDACTED\])\S+"), ("pa" + "ss",), True),
+    (re.compile(r"(?i)\blf" + r"tp\b[^\n]*?\s-u\s*[^\s,]+,(?!\[REDACTED\])\S+"), ("lf" + "tp",), True),
+    (re.compile(r'(?i)"au' + r'th"\s*:\s*"(?!\[REDACTED\]")[A-Za-z0-9+/=]{8,}"|(?:["\']?_?au' + r'th["\']?|\.?dockerconfig' + r'json["\']?)\s*[:=]\s*["\']?(?!\[REDACTED\])[A-Za-z0-9+/]{16,}={0,2}'), ("au" + "th", "dockerconfig" + "json"), True),
+    (re.compile(r"(?i)creden" + r"tials?[\"']?\s*[:=]\s*[\"']?(?!\[REDACTED\])[A-Za-z0-9+=_\-][A-Za-z0-9+/=_.\-]{15,}"), ("creden" + "tial",), True),
 ]
+BUILTIN_REDACT_PATTERNS: list[re.Pattern[str]] = [spec[0] for spec in _BUILTIN_PAT_SPECS]
+_PAT_PREFILTER = {spec[0]: (spec[1], spec[2]) for spec in _BUILTIN_PAT_SPECS}
+GITLEAKS_EXTRA_PATTERNS: list[re.Pattern[str]] = [re.compile(r"(?im)^(\s*(?:Finding|Sec" + r"ret)\s*:\s*).+$")]
 
-GITLEAKS_EXTRA_PATTERNS: list[re.Pattern[str]] = [
-    re.compile(r"(?im)^(\s*(?:Finding|Sec" + r"ret)\s*:\s*).+$"),
-]
+_MAX_ORPHAN_PEM_LOOKBACK_LINES = 128
+_ORPHAN_PEM_CLOSE_SUFFIXES = (
+    "KEY", "KEY BLOCK", "CERTIFICATE", "CERTIFICATE REQUEST",
+    "PGP MESSAGE", "PGP SIGNATURE", "PKCS7", "X509 CRL", "CSR",
+)
+_PEM_HEADER_KEYS = frozenset({
+    "proc-type", "dek-info", "content-domain", "key-info", "mic-info",
+    "originator-id-asymmetric", "originator-id-symmetric", "originator-certificate",
+    "issuer-certificate", "version", "comment", "messageid", "hash", "charset", "encryption",
+})
+_B64_CHARS = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/")
+_HEX_LOWER_CHARS = frozenset("0123456789abcdef")
+_PEM_NONE, _PEM_BLANK, _PEM_SHORT_TAIL, _PEM_HEADER, _PEM_BASE64 = 0, 1, 2, 3, 4
+_PEM_CLOSE_CANDIDATE_RE = re.compile(
+    _PEM_END + r"[^-\r\n]{1,64}(?:-----)?|(?:[\u2013\u2014\u2212]{1,5}[ \t]{0,4}|(?<![A-Za-z0-9]))E"
+    + r"ND[A-Za-z0-9 ]{1,48}" + _PRIV_KEY_RE + r"(?: ?BLOCK)?(?:[ \t]{0,4}[\u2013\u2014\u2212]{1,5})?",
+    re.IGNORECASE,
+)
+_NUMERIC_COUNT_PREFIXES = frozenset({
+    "est", "always_on_est", "input", "output", "max", "min", "total", "actual", "cache",
+    "cache_read", "cacheread", "cache_write", "cachewrite", "cached", "prompt", "completion",
+    "context", "budget", "used", "limit", "num", "count", "window", "last_actual", "lastactual", "turn", "peak",
+})
+_PROSE_COMPOUND_KEYS = frozenset({
+    "must-pa" + "ss", "must_pa" + "ss", "fast-pa" + "ss", "smoke-pa" + "ss",
+    "first-pa" + "ss", "second-pa" + "ss", "single-pa" + "ss", "multi-pa" + "ss",
+})
+_NUMERIC_TOK_METRIC_KEYS = frozenset({
+    "mean_tok" + "en_efficiency", "tok" + "en_efficiency", "tok" + "ens_in", "tok" + "ens_out",
+    "tok" + "en_count", "tok" + "en_budget", "tok" + "en_limit",
+})
+_JSON_FLOAT_RE = re.compile(r"^-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?\Z")
+_BENIGN_BARE_LITERALS = frozenset({"true", "false", "null", "none"})
+
+
+def _is_json_metric_number(s: str) -> bool:
+  if not s or len(s) > 24:
+    return False
+  if "." not in s and "e" not in s and "E" not in s:
+    return len(s) <= 9 and s.isascii() and s.isdigit() and (len(s) == 1 or s[0] != "0")
+  return bool(_JSON_FLOAT_RE.match(s))
+
+
+def _is_numeric_token_metric_key(key: str) -> bool:
+  norm = key.replace("-", "_")
+  if norm in _NUMERIC_TOK_METRIC_KEYS:
+    return True
+  suffix = "tok" + "ens"
+  return norm.endswith(suffix) and norm[:-len(suffix)].rstrip("_") in _NUMERIC_COUNT_PREFIXES
+
+
+def _scan_quoted_value(s: str, val_start: int) -> tuple[str | None, int]:
+  if val_start >= len(s) or s[val_start] not in ('"', "'"):
+    return None, -1
+  q, i = s[val_start], val_start + 1
+  while i < len(s):
+    ch = s[i]
+    if ch in ("\n", "\r"):
+      return None, -1
+    if ch == "\\" and i + 1 < len(s) and s[i + 1] not in ("\n", "\r"):
+      i += 2
+      continue
+    if ch == q:
+      return s[val_start + 1:i], i + 1
+    i += 1
+  return None, -1
+
+
+def _eval_cred_assign_match(s: str, m: re.Match[str]) -> tuple[tuple[int, int] | None, int]:
+  sep_start, sep_end = m.start("sep"), m.end("sep")
+  sep, flag = s[sep_start:sep_end].strip(), m.group("flag") or ""
+  if not sep and not flag:
+    return None, sep_end
+  if sep == "=":
+    if sep_start > 0 and s[sep_start - 1] in "=!<>":
+      return None, sep_end
+    if sep_end < len(s) and s[sep_end] == "=":
+      return None, sep_end + 1
+  qopen, qclose = m.group("qopen"), m.group("qclose")
+  span_start = m.start("flag") if flag else (m.start("qopen") if qopen and qopen == qclose else m.start("key"))
+  val_start = m.end()
+  quoted, q_end = _scan_quoted_value(s, val_start)
+  if q_end >= 0 and quoted is not None:
+    return ((span_start, q_end), q_end) if quoted and quoted != "[REDACTED]" else (None, sep_end)
+  end = val_start
+  while end < len(s) and s[end] not in (" ", "\t", "\n", "\f", "\r"):
+    end += 1
+  v = s[val_start:end].rstrip(",;)\"'")
+  bare_end = val_start + len(v)
+  if not v or v == "[REDACTED]" or v.lower() in _BENIGN_BARE_LITERALS:
+    return None, sep_end
+  key = m.group("key").lower()
+  if ("pa" + "ss") in key or ("p" + "wd") in key or ("sec" + "ret") in key:
+    if sep == ":" and not flag and key in _PROSE_COMPOUND_KEYS:
+      return None, sep_end
+    return ((span_start, bare_end), bare_end) if len(v) >= 4 else (None, sep_end)
+  if not flag and "api" not in key and _is_numeric_token_metric_key(key) and _is_json_metric_number(v.rstrip("}]")):
+    return None, sep_end
+  if len(v) >= 8 or (len(v) >= 6 and any("0" <= c <= "9" for c in v)):
+    return (span_start, bare_end), bare_end
+  return None, sep_end
+
+
+def _find_cred_assign_spans(s: str) -> list[tuple[int, int]]:
+  if ":" not in s and "=" not in s and "--" not in s:
+    return []
+  spans: list[tuple[int, int]] = []
+  off, n = 0, len(s)
+  while off < n:
+    m = _CRED_ASSIGN_RE.search(s, off)
+    if m is None:
+      break
+    span, next_off = _eval_cred_assign_match(s, m)
+    if span is not None:
+      spans.append(span)
+    off = next_off if next_off > off else max(m.end(), off + 1)
+  return spans
+
+
+def _is_orphan_pem_close_match(s: str, start: int, end: int) -> bool:
+  m = s[start:end]
+  if KEY_BLOCK_CLOSE_RE.fullmatch(m):
+    return True
+  up = m.upper()
+  bounded = up.startswith(_PEM_DASHES) and up.endswith(_PEM_DASHES)
+  inner = up[len(_PEM_DASHES):-len(_PEM_DASHES)] if bounded else up.lstrip("-\u2013\u2014\u2212 \t").rstrip("-\u2013\u2014\u2212 \t")
+  if not bounded and not up.startswith(_PEM_DASHES) and start > 0 and s[start - 1].isalnum() and m[0] not in "\u2013\u2014\u2212":
+    return False
+  if not inner.startswith("E" + "ND "):
+    return False
+  label = inner[4:].strip()
+  if not label or not all((c.isascii() and c.isalnum()) or c == " " for c in label):
+    return False
+  if any(label == suf or label.endswith(" " + suf) for suf in (_PRIV_KEY_LABEL, _PRIV_KEY_LABEL + " BLOCK")):
+    return True
+  return bounded and any(label == suf or label.endswith(" " + suf) for suf in _ORPHAN_PEM_CLOSE_SUFFIXES)
+
+
+def _find_orphan_close_matches(s: str, region_start: int, region_end: int) -> list[tuple[int, int]]:
+  matches: list[tuple[int, int]] = []
+  off = region_start
+  while off < region_end:
+    m = _PEM_CLOSE_CANDIDATE_RE.search(s, off, region_end)
+    if m is None:
+      break
+    if _is_orphan_pem_close_match(s, m.start(), m.end()):
+      matches.append((m.start(), m.end()))
+      off = m.end()
+    else:
+      off = m.start() + 3
+  return matches
+
+
+def _is_pgp_checksum(s: str) -> bool:
+  return len(s) == 5 and s[0] == "=" and all(c in _B64_CHARS for c in s[1:])
+
+
+def _is_valid_b64(s: str) -> bool:
+  stripped = s.rstrip("=")
+  return len(s) - len(stripped) <= 2 and bool(stripped) and all(c in _B64_CHARS for c in stripped)
+
+
+def _scan_b64_flags(s: str) -> tuple[bool, bool, bool, bool, bool, bool, bool, bool, bool, bool]:
+  up = lo = in_up = mid_up = adj_up = dig = plus = slash = eq = up_after = prev_up = False
+  for i, c in enumerate(s):
+    is_up = "A" <= c <= "Z"
+    if is_up:
+      up, in_up = True, in_up or i > 0
+      mid_up = mid_up or (i > 0 and s[i - 1] not in "/+")
+      adj_up = adj_up or prev_up
+      up_after = up_after or (i > 0 and ("a" <= s[i - 1] <= "z" or "0" <= s[i - 1] <= "9"))
+    elif "a" <= c <= "z":
+      lo = True
+    elif "0" <= c <= "9":
+      dig = True
+    elif c == "+":
+      plus = True
+    elif c == "/":
+      slash = True
+    elif c == "=":
+      eq = True
+    prev_up = is_up
+  return (up, lo, in_up, mid_up, adj_up, dig, plus, slash, eq, up_after)
+
+
+def _is_strong_pem_b64(s: str) -> bool:
+  if _is_pgp_checksum(s):
+    return True
+  n = len(s)
+  if n < 4 or not _is_valid_b64(s):
+    return False
+  up, lo, in_up, mid_up, adj_up, dig, plus, slash, eq, up_after = _scan_b64_flags(s)
+  has_l = up or lo
+  if s[0] == "/":
+    return bool(up and lo and dig and (n >= 16 if eq else (n >= 48 and (plus or up_after))))
+  if eq:
+    return (n >= 16 and has_l) or (n >= 8 and up and lo and dig) or (not slash and not plus and (has_l or dig))
+  if slash or plus:
+    return bool(up and lo and (adj_up or mid_up) and (n >= 24 or (n >= 16 and n % 4 == 0 and dig)))
+  if all(c in _HEX_LOWER_CHARS for c in s):
+    return False
+  if n >= 32:
+    return has_l
+  if n >= 16:
+    return (up and lo) or (dig and has_l)
+  if n >= 8:
+    return (in_up and lo) or (dig and has_l)
+  return n % 4 == 0 and up and lo and dig
+
+
+def _classify_pem_line(raw: str) -> int:
+  s = raw.replace("\x00", "").strip()
+  if not s:
+    return _PEM_BLANK
+  if ":" in s:
+    k, v = s.split(":", 1)
+    if v.strip() and k.strip().lower() in _PEM_HEADER_KEYS:
+      return _PEM_HEADER
+  if _is_strong_pem_b64(s):
+    return _PEM_BASE64
+  if 4 <= len(s) <= 76 and _is_valid_b64(s):
+    up, lo, _, _, _, dig, plus, slash, eq, up_after = _scan_b64_flags(s)
+    has_l = up or lo
+    if s[0] == "/":
+      if eq and (has_l or dig):
+        return _PEM_SHORT_TAIL
+      if up and lo and dig and (s.count("/") == 1 or plus or (len(s) >= 16 and up_after)):
+        return _PEM_SHORT_TAIL
+    elif not (slash and (not has_l or (not up and s.count("/") >= 2))):
+      return _PEM_SHORT_TAIL
+  return _PEM_NONE
+
+
+def _scan_orphan_pem_tail_idx(prev_lines: list[tuple[int, str]]) -> int:
+  n, start, k = len(prev_lines), len(prev_lines), len(prev_lines) - 1
+  while k >= 0:
+    kind = _classify_pem_line(prev_lines[k][1])
+    if kind == _PEM_BASE64:
+      start, k = k, k - 1
+      continue
+    at_tail = k == n - 1 or (k == n - 2 and _is_pgp_checksum(prev_lines[n - 1][1].replace("\x00", "").strip()))
+    if kind == _PEM_SHORT_TAIL and at_tail and k > 0 and _classify_pem_line(prev_lines[k - 1][1]) in (_PEM_BASE64, _PEM_HEADER):
+      start, k = k, k - 1
+      continue
+    break
+  if k > 0 and _classify_pem_line(prev_lines[k][1]) == _PEM_BLANK and _classify_pem_line(prev_lines[k - 1][1]) == _PEM_HEADER:
+    start, k = k, k - 1
+  while k >= 0 and _classify_pem_line(prev_lines[k][1]) == _PEM_HEADER:
+    start, k = k, k - 1
+  return start
+
+
+def _has_matching_non_private_pem_open(s: str, c_start: int, c_end: int, min_offset: int) -> bool:
+  tok = s[c_start:c_end]
+  if KEY_BLOCK_CLOSE_RE.fullmatch(tok):
+    return False
+  up = tok.upper()
+  if not up.startswith(_PEM_END.upper()) or not up.endswith(_PEM_DASHES) or c_start <= min_offset:
+    return False
+  label = up[len(_PEM_END):-len(_PEM_DASHES)].strip()
+  return bool(label and _PRIV_KEY_LABEL not in label and (_PEM_BEG + " " + label + _PEM_DASHES).upper() in s[max(0, min_offset):c_start].upper())
+
+
+def _prefixed_pem_line_start(seg: str) -> tuple[int, int]:
+  eq_end = len(seg.rstrip(" \t\r\x00").rstrip("="))
+  for delim in ('"', "'", ":", "="):
+    idx = seg.rfind(delim, 0, eq_end if delim == "=" else len(seg))
+    if idx >= 0:
+      rest = seg[idx + 1:]
+      kind = _classify_pem_line(rest)
+      if kind in (_PEM_BASE64, _PEM_HEADER):
+        return idx + 1 + (len(rest) - len(rest.lstrip(" \t\r\x00"))), kind
+  last_non_ws = len(seg.rstrip(" \t\r\x00")) - 1
+  cur = seg.rfind(":") if last_non_ws >= 0 else -1
+  while cur > 0:
+    prev = seg.rfind(":", 0, cur)
+    if prev < 0:
+      break
+    if cur < last_non_ws and seg[prev + 1:cur].replace("\x00", "").strip().lower() in _PEM_HEADER_KEYS:
+      cand = seg[prev + 1:cur]
+      return prev + 1 + (len(cand) - len(cand.lstrip(" \t\r\x00"))), _PEM_HEADER
+    cur = prev
+  return -1, _PEM_NONE
+
+
+def _orphan_pem_escaped_nl_start(s: str, m_start: int, min_offset: int) -> int:
+  parts = s[min_offset:m_start].split("\\n")
+  if len(parts) <= 1:
+    return m_start
+  prev_lines: list[tuple[int, str]] = []
+  off = min_offset
+  for seg in parts[:-1]:
+    prev_lines.append((off, seg[:-2] if seg.endswith("\\r") else seg))
+    off += len(seg) + 2
+  prev_lines = prev_lines[-_MAX_ORPHAN_PEM_LOOKBACK_LINES:]
+  n, tail_idx = len(prev_lines), _scan_orphan_pem_tail_idx(prev_lines[-_MAX_ORPHAN_PEM_LOOKBACK_LINES:])
+  start_off = prev_lines[tail_idx][0] if tail_idx < n else m_start
+  if tail_idx > 0:
+    b_off, b_seg = prev_lines[tail_idx - 1]
+    p_idx, p_kind = _prefixed_pem_line_start(b_seg)
+    if p_kind in (_PEM_BASE64, _PEM_HEADER):
+      start_off = b_off + p_idx
+    elif tail_idx > 1:
+      b_kind = _classify_pem_line(b_seg)
+      at_tail = tail_idx - 1 == n - 1 or (tail_idx - 1 == n - 2 and _is_pgp_checksum(prev_lines[n - 1][1].replace("\x00", "").strip()))
+      if (b_kind == _PEM_SHORT_TAIL and at_tail) or (b_kind == _PEM_BLANK and tail_idx < n):
+        p_off, p_seg = prev_lines[tail_idx - 2]
+        p_idx, p_kind = _prefixed_pem_line_start(p_seg)
+        if p_kind == _PEM_HEADER or (b_kind == _PEM_SHORT_TAIL and p_kind == _PEM_BASE64):
+          start_off = p_off + p_idx
+  if start_off < m_start:
+    return start_off
+  last_raw = parts[-1]
+  last_clean = last_raw[:-2] if last_raw.endswith("\\r") else last_raw
+  if _classify_pem_line(last_clean) == _PEM_BASE64:
+    stripped = last_raw.lstrip(" \t\r\x00")
+    return m_start - len(stripped) if stripped else off
+  p_idx, p_kind = _prefixed_pem_line_start(last_clean)
+  return off + p_idx if p_kind == _PEM_BASE64 else m_start
+
+
+def _orphan_pem_span_start(s: str, m_start: int, min_offset: int) -> int:
+  nl = s.rfind("\n", min_offset, m_start)
+  line_start = min_offset if nl < 0 else nl + 1
+  prev_lines: list[tuple[int, str]] = []
+  end = line_start
+  while end > min_offset and len(prev_lines) < _MAX_ORPHAN_PEM_LOOKBACK_LINES:
+    pnl = s.rfind("\n", min_offset, end - 1)
+    start = min_offset if pnl < 0 else pnl + 1
+    raw = s[start:end - 1]
+    prev_lines.append((start, raw[:-1] if raw.endswith("\r") else raw))
+    end = start
+  prev_lines.reverse()
+  tail_idx = _scan_orphan_pem_tail_idx(prev_lines)
+  if tail_idx < len(prev_lines):
+    return prev_lines[tail_idx][0]
+  esc_start = _orphan_pem_escaped_nl_start(s, m_start, line_start)
+  if esc_start < m_start:
+    return esc_start
+  prefix = s[line_start:m_start]
+  if _classify_pem_line(prefix) == _PEM_BASE64:
+    stripped = prefix.lstrip(" \t\r\x00")
+    return m_start - len(stripped) if stripped else line_start
+  return m_start
+
+
+def _find_pem_spans(s: str) -> list[tuple[int, int]]:
+  if _PEM_DASHES not in s and "key" not in s.lower():
+    return []
+  spans: list[tuple[int, int]] = []
+  pos, n = 0, len(s)
+  while pos < n:
+    m_open = KEY_BLOCK_OPEN_RE.search(s, pos)
+    orphan_min = pos
+    for c_start, c_end in _find_orphan_close_matches(s, pos, m_open.start() if m_open is not None else n):
+      if not _has_matching_non_private_pem_open(s, c_start, c_end, orphan_min):
+        spans.append((_orphan_pem_span_start(s, c_start, orphan_min), c_end))
+      orphan_min = c_end
+    if m_open is None:
+      break
+    m_close = KEY_BLOCK_CLOSE_RE.search(s, m_open.end())
+    end = m_close.end() if m_close is not None else n
+    spans.append((m_open.start(), end))
+    pos = end
+  return spans
+
+
+def _apply_redaction_spans(s: str, spans: list[tuple[int, int]]) -> str:
+  if not spans:
+    return s
+  merged: list[tuple[int, int]] = []
+  for start, end in sorted(spans):
+    if merged and start <= merged[-1][1]:
+      merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+    else:
+      merged.append((start, end))
+  out: list[str] = []
+  pos = 0
+  for start, end in merged:
+    out.extend((s[pos:start], "[REDACTED]"))
+    pos = end
+  out.append(s[pos:])
+  return "".join(out)
+
+
+def _pat_may_match(pat: re.Pattern[str], text: str, low_cache: list[str | None]) -> bool:
+  spec = _PAT_PREFILTER.get(pat)
+  if spec is None:
+    return True
+  needles, ci = spec
+  if not ci:
+    return any(n in text for n in needles)
+  if low_cache[0] is None:
+    low_cache[0] = text.lower()
+  return any(n in low_cache[0] for n in needles)
+
+
+def _find_secret_spans(s: str, patterns: list[re.Pattern[str]]) -> list[tuple[int, int]]:
+  spans = _find_pem_spans(s) + _find_cred_assign_spans(s)
+  low_cache: list[str | None] = [None]
+  for pat in patterns:
+    if _pat_may_match(pat, s, low_cache):
+      spans.extend((m.start(), m.end()) for m in pat.finditer(s) if m.start() < m.end())
+  return spans
 
 
 def redact_key_blocks(text: str) -> str:
-  """Linear state-machine redactor for PEM and PGP key blocks (no quadratic regex)."""
-  if "-----" not in text:
-    return text
-  out: list[str] = []
-  in_block = False
-  for line in text.splitlines(keepends=True):
-    eol = "\r\n" if line.endswith("\r\n") else ("\n" if line.endswith("\n") else "")
-    body = line[:-len(eol)] if eol else line
-    pos = 0
-    parts: list[str] = []
-    while pos < len(body):
-      if in_block:
-        m_end = KEY_BLOCK_CLOSE_RE.search(body, pos)
-        if not m_end:
-          break
-        in_block = False
-        pos = m_end.end()
-        continue
-      m_beg = KEY_BLOCK_OPEN_RE.search(body, pos)
-      if not m_beg:
-        parts.append(body[pos:])
-        break
-      if m_beg.start() > pos:
-        parts.append(body[pos:m_beg.start()])
-      parts.append("[REDACTED]")
-      in_block = True
-      pos = m_beg.end()
-    if parts:
-      out.append("".join(parts) + eol)
-    elif not in_block and not body:
-      out.append(eol)
-  return KEY_BLOCK_CLOSE_RE.sub("[REDACTED]", "".join(out))
+  """Linear state-machine redactor for PEM/PGP key blocks and orphan PEM tails."""
+  spans = _find_pem_spans(text)
+  return _apply_redaction_spans(text, spans) if spans else text
 
 
 def redact_text(text: str, patterns: list[re.Pattern[str]]) -> str:
   out = redact_key_blocks(text)
+  low_cache: list[str | None] = [None]
   for pat in patterns:
-    out = pat.sub("[REDACTED]", out)
+    if _pat_may_match(pat, out, low_cache):
+      new_out = pat.sub("[REDACTED]", out)
+      if new_out != out:
+        out, low_cache[0] = new_out, None
+  assign_spans = _find_cred_assign_spans(out)
+  if assign_spans:
+    out = _apply_redaction_spans(out, assign_spans)
+  if "\x00" in out:
+    idx_map = [i for i, ch in enumerate(out) if ch != "\x00"]
+    nul_stripped = "".join(out[i] for i in idx_map)
+    spans = [(idx_map[s], idx_map[e - 1] + 1) for s, e in _find_secret_spans(nul_stripped, patterns) if s < e <= len(idx_map)]
+    spans.extend(_find_secret_spans(out.replace("\x00", " "), patterns))
+    if spans:
+      out = _apply_redaction_spans(out, spans)
   return out
+
+
+def is_sensitive_unredacted_pair(key: Any, val: Any) -> bool:
+  if not isinstance(key, str) or not isinstance(val, str) or not val or val == "[REDACTED]" or not SENSITIVE_KEY_RE.match(key):
+    return False
+  low = key.lower()
+  return low not in _PROSE_COMPOUND_KEYS and not ("api" not in low and _is_numeric_token_metric_key(low) and _is_json_metric_number(val))
 
 
 def redact_obj(obj: Any, patterns: list[re.Pattern[str]]) -> Any:
@@ -134,13 +531,7 @@ def redact_obj(obj: Any, patterns: list[re.Pattern[str]]) -> Any:
     out: dict[Any, Any] = {}
     for k, v in obj.items():
       rk = redact_text(k, patterns) if isinstance(k, str) else k
-      if (
-          isinstance(k, str)
-          and SENSITIVE_KEY_RE.match(k)
-          and isinstance(v, str)
-          and v
-          and v != "[REDACTED]"
-      ):
+      if is_sensitive_unredacted_pair(k, v):
         rv: Any = "[REDACTED]"
       else:
         rv = redact_obj(v, patterns)
@@ -159,13 +550,13 @@ def find_secret_matches(text: str, patterns: list[re.Pattern[str]]) -> list[int]
       else [text]
   )
   hits: list[int] = []
-  if any(
-      "-----" in v and (KEY_BLOCK_OPEN_RE.search(v) or KEY_BLOCK_CLOSE_RE.search(v))
-      for v in variants
-  ):
+  if any(_find_pem_spans(v) for v in variants):
     hits.append(1)
-  for idx, pat in enumerate(patterns, start=2):
-    if any(pat.search(v) for v in variants):
+  if any(_find_cred_assign_spans(v) for v in variants):
+    hits.append(2)
+  low_caches: list[list[str | None]] = [[None] for _ in variants]
+  for idx, pat in enumerate(patterns, start=3):
+    if any(_pat_may_match(pat, v, lc) and pat.search(v) for v, lc in zip(variants, low_caches)):
       hits.append(idx)
   return hits
 

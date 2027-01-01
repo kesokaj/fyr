@@ -2941,3 +2941,172 @@ func TestFyrAuditVendoredHeadingLinearAndTableHeader(t *testing.T) {
 	t.Parallel()
 	assertVendoredHeadingLinearAndTableHeader(t, filepath.Join(fyrAuditDir(t), "scripts"))
 }
+
+// TestFyrAuditSD15RedactionAndSD17PayloadCap verifies SD15 redaction parity
+// (vendor tokens, lowercase/orphan PEM tails, NUL-split redaction, credAssignRe
+// parity with numeric token-count exemptions, and validate_audit leak gate)
+// and SD17 fail-closed 16 MiB payload cap in save_evidence.py.
+func TestFyrAuditSD15RedactionAndSD17PayloadCap(t *testing.T) {
+	t.Parallel()
+	for _, bin := range []string{"python3", "git"} {
+		if _, err := exec.LookPath(bin); err != nil {
+			t.Skipf("%s not on PATH", bin)
+		}
+	}
+	scriptDir := filepath.Join(fyrAuditDir(t), "scripts")
+	t.Run("sd15_vendor_pem_nul_and_assignments", func(t *testing.T) {
+		t.Parallel()
+		testFyrAuditSD15RedactionUnitAndValidate(t, scriptDir)
+	})
+	t.Run("sd17_save_evidence_16mib_payload_cap", func(t *testing.T) {
+		t.Parallel()
+		testFyrAuditSD17PayloadCap(t, scriptDir)
+	})
+}
+
+func testFyrAuditSD15RedactionUnitAndValidate(t *testing.T, scriptDir string) {
+	pyCode := strings.Join([]string{
+		"import sys",
+		"sys.dont_write_bytecode = True",
+		"sys.path.insert(0, sys.argv[1])",
+		"import audit_guard as g",
+		"pats = g.BUILTIN_REDACT_PATTERNS",
+		"cases = [",
+		"    ('stripe_live', 'sk_' + 'live_' + '1234567890abcdef', '1234567890abcdef'), ('stripe_test', 'rk_' + 'test_' + '1234567890abcdef', '1234567890abcdef'),",
+		"    ('stripe_wh', 'wh' + 'sec_' + '1234567890abcdef1234', '1234567890abcdef1234'), ('pypi', 'py' + 'pi-' + 'AgEIcHlwaS5vcmc1234567890', 'AgEIcHlwaS5vcmc1234567890'),",
+		"    ('gocspx', 'GOC' + 'SPX-' + 'AbCdEfGhIjKlMnOpQr', 'AbCdEfGhIjKlMnOpQr'), ('google_refresh', '1/' + '/0' + 'AbCdEfGhIjKlMnOpQrStUvWx', 'AbCdEfGhIjKlMnOpQrStUvWx'),",
+		"    ('slack_xoxe', 'xo' + 'xe-1-' + 'abcdefghij123456', 'abcdefghij123456'), ('slack_xapp', 'xap' + 'p-1-' + 'A0123456789-abcdef1234', 'A0123456789-abcdef1234'),",
+		"    ('discord_wh', 'https:' + '//disc' + 'ord.com/api/web' + 'hooks/123456/SecretWhTok99', 'SecretWhTok99'), ('teams_wh', 'https:' + '//contoso.web' + 'hook.office.com/web' + 'hookb2/TeamsSecret99', 'TeamsSecret99'),",
+		"    ('sas_sig', 'https:' + '//example.invalid/b?si' + 'g=AbCdEfGhIjKlMnOpQrStUv', 'AbCdEfGhIjKlMnOpQrStUv'), ('npm', 'npm' + '_' + '1234567890abcdefghijklmnop', '1234567890abcdefghijklmnop'),",
+		"    ('hf', 'hf' + '_' + '1234567890abcdefghijklmnop', '1234567890abcdefghijklmnop'), ('gitlab_dt', 'gl' + 'dt-' + 'AbCdEfGhIjKlMn', 'AbCdEfGhIjKlMn'),",
+		"    ('anthropic', 'sk' + '-ant-' + 'api03-abcdef123456', 'abcdef123456'), ('age_key', 'AGE-' + 'SECRET-KEY-1' + 'QQQQQQQQQQQQQQQQ', 'QQQQQQQQQQQQQQQQ'),",
+		"    ('do_tok', 'do' + 'p_v1_' + '1234567890abcdef1234', '1234567890abcdef1234'), ('docker_pat', 'dckr' + '_pat_' + '1234567890ab', '1234567890ab'),",
+		"    ('sendgrid', 'S' + 'G.' + '1234567890abcdef' + '.' + 'fedcba0987654321', 'fedcba0987654321'), ('vault', 'hv' + 's.' + '1234567890abcdefghij', '1234567890abcdefghij'),",
+		"    ('terraform', 'abc123.at' + 'lasv1.' + 'zzzzzzzzzzzzz', 'zzzzzzzzzzzzz'), ('azure_key', 'Account' + 'Key=AbCdEfGhIjKlMnOpQr==', 'AbCdEfGhIjKlMnOpQr'),",
+		"    ('cookie_hdr', 'Cook' + 'ie: sid=CookieSecretVal99', 'CookieSecretVal99'), ('url_token', 'https:' + '//1234567890abcdef1234@example.invalid/r', '1234567890abcdef1234'),",
+		"    ('cli_curl_u', 'curl -' + 'u admin:CliPassSecret99 https:' + '//example.invalid', 'CliPassSecret99'), ('assign_bare_pass', 'pa' + 'ss=BarePassSecret99', 'BarePassSecret99'),",
+		"    ('assign_db_pass', 'db_pa' + 'ss=DbPassSecret99', 'DbPassSecret99'), ('assign_pass_prod', 'PA' + 'SS_PROD=ProdPassSecret99', 'ProdPassSecret99'),",
+		"    ('assign_tok_v2', 'TOK' + 'EN_V2=TokV2Secret99', 'TokV2Secret99'), ('assign_cli_flag', '--db-pa' + 'ss FlagPassSecret99', 'FlagPassSecret99'),",
+		"    ('pem_lower', '-----beg' + 'in rsa priv' + 'ate key-----\\nMIIEowLowerBodySecret99\\n-----e' + 'nd rsa priv' + 'ate key-----', 'MIIEowLowerBodySecret99'),",
+		"    ('pem_orphan_tail', 'keep_before\\nProc-Type: 4,ENCRYPTED\\nDEK-Info: AES-128-CBC,0123456789ABCDEF\\n\\nMIIEowIBAAKCAQEA7v8k9mN2pQ4rS6tU8vW0xY2zA4bC6dE8fG0hI2jK4lM6nO8p\\n-----E' + 'ND RSA PRIV' + 'ATE KEY-----\\nkeep_after', 'MIIEowIBAAKCAQEA7v8k9mN2pQ4rS6tU8vW0xY2zA4bC6dE8fG0hI2jK4lM6nO8p'),",
+		"    ('pem_orphan_lower', 'keep_before\\nMIIEowIBAAKCAQEA7v8k9mN2pQ4rS6tU8vW0xY2zA4bC6dE8fG0hI2jK4lM6nO8p\\n-----e' + 'nd priv' + 'ate key-----', 'MIIEowIBAAKCAQEA7v8k9mN2pQ4rS6tU8vW0xY2zA4bC6dE8fG0hI2jK4lM6nO8p'),",
+		"    ('nul_gh', 'gh' + 'p_\\x00' + 'a1B2' * 8, 'a1B2' * 8), ('nul_stripe', 'sk' + '_\\x00live_' + '1234567890abcdef', '1234567890abcdef'),",
+		"    ('nul_assign', 'pass' + '\\x00word=NulAssignSecret99', 'NulAssignSecret99'), ('nul_bearer', 'Auth' + 'orization: Bear' + 'er\\x00NulBearerSecret99', 'NulBearerSecret99'),",
+		"    ('nul_pem', '-----BEG\\x00IN PRIV' + 'ATE KEY-----\\nNulPemSecretBody99\\n-----E\\x00ND PRIV' + 'ATE KEY-----', 'NulPemSecretBody99'),",
+		"]",
+		"for name, sample, needle in cases:",
+		"    assert g.find_secret_matches(sample, pats), f'find_secret_matches missed {name}'",
+		"    red = g.redact_text(sample, pats)",
+		"    assert needle not in red, f'redact_text leaked {name}: {red!r}'",
+		"    assert not g.find_secret_matches(red, pats), f'redacted output still matched for {name}: {red!r}'",
+		"orphan_red = g.redact_text(dict((n, s) for n, s, _ in cases)['pem_orphan_tail'], pats)",
+		"assert 'keep_before' in orphan_red and 'keep_after' in orphan_red, f'orphan PEM over-redacted: {orphan_red!r}'",
+		"assert 'Proc-Type' not in orphan_red and 'DEK-Info' not in orphan_red, f'orphan PEM headers leaked: {orphan_red!r}'",
+		"benign = [",
+		"    'est_tok' + 'ens: 123456',",
+		"    'always_on_est_tok' + 'ens: 123456',",
+		"    'input_tok' + 'ens: 500000',",
+		"    'tok' + 'en_count: 123456',",
+		"    'mean_tok' + 'en_efficiency: 0.912345',",
+		"    'must-pa' + 'ss: verified',",
+		"    'exceeds_2000_tok' + 'en_file_budget: false',",
+		"    'evidence_authority: fixture-test',",
+		"    'task_test_helper',",
+		"    'bypass=true',",
+		"    'pa' + 'ssed: true',",
+		"    '-----BEG' + 'IN CERTIFICATE-----\\nMIIEowIBAAKCAQEA7v8k9mN2pQ4rS6tU8vW0xY2zA4bC6dE8fG0hI2jK4lM6nO8p\\n-----E' + 'ND CERTIFICATE-----',",
+		"]",
+		"for b in benign:",
+		"    assert not g.find_secret_matches(b, pats), f'false positive hit on benign {b!r}'",
+		"    assert g.redact_text(b, pats) == b, f'benign altered: {b!r} -> {g.redact_text(b, pats)!r}'",
+	}, "\n")
+	cmd := exec.Command("python3", "-B", "-c", pyCode, scriptDir)
+	cmd.Env = auditFixtureEnv()
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("SD15 audit_guard parity unit checks failed: %v\n%s", err, out)
+	}
+
+	// End-to-end validate_audit.py leak-gate check for new vendor token, orphan lowercase PEM, and JSON unicode-escaped token.
+	repo, sha, baseEnv := initAuditFixtureRepo(t)
+	env := envWithoutKey(baseEnv, "FYR_AUDIT_STATE_DIR")
+	stateDir := evalTempDir(t)
+	seedValidAuditState(t, scriptDir, repo, sha, stateDir, env)
+	validate := filepath.Join(scriptDir, "validate_audit.py")
+
+	for _, tc := range []struct {
+		name string
+		file string
+		body string
+	}{
+		{"stripe_whsec", "leak-wh.txt", strings.Join([]string{"wh", "sec_", "1234567890abcdef1234"}, "") + "\n"},
+		{"lower_orphan_pem", "leak-pem.txt", "MIIEowIBAAKCAQEA7v8k9mN2pQ4rS6tU8vW0xY2zA4bC6dE8fG0hI2jK4lM6nO8p\n" + strings.Join([]string{"-----e", "nd priv", "ate key-----"}, "") + "\n"},
+		{"json_unicode_escaped_tok", "leak-esc.json", `{"note":"` + strings.Join([]string{"gh", `\u0070_`, strings.Repeat("a1B2", 8)}, "") + `"}` + "\n"},
+	} {
+		p := filepath.Join(stateDir, tc.file)
+		if err := os.WriteFile(p, []byte(tc.body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		out, _, code := runPyAudit(t, env, "", validate, "--root", repo, "--state-dir", stateDir)
+		res := parseValidateResult(t, out)
+		if code != 1 || res.OK || !strings.Contains(strings.Join(res.Errors, "\n"), tc.file) {
+			t.Errorf("validate_audit leak gate missed %s (%s): code=%d res=%+v", tc.name, tc.file, code, res)
+		}
+		if err := os.Remove(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func testFyrAuditSD17PayloadCap(t *testing.T, scriptDir string) {
+	const capBytes = 16 * 1024 * 1024
+	repo, sha, baseEnv := initAuditFixtureRepo(t)
+	env := envWithoutKey(baseEnv, "FYR_AUDIT_STATE_DIR")
+	tmpHome := evalTempDir(t)
+	stateDir := evalTempDir(t)
+	saveEv := filepath.Join(scriptDir, "save_evidence.py")
+
+	// Must-fail: > 16 MiB via --input-file rejected fail-closed without writing output.
+	overFile := filepath.Join(evalTempDir(t), "over.txt")
+	f, err := os.Create(overFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Truncate(capBytes + 1); err != nil {
+		_ = f.Close()
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	out, errs, code := runPyAudit(t, env, "", saveEv,
+		"--root", repo, "--home", tmpHome, "--state-dir", stateDir,
+		"--id", "over-file", "--authority", "static-tool", "--kind", "raw",
+		"--command", "scan", "--head-sha", sha, "--input-file", overFile)
+	assertNoTracebackJSONError(t, "save_evidence/over_16mib_file", out, errs, code, 2, "cap")
+	if _, err := os.Stat(filepath.Join(stateDir, "evidence", "over-file.txt")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("over-file.txt should not be written when payload exceeds cap (err=%v)", err)
+	}
+
+	// Must-fail: > 16 MiB via stdin rejected fail-closed without writing output.
+	overStdin := strings.Repeat("a", capBytes+1)
+	out, errs, code = runPyAudit(t, env, overStdin, saveEv,
+		"--root", repo, "--home", tmpHome, "--state-dir", stateDir,
+		"--id", "over-stdin", "--authority", "static-tool", "--kind", "raw",
+		"--command", "scan", "--head-sha", sha)
+	assertNoTracebackJSONError(t, "save_evidence/over_16mib_stdin", out, errs, code, 2, "cap")
+	if _, err := os.Stat(filepath.Join(stateDir, "evidence", "over-stdin.txt")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("over-stdin.txt should not be written when stdin exceeds cap (err=%v)", err)
+	}
+
+	// Must-pass: exact 16 MiB via --input-file succeeds.
+	exactFile := filepath.Join(evalTempDir(t), "exact.txt")
+	if err := os.WriteFile(exactFile, []byte(strings.Repeat("a", capBytes)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, errs, code = runPyAudit(t, env, "", saveEv,
+		"--root", repo, "--home", tmpHome, "--state-dir", stateDir,
+		"--write-state", "exact-16m.txt", "--input-file", exactFile)
+	if code != 0 {
+		t.Fatalf("save_evidence exact 16 MiB file exit=%d\nstdout=%s\nstderr=%s", code, out, errs)
+	}
+}
