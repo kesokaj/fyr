@@ -2,6 +2,8 @@ package harness
 
 import (
 	"encoding/json"
+	"errors"
+	"io/fs"
 	"maps"
 	"os"
 	"os/exec"
@@ -218,6 +220,8 @@ def load_mod(name, path):
   return mod
 
 proj = load_mod("proj_preflight", Path(sys.argv[1]) / "scripts" / "preflight_scan.py")
+proj_save = load_mod("proj_save", Path(sys.argv[1]) / "scripts" / "save_evidence.py")
+proj_val = load_mod("proj_val", Path(sys.argv[1]) / "scripts" / "validate_audit.py")
 fyr = load_mod("fyr_audit_guard", Path(sys.argv[2]) / "scripts" / "audit_guard.py")
 
 gh = "gh" + "p_" + "a1B2" * 8
@@ -285,14 +289,24 @@ corpus = {
 
 p_pats, p_err = proj.load_redact_patterns(None)
 assert not p_err, p_err
+ps_pats, ps_err = proj_save.load_patterns(None)
+assert not ps_err, ps_err
+pv_pats, _, pv_err = proj_val.load_redact_patterns(None)
+assert not pv_err, pv_err
 f_pats, _, f_err = fyr.load_redact_patterns(None)
 assert not f_err, f_err
 
 out = {
   "proj_texts": [proj.redact_text(s, p_pats) for s in corpus["texts"]],
+  "proj_save_texts": [proj_save.redact_text(s, ps_pats) for s in corpus["texts"]],
+  "proj_val_texts": [proj_val.redact_text(s, pv_pats) for s in corpus["texts"]],
   "fyr_texts": [fyr.redact_text(s, f_pats) for s in corpus["texts"]],
   "proj_obj": proj.redact_obj(corpus["obj"], p_pats),
+  "proj_save_obj": proj_save.redact_obj(corpus["obj"], ps_pats),
+  "proj_val_obj": proj_val.redact_obj(corpus["obj"], pv_pats),
   "fyr_obj": fyr.redact_obj(corpus["obj"], f_pats),
+  "proj_val_matches": [proj_val.find_secret_matches(s, pv_pats) for s in corpus["texts"]],
+  "fyr_matches": [fyr.find_secret_matches(s, f_pats) for s in corpus["texts"]],
   "benign_near_misses": benign_near_misses,
   "raw_secrets": [
     gh, aws, gcp, goc, gref, jwt, "MIIEowIBAAKCAQEAtestbody", "MIIEowIBAAKCAQEAlowerbody99",
@@ -312,11 +326,18 @@ print(json.dumps(out))
 		t.Fatalf("python3 redaction corpus parity failed: %v\n%s", err, string(raw))
 	}
 	res := parseJSONMap(t, "redaction corpus", string(raw))
-	if !reflect.DeepEqual(res["proj_texts"], res["fyr_texts"]) {
-		t.Errorf("redact_text corpus parity drift:\nproject-audit: %#v\nfyr-audit:     %#v", res["proj_texts"], res["fyr_texts"])
-	}
-	if !reflect.DeepEqual(res["proj_obj"], res["fyr_obj"]) {
-		t.Errorf("redact_obj corpus parity drift:\nproject-audit: %#v\nfyr-audit:     %#v", res["proj_obj"], res["fyr_obj"])
+	for _, pair := range [][2]string{
+		{"proj_texts", "fyr_texts"},
+		{"proj_save_texts", "fyr_texts"},
+		{"proj_val_texts", "fyr_texts"},
+		{"proj_obj", "fyr_obj"},
+		{"proj_save_obj", "fyr_obj"},
+		{"proj_val_obj", "fyr_obj"},
+		{"proj_val_matches", "fyr_matches"},
+	} {
+		if !reflect.DeepEqual(res[pair[0]], res[pair[1]]) {
+			t.Errorf("%s vs %s parity drift:\ngot:  %#v\nwant: %#v", pair[0], pair[1], res[pair[0]], res[pair[1]])
+		}
 	}
 	projTexts, _ := res["proj_texts"].([]any)
 	fyrTexts, _ := res["fyr_texts"].([]any)
@@ -622,4 +643,335 @@ func assertPreflightHelperASTParityNegativeControls(t *testing.T, fyrScript, pro
 			}
 		})
 	}
+}
+
+var (
+	sharedGuardRedactionFuncs = []string{
+		"_is_json_metric_number", "_is_numeric_token_metric_key", "_scan_quoted_value",
+		"_eval_cred_assign_match", "_find_cred_assign_spans", "_is_orphan_pem_close_match",
+		"_find_orphan_close_matches", "_is_pgp_checksum", "_is_valid_b64", "_scan_b64_flags",
+		"_is_strong_pem_b64", "_classify_pem_line", "_scan_orphan_pem_tail_idx",
+		"_has_matching_non_private_pem_open", "_prefixed_pem_line_start",
+		"_orphan_pem_escaped_nl_start", "_orphan_pem_span_start", "_find_pem_spans",
+		"_apply_redaction_spans", "_pat_may_match", "_find_secret_spans",
+		"redact_key_blocks", "redact_text", "is_sensitive_unredacted_pair",
+		"redact_obj",
+	}
+	sharedGuardRedactionConsts = []string{
+		"KEY_BLOCK_OPEN_RE", "KEY_BLOCK_CLOSE_RE", "SENSITIVE_KEY_RE",
+		"_CRED_ASSIGN_RE", "_BUILTIN_PAT_SPECS", "_PEM_CLOSE_CANDIDATE_RE",
+	}
+	sharedGuardPathFuncs = []string{
+		"_has_control_chars", "_valid_env_home", "_expand_tilde",
+		"_normalize_path", "_os_ancestor_symlinks",
+	}
+	sharedSaveEvidenceFuncs = []string{
+		"_read_stdin_bounded", "_read_payload", "_redact_state_payload",
+	}
+	sharedSaveEvidenceConsts = []string{
+		"MAX_PAYLOAD_BYTES", "_READ_CHUNK_BYTES",
+	}
+	sharedValidateAuditFuncs = []string{
+		"load_json_dict", "is_strict_int", "is_strict_number", "check_file_anchor",
+		"check_evidence_id", "_check_repo_root", "validate_ledger", "_preflight_head_sha",
+		"_validate_full_mode_sha", "_validate_audited_sha", "_digest_blocking_errors",
+		"_error_envelope", "_emit_json", "_scan_decoded_json_secrets", "_find_file_secret_hits",
+	}
+)
+
+const sharedScriptASTParityPy = `
+import ast, copy, json, sys
+from pathlib import Path
+dump = lambda n: ast.dump(n, include_attributes=False)
+def _parse_stmts(src):
+  return [dump(s) for s in ast.parse("def _():\n" + "\n".join(" " + l for l in src.splitlines())).body[0].body]
+_FYR_PAYLOAD_SYM = _parse_stmts('try:\n sym_err = reject_symlink_components(raw_path)\nexcept (OSError, ValueError, RuntimeError) as exc:\n return None, f"Invalid --input-file {input_file!r}: {exc}"\nif sym_err:\n return None, sym_err')
+_PROJ_PAYLOAD_SYM = _parse_stmts('try:\n bad_sym = _find_symlink_component(raw_path)\nexcept (OSError, ValueError, RuntimeError) as exc:\n return None, f"Invalid --input-file {input_file!r}: {exc}"\nif bad_sym is not None:\n return None, f"Refusing symlinked --input-file or ancestor: {bad_sym}"')
+def load_defs(p):
+  tree = ast.parse(Path(p).read_text(encoding="utf-8"), filename=p)
+  funcs, consts, top_refs = {}, {}, set()
+  for n in tree.body:
+    if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)): funcs[n.name] = n
+    else:
+      if isinstance(n, ast.Assign) and len(n.targets) == 1 and isinstance(n.targets[0], ast.Name): consts[n.targets[0].id] = n.value
+      elif isinstance(n, ast.AnnAssign) and isinstance(n.target, ast.Name) and n.value is not None: consts[n.target.id] = n.value
+      for s in ast.walk(n):
+        if isinstance(s, ast.Name): top_refs.add(s.id)
+        elif isinstance(s, ast.Attribute): top_refs.add(s.attr)
+  return funcs, consts, top_refs
+def _refs(fn):
+  return {s.id if isinstance(s, ast.Name) else s.attr for s in ast.walk(fn) if isinstance(s, (ast.Name, ast.Attribute))}
+def _reachable(defs, roots):
+  seen, q = set(roots), list(roots)
+  while q:
+    for r in _refs(defs[q.pop()]):
+      if r in defs and r not in seen: seen.add(r); q.append(r)
+  return seen
+def _live_funcs(path, caller_path=None):
+  defs, _, top = load_defs(path)
+  if not caller_path: return _reachable(defs, ({"main"} & set(defs)) | (top & set(defs)))
+  c_defs, _, c_top = load_defs(caller_path)
+  c_live = _reachable(c_defs, ({"main"} & set(c_defs)) | (c_top & set(c_defs)))
+  g_roots = (c_top & set(defs)) | {r for fn in c_live for r in _refs(c_defs[fn]) if r in defs}
+  return _reachable(defs, g_roots)
+class StripGuardPrefix(ast.NodeTransformer):
+  def visit_Attribute(self, node):
+    self.generic_visit(node)
+    return ast.Name(id=node.attr, ctx=node.ctx) if isinstance(node.value, ast.Name) and node.value.id == "audit_guard" else node
+def _norm_read_payload(ff, pf):
+  if len(ff.body) < 5 or len(pf.body) < 5: return ff, pf
+  if [dump(s) for s in ff.body[3:5]] == _FYR_PAYLOAD_SYM and [dump(s) for s in pf.body[3:5]] == _PROJ_PAYLOAD_SYM:
+    m = ast.Expr(value=ast.Constant(value="__SYM_SEAM__"))
+    ff.body[3:5], pf.body[3:5] = [m], [copy.deepcopy(m)]
+  return ff, pf
+def check_pair(sp):
+  f_fn, f_c, _ = load_defs(sp["fyr"])
+  p_fn, p_c, _ = load_defs(sp["proj"])
+  f_live = _live_funcs(sp["fyr"], sp.get("fyr_caller") or None)
+  p_live = _live_funcs(sp["proj"])
+  fails = []
+  for name in sp["funcs"]:
+    ff, pf = f_fn.get(name), p_fn.get(name)
+    if ff is None or pf is None:
+      fails.append(f"{sp['label']}:{name}: missing in {', '.join(l for l, x in (('fyr-audit', ff), ('project-audit', pf)) if x is None)}")
+    else:
+      fc_fn = StripGuardPrefix().visit(copy.deepcopy(ff)) if sp["strip_guard"] else copy.deepcopy(ff)
+      pc_fn = copy.deepcopy(pf)
+      if name == "_read_payload": fc_fn, pc_fn = _norm_read_payload(fc_fn, pc_fn)
+      if dump(fc_fn) != dump(pc_fn):
+        fails.append(f"{sp['label']}:{name}: AST drift between fyr-audit and project-audit")
+      if name not in f_live or name not in p_live:
+        dead = ", ".join(l for l, live in (("fyr-audit", f_live), ("project-audit", p_live)) if name not in live)
+        fails.append(f"{sp['label']}:{name}: not called at runtime in {dead}")
+  for name in sp["consts"] or []:
+    fc, pc = f_c.get(name), p_c.get(name)
+    if fc is None or pc is None:
+      fails.append(f"{sp['label']}:{name}: missing in {', '.join(l for l, x in (('fyr-audit', fc), ('project-audit', pc)) if x is None)}")
+    elif dump(fc) != dump(pc):
+      fails.append(f"{sp['label']}:{name}: constant AST drift between fyr-audit and project-audit")
+  for name in sp.get("forbid_proj") or []:
+    if name in p_fn:
+      fails.append(f"{sp['label']}:{name}: forbidden dead helper still defined in project-audit")
+  return fails
+fails = [e for sp in json.loads(sys.argv[1]) for e in check_pair(sp)]
+print(json.dumps({"failures": fails}))
+sys.exit(1 if fails else 0)
+`
+
+type scriptASTParitySpec struct {
+	Label      string   `json:"label"`
+	Fyr        string   `json:"fyr"`
+	FyrCaller  string   `json:"fyr_caller,omitempty"`
+	Proj       string   `json:"proj"`
+	Funcs      []string `json:"funcs"`
+	Consts     []string `json:"consts"`
+	ForbidProj []string `json:"forbid_proj,omitempty"`
+	StripGuard bool     `json:"strip_guard"`
+}
+
+func runSharedScriptASTParity(t *testing.T, specs []scriptASTParitySpec) ([]string, error) {
+	t.Helper()
+	b, err := json.Marshal(specs)
+	if err != nil {
+		t.Fatalf("marshal parity specs: %v", err)
+	}
+	cmd := exec.Command("python3", "-B", "-c", sharedScriptASTParityPy, string(b))
+	raw, runErr := cmd.CombinedOutput()
+	var res struct {
+		Failures []string `json:"failures"`
+	}
+	if err := json.Unmarshal(raw, &res); err != nil {
+		t.Fatalf("parse python3 shared AST parity JSON (runErr=%v): %v\nraw:\n%s", runErr, err, string(raw))
+	}
+	return res.Failures, runErr
+}
+
+// TestAuditSaveAndValidateSharedHelperASTParity pins AST parity across shared
+// pure redaction, path-confinement, payload-cap, and validation helpers in
+// save_evidence.py and validate_audit.py against fyr-audit/scripts/*.py.
+func TestAuditSaveAndValidateSharedHelperASTParity(t *testing.T) {
+	t.Parallel()
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("python3 not installed")
+	}
+
+	fyrDir := filepath.Join(fyrAuditDir(t), "scripts")
+	projDir := filepath.Join(projectAuditDir(t), "scripts")
+	fyrGuard := filepath.Join(fyrDir, "audit_guard.py")
+	fyrSave := filepath.Join(fyrDir, "save_evidence.py")
+	fyrVal := filepath.Join(fyrDir, "validate_audit.py")
+	projSave := filepath.Join(projDir, "save_evidence.py")
+	projVal := filepath.Join(projDir, "validate_audit.py")
+
+	guardSaveFuncs := append(append(slices.Clone(sharedGuardRedactionFuncs), sharedGuardPathFuncs...), "sanitize_header_value")
+	guardValFuncs := append(append(slices.Clone(sharedGuardRedactionFuncs), "find_secret_matches"), sharedGuardPathFuncs...)
+
+	specs := []scriptASTParitySpec{
+		{Label: "guard->proj_save", Fyr: fyrGuard, FyrCaller: fyrSave, Proj: projSave, Funcs: guardSaveFuncs, Consts: sharedGuardRedactionConsts, ForbidProj: []string{"find_secret_matches", "reject_symlink_components"}},
+		{Label: "guard->proj_val", Fyr: fyrGuard, FyrCaller: fyrVal, Proj: projVal, Funcs: guardValFuncs, Consts: sharedGuardRedactionConsts, ForbidProj: []string{"reject_symlink_components"}},
+		{Label: "save->proj_save", Fyr: fyrSave, Proj: projSave, Funcs: sharedSaveEvidenceFuncs, Consts: sharedSaveEvidenceConsts, StripGuard: true},
+		{Label: "val->proj_val", Fyr: fyrVal, Proj: projVal, Funcs: sharedValidateAuditFuncs, StripGuard: true},
+	}
+
+	if failures, err := runSharedScriptASTParity(t, specs); err != nil || len(failures) > 0 {
+		t.Fatalf("shared save_evidence/validate_audit AST parity failed (err=%v):\n%s", err, strings.Join(failures, "\n"))
+	}
+
+	negCases := []struct {
+		name       string
+		specIdx    int
+		srcPath    string
+		oldSubstr  string
+		newSubstr  string
+		wantSubstr string
+	}{
+		{"mutated_redaction_helper", 0, projSave, "if not spans: return s", "if not spans: return ''", "guard->proj_save:_apply_redaction_spans: AST drift"},
+		{"mutated_redaction_const", 1, projVal, "KEY_BLOCK_OPEN_RE = re.compile(_PEM_BEG +", "KEY_BLOCK_OPEN_RE = re.compile('X' +", "guard->proj_val:KEY_BLOCK_OPEN_RE: constant AST drift"},
+		{"mutated_path_confinement", 0, projSave, `return None, "~user expansion is disallowed"`, `return None, "bad tilde"`, "guard->proj_save:_expand_tilde: AST drift"},
+		{"mutated_payload_cap_const", 2, projSave, "MAX_PAYLOAD_BYTES = 16 * 1024 * 1024", "MAX_PAYLOAD_BYTES = 32 * 1024 * 1024", "save->proj_save:MAX_PAYLOAD_BYTES: constant AST drift"},
+		{"mutated_payload_symlink_seam", 2, projSave, "try: bad_sym = _find_symlink_component(raw_path)", "try: bad_sym = None", "save->proj_save:_read_payload: AST drift"},
+		{"mutated_validate_helper", 3, projVal, "return type(val) is int", "return isinstance(val, int)", "val->proj_val:is_strict_int: AST drift"},
+		{"missing_validate_helper", 3, projVal, "def check_evidence_id(", "def renamed_evidence_id(", "val->proj_val:check_evidence_id: missing in project-audit"},
+	}
+	for _, tc := range negCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			mutated := writeMutatedCopy(t, tc.srcPath, tc.oldSubstr, tc.newSubstr)
+			sp := specs[tc.specIdx]
+			sp.Proj = mutated
+			got, runErr := runSharedScriptASTParity(t, []scriptASTParitySpec{sp})
+			if runErr == nil || len(got) == 0 {
+				t.Fatalf("expected AST parity failure for %s, got err=%v failures=%v", tc.name, runErr, got)
+			}
+			if !strings.Contains(strings.Join(got, "\n"), tc.wantSubstr) {
+				t.Errorf("failures = %v, want substring %q", got, tc.wantSubstr)
+			}
+		})
+	}
+}
+
+// TestAuditSaveEvidenceCapValidateLeakAndFilesTxtProtocol pins 16 MiB payload-cap
+// parity across save_evidence.py, end-to-end validate_audit.py leak-gate parity,
+// and the optional <state_dir>/files.txt manifest protocol in skills/fyr-audit.
+func TestAuditSaveEvidenceCapValidateLeakAndFilesTxtProtocol(t *testing.T) {
+	t.Parallel()
+	for _, bin := range []string{"python3", "git"} {
+		if _, err := exec.LookPath(bin); err != nil {
+			t.Skipf("%s not on PATH", bin)
+		}
+	}
+
+	t.Run("save_evidence_16mib_cap_parity", func(t *testing.T) {
+		t.Parallel()
+		const capBytes = 16 * 1024 * 1024
+		repo, sha, baseEnv := initAuditFixtureRepo(t)
+		tmpHome := evalTempDir(t)
+		env := envWithKey(envWithoutKey(baseEnv, "FYR_AUDIT_STATE_DIR"), "HOME", tmpHome)
+		overFile := filepath.Join(evalTempDir(t), "over.txt")
+		f, err := os.Create(overFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := f.Truncate(capBytes + 1); err != nil {
+			_ = f.Close()
+			t.Fatal(err)
+		}
+		_ = f.Close()
+		exactFile := filepath.Join(evalTempDir(t), "exact.txt")
+		if err := os.WriteFile(exactFile, []byte(strings.Repeat("a", capBytes)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		symInput := filepath.Join(evalTempDir(t), "sym-input.txt")
+		if err := os.Symlink(exactFile, symInput); err != nil {
+			t.Fatal(err)
+		}
+		overStdin := strings.Repeat("a", capBytes+1)
+		for _, tgt := range []struct {
+			name, script string
+			extra        []string
+		}{
+			{"project-audit", filepath.Join(projectAuditDir(t), "scripts", "save_evidence.py"), nil},
+			{"fyr-audit", filepath.Join(fyrAuditDir(t), "scripts", "save_evidence.py"), []string{"--home", tmpHome}},
+		} {
+			stateDir := evalTempDir(t)
+			base := append([]string{"--root", repo, "--state-dir", stateDir}, tgt.extra...)
+			out, errs, code := runPyAudit(t, env, "", tgt.script, append(slices.Clone(base), "--id", "over-file", "--authority", "static-tool", "--kind", "raw", "--command", "scan", "--head-sha", sha, "--input-file", overFile)...)
+			if code != 2 || !strings.Contains(strings.ToLower(out), "cap") || strings.Contains(errs, "Traceback") {
+				t.Errorf("%s over_file: rc=%d out=%q err=%q", tgt.name, code, out, errs)
+			}
+			if _, err := os.Stat(filepath.Join(stateDir, "evidence", "over-file.txt")); !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("%s over_file wrote output despite cap refusal", tgt.name)
+			}
+			out, errs, code = runPyAudit(t, env, overStdin, tgt.script, append(slices.Clone(base), "--id", "over-stdin", "--authority", "static-tool", "--kind", "raw", "--command", "scan", "--head-sha", sha)...)
+			if code != 2 || !strings.Contains(strings.ToLower(out), "cap") || strings.Contains(errs, "Traceback") {
+				t.Errorf("%s over_stdin: rc=%d out=%q err=%q", tgt.name, code, out, errs)
+			}
+			if out, errs, code = runPyAudit(t, env, "", tgt.script, append(slices.Clone(base), "--write-state", "exact-16m.txt", "--input-file", exactFile)...); code != 0 {
+				t.Errorf("%s exact_16m: rc=%d out=%q err=%q", tgt.name, code, out, errs)
+			}
+			if out, errs, code = runPyAudit(t, env, "", tgt.script, append(slices.Clone(base), "--write-state", "sym.txt", "--input-file", symInput)...); code != 2 || !strings.Contains(strings.ToLower(out), "symlink") {
+				t.Errorf("%s sym_input: rc=%d out=%q err=%q", tgt.name, code, out, errs)
+			}
+		}
+	})
+
+	t.Run("validate_audit_leak_gate_parity", func(t *testing.T) {
+		t.Parallel()
+		repo, sha, baseEnv := initAuditFixtureRepo(t)
+		env := envWithoutKey(baseEnv, "FYR_AUDIT_STATE_DIR")
+		leaks := []struct {
+			name string
+			file string
+			body string
+		}{
+			{"stripe_whsec", "leak-wh.txt", strings.Join([]string{"wh", "sec_", "1234567890abcdef1234"}, "") + "\n"},
+			{"lower_orphan_pem", "leak-pem.txt", "MIIEowIBAAKCAQEA7v8k9mN2pQ4rS6tU8vW0xY2zA4bC6dE8fG0hI2jK4lM6nO8p\n" + strings.Join([]string{"-----e", "nd priv", "ate key-----"}, "") + "\n"},
+			{"nul_split_gh", "leak-nul.txt", strings.Join([]string{"gh", "p_\x00", strings.Repeat("a1B2", 8)}, "") + "\n"},
+			{"json_unicode_escaped", "leak-esc.json", `{"note":"` + strings.Join([]string{"gh", `\u0070_`, strings.Repeat("a1B2", 8)}, "") + `"}` + "\n"},
+		}
+		for _, pair := range []struct {
+			label     string
+			scriptDir string
+		}{
+			{"project-audit", filepath.Join(projectAuditDir(t), "scripts")},
+			{"fyr-audit", filepath.Join(fyrAuditDir(t), "scripts")},
+		} {
+			stateDir := evalTempDir(t)
+			seedValidAuditState(t, pair.scriptDir, repo, sha, stateDir, env)
+			validate := filepath.Join(pair.scriptDir, "validate_audit.py")
+			for _, tc := range leaks {
+				p := filepath.Join(stateDir, tc.file)
+				if err := os.WriteFile(p, []byte(tc.body), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				out, _, code := runPyAudit(t, env, "", validate, "--root", repo, "--state-dir", stateDir)
+				res := parseValidateResult(t, out)
+				if code != 1 || res.OK || !strings.Contains(strings.Join(res.Errors, "\n"), tc.file) {
+					t.Errorf("%s validate_audit missed %s: code=%d res=%+v", pair.label, tc.name, code, res)
+				}
+				_ = os.Remove(p)
+			}
+		}
+	})
+
+	t.Run("fyr_audit_files_txt_protocol", func(t *testing.T) {
+		t.Parallel()
+		fyrDir := fyrAuditDir(t)
+		for _, rel := range []string{"SKILL.md", filepath.Join("references", "disprover-and-ranking.md")} {
+			raw, err := os.ReadFile(filepath.Join(fyrDir, rel))
+			if err != nil {
+				t.Fatalf("read %s: %v", rel, err)
+			}
+			text := string(raw)
+			if !strings.Contains(text, "<state_dir>/files.txt") {
+				t.Errorf("skills/fyr-audit/%s missing optional <state_dir>/files.txt protocol", rel)
+			}
+			if strings.Contains(text, "subagent-fanout.md") {
+				t.Errorf("skills/fyr-audit/%s must not link to non-existent references/subagent-fanout.md", rel)
+			}
+			if rel == "SKILL.md" && strings.Contains(text, "optional `<state_dir>/files.txt`, and `candidates_json`") {
+				t.Errorf("skills/fyr-audit/SKILL.md must not list <state_dir>/files.txt inside audit_parallel.py parameters")
+			}
+		}
+	})
 }
