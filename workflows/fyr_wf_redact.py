@@ -93,7 +93,7 @@ _REDACT_PATTERNS = (
     re.compile(_TOK_BOUNDARY + r"[A-Za-z0-9]{6,}\.at" + r"lasv1\.[A-Za-z0-9_=\-]{13,}"),
     # Webhooks & Azure keys
     re.compile(r"(?i)(?:https?://)?disc" + r"ord(?:app)?\.com[:.]?[0-9]*/api(?:/v[0-9]+)?/web" + r"hooks/[^\s\"'<>]*"),
-    re.compile(r"(?i)(?:https?://[^\s\"'<>]*)?(?:web" + r"hook\.office\.com/|/web" + r"hookb2/)[^\s\"'<>]*"),
+    re.compile(r"(?i)(?:https?://[^:\s\"'<>]*)?(?:web" + r"hook\.office\.com/|/web" + r"hookb2/)[^\s\"'<>]*"),
     re.compile(r"(?i)[?&]si" + r"g=[A-Za-z0-9%_\-]{16,}"),
     re.compile(
         r"(?i)(?:account" + r"key|sharedaccess" + r"key|storage_" + r"key|access_" + r"key)[ \t]*=[ \t]*"
@@ -104,9 +104,9 @@ _REDACT_PATTERNS = (
     re.compile(
         r"(?i)" + _WORD_BOUNDARY + r"auth" + r"orization[\"']?[ \t]*(?:"
         r":[ \t]*(?:\"(?!\[REDACTED\]\")[^\"\r\n]+\"|'(?!\[REDACTED\]')[^'\r\n]+'"
-        r"|(?!\[REDACTED\](?![^\s,;\"'\]}]))(?:\[REDACTED\])?[^\s\"'][^\r\n\"']*)"
+        r"|(?!\[REDACTED\][ \t]*(?:\r|\n|$))(?:\[REDACTED\])?[^\s\"'][^\r\n\"']*)"
         r"|=[ \t]*(?:\"(?!\[REDACTED\]\")[^\"\r\n]+\"|'(?!\[REDACTED\]')[^'\r\n]+'"
-        r"|[A-Za-z0-9._\-]+[ \t]+(?!\[REDACTED\](?![^\s,;\"'\]}]))(?:\[REDACTED\])?[A-Za-z0-9._\-~+/=:,]+))"
+        r"|[A-Za-z0-9._\-]+[ \t]+(?!\[REDACTED\][ \t]*(?:\r|\n|$))(?:\[REDACTED\][ \t]*)?[A-Za-z0-9._\-~+/=:,][^\r\n\"']*))"
     ),
     re.compile(r"(?i)" + _WORD_BOUNDARY + r"bear" + r"er\s+(?!\[REDACTED\](?![^\s,;\"']))(?:\[REDACTED\])?[A-Za-z0-9._\-~+/]{12,}=*"),
     re.compile(r"(?i)(?:(?:\"(?:set-)?cook" + r"ie\"|'(?:set-)?cook" + r"ie')[ \t]*:[ \t]*(?![ \t])(?!(?:\"(?:\[REDACTED\]|)\"|'(?:\[REDACTED\]|)'|null|\[REDACTED\])[ \t]*(?:[,\]}]|\r|\n|$))[^\r\n]+|(?:set-)?cook" + r"ie[ \t]*:[ \t]*(?![ \t])(?!(?:\"(?:\[REDACTED\]|)\"|'(?:\[REDACTED\]|)'|null|\[REDACTED\])[ \t]*;?[ \t]*(?:\r|\n|$))[^\r\n]+)"),
@@ -121,7 +121,7 @@ _REDACT_PATTERNS = (
     re.compile(_SCHEME_BOUNDARY + r"[A-Za-z][A-Za-z0-9+.\-]{0,31}:" + r"//[^/\s:@\"'<>]*:(?!\[REDACTED\]@)[^/\s@\"'<>]+@"),
     re.compile(_SCHEME_BOUNDARY + r"[A-Za-z][A-Za-z0-9+.\-]{0,31}:" + r"//(?!\[REDACTED\]@)[^/\s:@\"'<>]{16,}:?@"),
     # Command-line credentials (multi-token CLI flag patterns scanned linearly by _find_cli_flag_secret_spans)
-    re.compile(r"(?i)" + _FLAG_BOUNDARY + r"(?:-" + r"u|--us" + r"er|--user" + r"name)(?:\s+|=|[\"']\s*,\s*[\"'])?\\?[\"']?(?:[A-Za-z0-9_.][^\s:%\"']*)?[\"']?[:%][\"']?(?!\[REDACTED\])[^\s\"']+"),
+    re.compile(r"(?i)" + _FLAG_BOUNDARY + r"(?:-" + r"u|--us" + r"er|--user" + r"name)(?:\s+|=|[\"']\s*,\s*[\"'])?\\?[\"']?(?:[A-Za-z0-9_.][^\s:%\"']{0,63})?[\"']?[:%][\"']?(?!\[REDACTED\])[^\s\"']+"),
     re.compile(r"(?i)\bht" + r"passwd\s+-[a-z]*b[a-z]*(?:\s+\S+)*"),
     re.compile(r"(?i)-pa" + r"ss(?:in|out|word)?\s+[\"']?pa" + r"ss:(?!\[REDACTED\])\S+"),
     re.compile(r"(?i)-(?:src|dest)?(?:sto" + r"re|ke" + r"y)pa" + r"ss\s+(?!\[REDACTED\])\S+"),
@@ -446,12 +446,13 @@ def _is_benign_numeric_token_count(key, val):
     return is_metric and _is_json_metric_number(val.rstrip(",;)}]"))
 
 _CLI_REDACTED_VAL_RE = re.compile(r'(?:\[REDACTED\]|"\[REDACTED\]"|\'\[REDACTED\]\')[,;\]}]*|(?:\[REDACTED\]["\']|"\[REDACTED\]"\'|\'\[REDACTED\]\'")[,\]}]*')
+_CLI_VAL = r"(?:\"(?:[^\"\\\r\n]|\\.)*(?:\"|\\?(?=[\r\n]|$))\S*|'(?:[^'\\\r\n]|\\.)*(?:'|\\?(?=[\r\n]|$))\S*|\S+)"
 _CLI_FLAG_SPECS = (
-    (("ssh" + "pass", "my" + "sql", "maria" + "db", "lo" + "gin", "mon" + "go"), re.compile(r"(?i)\b(?:ssh" + r"pass|my" + r"sql\S*|maria" + r"db\S*|docker[^\S\n]+lo" + r"gin|podman[^\S\n]+lo" + r"gin|mon" + r"go(?:sh)?)\b"), re.compile(r"[^\S\n]-p[^\S\n]*(?P<val>\S+)")),
-    (("redis-",), re.compile(r"(?i)\bredis-" + r"cli\b"), re.compile(r"[^\S\n]-a[^\S\n]*(?P<val>\S+)")),
-    (("sql" + "cmd",), re.compile(r"(?i)\bsql" + r"cmd\b"), re.compile(r"[^\S\n]-P[^\S\n]*(?P<val>\S+)")),
-    (("ld" + "ap",), re.compile(r"(?i)\bld" + r"ap\w+\b"), re.compile(r"[^\S\n]-w[^\S\n]*(?P<val>\S+)")),
-    (("lf" + "tp",), re.compile(r"(?i)\blf" + r"tp\b"), re.compile(r"(?i)[^\S\n]-u[^\S\n]*[^\s,]+,(?P<val>\S+)")),
+    (("ssh" + "pass", "my" + "sql", "maria" + "db", "lo" + "gin", "mon" + "go"), re.compile(r"(?i)\b(?:ssh" + r"pass|my" + r"sql\S*|maria" + r"db\S*|docker[^\S\n]+lo" + r"gin|podman[^\S\n]+lo" + r"gin|mon" + r"go(?:sh)?)\b"), re.compile(r"[^\S\n]-p[^\S\n]*(?P<val>" + _CLI_VAL + r")")),
+    (("redis-",), re.compile(r"(?i)\bredis-" + r"cli\b"), re.compile(r"[^\S\n]-a[^\S\n]*(?P<val>" + _CLI_VAL + r")")),
+    (("sql" + "cmd",), re.compile(r"(?i)\bsql" + r"cmd\b"), re.compile(r"[^\S\n]-P[^\S\n]*(?P<val>" + _CLI_VAL + r")")),
+    (("ld" + "ap",), re.compile(r"(?i)\bld" + r"ap\w+\b"), re.compile(r"[^\S\n]-w[^\S\n]*(?P<val>" + _CLI_VAL + r")")),
+    (("lf" + "tp",), re.compile(r"(?i)\blf" + r"tp\b"), re.compile(r"(?i)[^\S\n]-u[^\S\n]*[^\s,]+,(?P<val>" + _CLI_VAL + r")")),
 )
 
 def _find_cli_flag_secret_spans(s):

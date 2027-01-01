@@ -873,10 +873,14 @@ func TestAuditSaveEvidenceCapValidateLeakAndFilesTxtProtocol(t *testing.T) {
 			t.Fatal(err)
 		}
 		if err := f.Truncate(capBytes + 1); err != nil {
-			_ = f.Close()
+			if err := f.Close(); err != nil {
+				t.Fatal(err)
+			}
 			t.Fatal(err)
 		}
-		_ = f.Close()
+		if err := f.Close(); err != nil {
+			t.Fatal(err)
+		}
 		exactFile := filepath.Join(evalTempDir(t), "exact.txt")
 		if err := os.WriteFile(exactFile, []byte(strings.Repeat("a", capBytes)), 0o600); err != nil {
 			t.Fatal(err)
@@ -949,7 +953,9 @@ func TestAuditSaveEvidenceCapValidateLeakAndFilesTxtProtocol(t *testing.T) {
 				if code != 1 || res.OK || !strings.Contains(strings.Join(res.Errors, "\n"), tc.file) {
 					t.Errorf("%s validate_audit missed %s: code=%d res=%+v", pair.label, tc.name, code, res)
 				}
-				_ = os.Remove(p)
+				if err := os.Remove(p); err != nil {
+					t.Fatal(err)
+				}
 			}
 		}
 	})

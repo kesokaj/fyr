@@ -224,7 +224,7 @@ func redactStepContent(st transcriptStep, line string) string {
 }
 
 func isStructuredEmptyStep(m map[string]any, st transcriptStep) bool {
-	if isPlannerRole(st.role) || len(st.callTools) > 0 || st.stepMsg != "" {
+	if isAssistantRole(st.role) || len(st.callTools) > 0 || st.stepMsg != "" {
 		return true
 	}
 	if st.stepTool != "" && !isToolResultRole(st.role) && st.status != "ERROR" {
@@ -239,7 +239,7 @@ func isStructuredEmptyStep(m map[string]any, st transcriptStep) bool {
 }
 
 func isSkippedStepRole(role string) bool {
-	return strings.EqualFold(role, "SYSTEM_MESSAGE") || strings.EqualFold(role, "THINKING") || strings.EqualFold(role, "THOUGHT")
+	return strings.EqualFold(role, "SYSTEM_MESSAGE") || strings.EqualFold(role, "system") || strings.EqualFold(role, "THINKING") || strings.EqualFold(role, "THOUGHT")
 }
 
 func isUserRole(role string) bool {

@@ -1711,7 +1711,7 @@ func TestProjectAuditR3RedactionAtomicAndFingerprintParity(t *testing.T) {
 		"    'pass' + 'word=\"[REDACTED]\"',",
 		"    'pass' + 'word=[REDACTED]',",
 		"    '\"api_' + 'key\": \"[REDACTED]\"',",
-		"    'Auth' + 'orization: Bear' + 'er [REDACTED] ok',",
+		"    'Auth' + 'orization: Bear' + 'er [REDACTED]',",
 		"    'https:' + '//u:' + '[REDACTED]@example.com/a',",
 		"]",
 		"for mod_name, mod in (('preflight_scan', p), ('save_evidence', s)):",

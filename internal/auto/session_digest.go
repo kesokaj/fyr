@@ -161,7 +161,7 @@ func (w *digestWalker) ingestLine(line string) {
 	if isRequestRole(st.role) {
 		w.pendingTools = nil
 	}
-	if isPlannerRole(st.role) && len(st.callTools) > 0 {
+	if isAssistantRole(st.role) && len(st.callTools) > 0 {
 		w.pendingTools = slices.Clone(st.callTools)
 	}
 	if isSkippedStepRole(st.role) || isThinkingRole(st.role) {
@@ -292,7 +292,8 @@ func resolveStepRole(m map[string]any) string {
 	if isRequestRole(role) {
 		return role
 	}
-	if src := firstString(m, "source", "role"); isRequestRole(src) || (!isToolResultRole(role) && !isAssistantRole(role) && isAssistantRole(src)) {
+	src := firstString(m, "source", "role")
+	if isRequestRole(src) || (!isAssistantRole(role) && isAssistantRole(src) && (!isToolResultRole(role) || (strings.EqualFold(role, "GENERIC") && firstString(m, "tool") == ""))) {
 		return src
 	}
 	return role

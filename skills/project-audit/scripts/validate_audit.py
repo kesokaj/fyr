@@ -105,16 +105,16 @@ _BUILTIN_PAT_SPECS: list[tuple[re.Pattern[str], tuple[str, ...], bool]] = [
     (re.compile(_TOK_BOUNDARY + r"hv" + r"[sbr]\.[A-Za-z0-9_\-]{20,}\b"), ("hv",), False),
     (re.compile(_TOK_BOUNDARY + r"[A-Za-z0-9]{6,}\.at" + r"lasv1\.[A-Za-z0-9_=\-]{13,}"), (".at" + "lasv1.",), False),
     (re.compile(r"(?i)(?:https?://)?disc" + r"ord(?:app)?\.com[:.]?[0-9]*/api(?:/v[0-9]+)?/web" + r"hooks/[^\s\"'<>]*"), ("disc" + "ord",), True),
-    (re.compile(r"(?i)(?:https?://[^\s\"'<>]*)?(?:web" + r"hook\.office\.com/|/web" + r"hookb2/)[^\s\"'<>]*"), ("web" + "hook.office.com/", "/web" + "hookb2/"), True),
+    (re.compile(r"(?i)(?:https?://[^:\s\"'<>]*)?(?:web" + r"hook\.office\.com/|/web" + r"hookb2/)[^\s\"'<>]*"), ("web" + "hook.office.com/", "/web" + "hookb2/"), True),
     (re.compile(r"(?i)[?&]si" + r"g=[A-Za-z0-9%_\-]{16,}"), ("si" + "g=",), True),
     (re.compile(r"(?i)(?:account" + r"key|sharedaccess" + r"key|storage_" + r"key|access_" + r"key)[ \t]*=[ \t]*(?!\"\[REDACTED\]\"|'\[REDACTED\]'|\[REDACTED\](?![^\s,;\"']))(?:\"(?:[^\"\\\r\n]|\\.)+\"|'(?:[^'\\\r\n]|\\.)+'|[^\s;\"']+)"), ("key",), True),
-    (re.compile(r"(?i)" + _WORD_BOUNDARY + r"auth" + r"orization[\"']?[ \t]*(?::[ \t]*(?:\"" + _AUTH_SKIP + r"\")[^\"\r\n]+\"|'" + _AUTH_SKIP + r"')[^'\r\n]+'|" + _AUTH_SKIP + r"(?![^\s,;\"'\]}]))(?:\[REDACTED\])?[^\s\"'][^\r\n\"']*)|=[ \t]*(?:\"" + _AUTH_SKIP + r"\")[^\"\r\n]+\"|'" + _AUTH_SKIP + r"')[^'\r\n]+'|[A-Za-z0-9._\-]+[ \t]+(?!\[REDACTED\](?![^\s,;\"'\]}]))(?:\[REDACTED\])?[A-Za-z0-9._\-~+/=:,]+))"), ("auth" + "orization",), True),
+    (re.compile(r"(?i)" + _WORD_BOUNDARY + r"auth" + r"orization[\"']?[ \t]*(?::[ \t]*(?:\"" + _AUTH_SKIP + r"\")[^\"\r\n]+\"|'" + _AUTH_SKIP + r"')[^'\r\n]+'|" + _AUTH_SKIP + r"[ \t]*(?:\r|\n|$))(?:\[REDACTED\])?[^\s\"'][^\r\n\"']*)|=[ \t]*(?:\"" + _AUTH_SKIP + r"\")[^\"\r\n]+\"|'" + _AUTH_SKIP + r"')[^'\r\n]+'|[A-Za-z0-9._\-]+[ \t]+(?!\[REDACTED\][ \t]*(?:\r|\n|$))(?:\[REDACTED\][ \t]*)?[A-Za-z0-9._\-~+/=:,][^\r\n\"']*))"), ("auth" + "orization",), True),
     (re.compile(r"(?i)" + _WORD_BOUNDARY + r"bear" + r"er\s+(?!\[REDACTED\](?![^\s,;\"']))(?:\[REDACTED\])?[A-Za-z0-9._\-~+/]{12,}=*"), ("bear" + "er",), True),
     (re.compile(r"(?i)(?:(?:\"(?:set-)?cook" + r"ie\"|'(?:set-)?cook" + r"ie')[ \t]*:[ \t]*(?![ \t])(?!(?:\"(?:\[REDACTED\]|)\"|'(?:\[REDACTED\]|)'|null|\[REDACTED\])[ \t]*(?:[,\]}]|\r|\n|$))[^\r\n]+|(?:set-)?cook" + r"ie[ \t]*:[ \t]*(?![ \t])(?!(?:\"(?:\[REDACTED\]|)\"|'(?:\[REDACTED\]|)'|null|\[REDACTED\])[ \t]*;?[ \t]*(?:\r|\n|$))[^\r\n]+|document\.cook" + r"ie[ \t]*=[ \t]*(?![ \t])(?!(?:\"(?:\[REDACTED\]|)\"|'(?:\[REDACTED\]|)'|`(?:\[REDACTED\]|)`|\[REDACTED\])[ \t]*(?:;|\r|\n|$))(?:\"(?:[^\"\\\r\n]|\\.)*(?:\"|\\?(?=[\r\n]|$))|'(?:[^'\\\r\n]|\\.)*(?:'|\\?(?=[\r\n]|$))|`(?:[^`\\\r\n]|\\.)*(?:`|\\?(?=[\r\n]|$))|[^\r\n;\"'`])+)"), ("cook" + "ie",), True),
     (re.compile(r"(?i)(?:^|(?<=\s))(?:-b|--cook" + r"ie)[ =](?:\"(?!\[REDACTED\])[^\s\"=\r\n]+=[^\s\"\r\n][^\"\r\n]*\"|'(?!\[REDACTED\])[^\s'=\r\n]+=[^\s'\r\n][^'\r\n]*'|[\"']?(?!\[REDACTED\])\S+=\S+)"), ("-b", "--cook" + "ie"), True),
     (re.compile(_TOK_BOUNDARY + r"ey" + r"J[A-Za-z0-9_\-]{8,}\.(?:[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]*|[A-Za-z0-9_\-]*\.[A-Za-z0-9_\-]{8,})"), ("ey" + "J",), False),
     (re.compile(_SCHEME_BOUNDARY + r"[A-Za-z][A-Za-z0-9+.\-]{0,31}:" + r"//(?:[^/\s:@\"'<>]*:(?!\[REDACTED\]@)[^/\s@\"'<>]+@|(?!\[REDACTED\]@)[^/\s:@\"'<>]{16,}:?@)"), ("://",), False),
-    (re.compile(r"(?i)" + _FLAG_BOUNDARY + r"(?:-" + r"u|--us" + r"er|--user" + r"name)(?:\s+|=|[\"']\s*,\s*[\"'])?\\?[\"']?(?:[A-Za-z0-9_.][^\s:%\"']*)?[\"']?[:%][\"']?(?!\[REDACTED\])[^\s\"']+"), ("-u", "--us" + "er"), True),
+    (re.compile(r"(?i)" + _FLAG_BOUNDARY + r"(?:-" + r"u|--us" + r"er|--user" + r"name)(?:\s+|=|[\"']\s*,\s*[\"'])?\\?[\"']?(?:[A-Za-z0-9_.][^\s:%\"']{0,63})?[\"']?[:%][\"']?(?!\[REDACTED\])[^\s\"']+"), ("-u", "--us" + "er"), True),
     (re.compile(r"(?i)\bht" + r"passwd\s+-[a-z]*b[a-z]*(?:\s+\S+)*"), ("ht" + "passwd",), True),
     (re.compile(r"(?i)-pa" + r"ss(?:in|out|word)?\s+[\"']?pa" + r"ss:(?!\[REDACTED\])\S+|-(?:src|dest)?(?:sto" + r"re|ke" + r"y)pa" + r"ss\s+(?!\[REDACTED\])\S+"), ("pa" + "ss",), True),
     (re.compile(r'(?i)"au' + r'th"\s*:\s*"(?!\[REDACTED\]")[A-Za-z0-9+/=]{8,}"|(?:["\']?_?au' + r'th["\']?|\.?dockerconfig' + r'json["\']?)\s*[:=]\s*["\']?(?!\[REDACTED\])[A-Za-z0-9+/]{16,}={0,2}'), ("au" + "th", "dockerconfig" + "json"), True),
@@ -142,31 +142,32 @@ _PEM_CLOSE_CANDIDATE_RE = re.compile(_PEM_END + r"[^-\r\n]{1,64}(?:-----)?|(?:[\
 _NUMERIC_COUNT_PREFIXES = frozenset({"est", "always_on_est", "input", "output", "max", "min", "total", "actual", "cache", "cache_read", "cacheread", "cache_write", "cachewrite", "cached", "prompt", "completion", "context", "budget", "used", "limit", "num", "count", "window", "last_actual", "lastactual", "turn", "peak"})
 _PROSE_COMPOUND_KEYS = frozenset({"must-pa" + "ss", "must_pa" + "ss", "fast-pa" + "ss", "smoke-pa" + "ss", "first-pa" + "ss", "second-pa" + "ss", "single-pa" + "ss", "multi-pa" + "ss"})
 _NUMERIC_TOK_METRIC_KEYS = frozenset({"mean_tok" + "en_efficiency", "tok" + "en_efficiency", "tok" + "ens_in", "tok" + "ens_out", "tok" + "en_count", "tok" + "en_budget", "tok" + "en_limit"})
+_CLI_VAL = r"(?:\"(?:[^\"\\\r\n]|\\.)*(?:\"|\\?(?=[\r\n]|$))\S*|'(?:[^'\\\r\n]|\\.)*(?:'|\\?(?=[\r\n]|$))\S*|\S+)"
 _CLI_FLAG_SPECS: tuple[tuple[tuple[str, ...], re.Pattern[str], re.Pattern[str]], ...] = (
     (
         ("ssh" + "pass", "my" + "sql", "maria" + "db", "lo" + "gin", "mon" + "go"),
         re.compile(r"(?i)\b(?:ssh" + r"pass|my" + r"sql\S*|maria" + r"db\S*|docker[^\S\n]+lo" + r"gin|podman[^\S\n]+lo" + r"gin|mon" + r"go(?:sh)?)\b"),
-        re.compile(r"[^\S\n]-p[^\S\n]*(?P<val>\S+)"),
+        re.compile(r"[^\S\n]-p[^\S\n]*(?P<val>" + _CLI_VAL + r")"),
     ),
     (
         ("redis-",),
         re.compile(r"(?i)\bredis-" + r"cli\b"),
-        re.compile(r"[^\S\n]-a[^\S\n]*(?P<val>\S+)"),
+        re.compile(r"[^\S\n]-a[^\S\n]*(?P<val>" + _CLI_VAL + r")"),
     ),
     (
         ("sql" + "cmd",),
         re.compile(r"(?i)\bsql" + r"cmd\b"),
-        re.compile(r"[^\S\n]-P[^\S\n]*(?P<val>\S+)"),
+        re.compile(r"[^\S\n]-P[^\S\n]*(?P<val>" + _CLI_VAL + r")"),
     ),
     (
         ("ld" + "ap",),
         re.compile(r"(?i)\bld" + r"ap\w+\b"),
-        re.compile(r"[^\S\n]-w[^\S\n]*(?P<val>\S+)"),
+        re.compile(r"[^\S\n]-w[^\S\n]*(?P<val>" + _CLI_VAL + r")"),
     ),
     (
         ("lf" + "tp",),
         re.compile(r"(?i)\blf" + r"tp\b"),
-        re.compile(r"(?i)[^\S\n]-u[^\S\n]*[^\s,]+,(?P<val>\S+)"),
+        re.compile(r"(?i)[^\S\n]-u[^\S\n]*[^\s,]+,(?P<val>" + _CLI_VAL + r")"),
     ),
 )
 _JSON_FLOAT_RE = re.compile(r"^-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?\Z")
@@ -269,14 +270,14 @@ def _eval_cred_assign_match(s: str, m: re.Match[str]) -> tuple[tuple[int, int] |
     return (span_start, q_end), q_end
   end = val_start
   while end < len(s) and s[end] not in (" ", "\t", "\n", "\f", "\r"): end += 1
-  v = s[val_start:end].rstrip(",;)\"'")
+  v = s[val_start:end].rstrip(",;)\"']}")
   bare_end = val_start + len(v)
   if not v or v == "[REDACTED]" or v.lower() in _BENIGN_BARE_LITERALS: return None, sep_end
   key = m.group("key").lower()
   if ("pa" + "ss") in key or ("p" + "wd") in key or ("sec" + "ret") in key:
     if sep == ":" and not flag and key in _PROSE_COMPOUND_KEYS: return None, sep_end
     return ((span_start, bare_end), bare_end) if len(v) >= 4 else (None, sep_end)
-  if not flag and "api" not in key and _is_numeric_token_metric_key(key) and _is_json_metric_number(v.rstrip("}]")): return None, sep_end
+  if not flag and "api" not in key and _is_numeric_token_metric_key(key) and _is_json_metric_number(v): return None, sep_end
   if len(v) >= 8 or (len(v) >= 6 and any("0" <= c <= "9" for c in v)): return (span_start, bare_end), bare_end
   return None, sep_end
 

@@ -190,6 +190,40 @@ for cli_idem in (
     "my" + "sql -p [REDACTED]",
 ):
     assert mod.redact_text(cli_idem) == cli_idem, f"CLI idempotency broken: {cli_idem!r}"
+
+# Defect #4: linear-time ReDoS timing checks for -u/--user and Teams webhook regexes.
+import time
+for label, adv in (
+    ("user_comma_20k", ",-ua" * 5000),
+    ("user_semi_20k", ";-ua" * 5000),
+    ("teams_https_20k", "https://" * 2500),
+):
+    t0 = time.monotonic()
+    assert mod.redact_text(adv) == adv, f"altered benign {label}"
+    dt = time.monotonic() - t0
+    assert dt < 0.25, f"ReDoS slowdown on {label}: {dt:.3f}s"
+
+# Defect #5: unquoted Authorization header with trailing credentials after [REDACTED].
+for sample, leak in (
+    ("Auth" + "orization: [REDACTED] tailCred99", "tailCred99"),
+    ("Auth" + "orization: Bear" + "er [REDACTED] tailBearerCred99", "tailBearerCred99"),
+    ("Auth" + "orization=Bear" + "er [REDACTED] tailEqCred99", "tailEqCred99"),
+):
+    out = mod.redact_text(sample)
+    assert leak not in out and "[REDACTED]" in out, f"auth leaked {leak!r} in {out!r}"
+assert mod.redact_text("Auth" + "orization: [REDACTED]") == "Auth" + "orization: [REDACTED]"
+
+# Defect #6: quoted multi-word CLI passwords must redact all words.
+for sample, leaks in (
+    ("my" + 'sql -u root -p "multi word secret99"', ("multi", "word", "secret99")),
+    ("ld" + "apsearch -x -w 'ldap multi word99'", ("ldap multi", "word99")),
+    ("lf" + 'tp -u alice,"lftp multi word99" host.invalid', ("multi", "word99")),
+    ("my" + 'sql -p "escaped \\"quote\\" secret99"', ("escaped", "quote", "secret99")),
+):
+    out = mod.redact_text(sample)
+    for leak in leaks:
+        assert leak not in out and "[REDACTED]" in out, f"CLI quoted leaked {leak!r} in {out!r}"
+    assert mod.redact_text(out) == out, f"CLI quoted not idempotent: {out!r}"
 `
 	if out, err := exec.Command(pyBin, "-B", "-c", pyCheck, filepath.Join("workflows", "fyr_wf_redact.py")).CombinedOutput(); err != nil {
 		t.Fatalf("fyr_wf_redact Phase 4 hardening check failed: %v\n%s", err, out)

@@ -1668,7 +1668,7 @@ func testFyrAuditFingerprintAndEvidenceFailClosed(t *testing.T, scriptDir string
 		"smug = 'Auth' + 'orization: Bear' + 'er [REDACTED]smuggledTok99'",
 		"assert g.find_secret_matches(smug, g.BUILTIN_REDACT_PATTERNS), 'bearer-header suffix smuggling missed'",
 		"assert 'smuggledTok99' not in g.redact_text(smug, g.BUILTIN_REDACT_PATTERNS)",
-		"clean_b = 'Auth' + 'orization: Bear' + 'er [REDACTED] ok'",
+		"clean_b = 'Auth' + 'orization: Bear' + 'er [REDACTED]'",
 		"assert not g.find_secret_matches(clean_b, g.BUILTIN_REDACT_PATTERNS), 'clean bearer-header false positive'",
 		"unq = 'pass' + 'word=[REDACTED]unqLeak99'",
 		"assert g.find_secret_matches(unq, g.BUILTIN_REDACT_PATTERNS), 'unquoted suffix smuggling missed'",

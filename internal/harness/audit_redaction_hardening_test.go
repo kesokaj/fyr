@@ -325,4 +325,84 @@ for vname, vmod in (("fyr_val", fyr_val), ("proj_val", proj_val)):
 			}
 		}
 	})
+
+	t.Run("redos_auth_cli_and_compact_json_regressions", func(t *testing.T) {
+		t.Parallel()
+		py := `
+import importlib.util, sys, time
+from pathlib import Path
+
+def load_mod(name, path):
+  spec = importlib.util.spec_from_file_location(name, path)
+  mod = importlib.util.module_from_spec(spec)
+  spec.loader.exec_module(mod)
+  return mod
+
+fyr_dir = Path(sys.argv[1]) / "scripts"
+proj_dir = Path(sys.argv[2]) / "scripts"
+mods = [
+  ("fyr_guard", load_mod("fyr_guard", fyr_dir / "audit_guard.py")),
+  ("proj_preflight", load_mod("proj_preflight", proj_dir / "preflight_scan.py")),
+  ("proj_save", load_mod("proj_save", proj_dir / "save_evidence.py")),
+  ("proj_val", load_mod("proj_val", proj_dir / "validate_audit.py")),
+]
+
+for name, mod in mods:
+  pats = mod.BUILTIN_REDACT_PATTERNS if hasattr(mod, "BUILTIN_REDACT_PATTERNS") else mod.BUILTIN_SECRET_PATTERNS
+
+  # Defect #4: linear-time ReDoS timing checks for -u/--user and Teams webhook regexes.
+  for label, adv in (
+      ("user_comma_20k", ",-ua" * 5000),
+      ("user_semi_20k", ";-ua" * 5000),
+      ("teams_https_20k", "https://" * 2500),
+  ):
+    t0 = time.monotonic()
+    assert mod.redact_text(adv, pats) == adv, f"{name}: altered benign {label}"
+    dt = time.monotonic() - t0
+    assert dt < 0.25, f"{name}: ReDoS slowdown on {label}: {dt:.3f}s"
+
+  # Defect #5: unquoted Authorization header with trailing credentials after [REDACTED].
+  for sample, leak in (
+      ("Auth" + "orization: [REDACTED] tailCred99", "tailCred99"),
+      ("Auth" + "orization: Bear" + "er [REDACTED] tailBearerCred99", "tailBearerCred99"),
+      ("Auth" + "orization=Bear" + "er [REDACTED] tailEqCred99", "tailEqCred99"),
+  ):
+    red = mod.redact_text(sample, pats)
+    assert leak not in red and "[REDACTED]" in red, f"{name}: auth leaked {leak!r} in {red!r}"
+  for idem in (
+      "Auth" + "orization: [REDACTED]",
+      "Auth" + "orization: Bear" + "er [REDACTED]",
+  ):
+    assert mod.redact_text(idem, pats) == idem, f"{name}: auth idempotency broken: {idem!r} -> {mod.redact_text(idem, pats)!r}"
+
+  # Defect #6: quoted multi-word CLI passwords must redact all words.
+  for sample, leaks in (
+      ("my" + 'sql -u root -p "multi word secret99"', ("multi", "word", "secret99")),
+      ("ld" + "apsearch -x -w 'ldap multi word99'", ("ldap multi", "word99")),
+      ("lf" + 'tp -u alice,"lftp multi word99" host.invalid', ("multi", "word99")),
+      ("my" + 'sql -p "escaped \\"quote\\" secret99"', ("escaped", "quote", "secret99")),
+  ):
+    red = mod.redact_text(sample, pats)
+    for leak in leaks:
+      assert leak not in red and "[REDACTED]" in red, f"{name}: CLI quoted leaked {leak!r} in {red!r}"
+    assert mod.redact_text(red, pats) == red, f"{name}: CLI quoted not idempotent: {red!r}"
+
+  # Defect #7: compact/inline JSON benign literals keep closing } and ] untouched.
+  for benign in (
+      '{"pa' + 'ssword": null}',
+      '{"pa' + 'ssword":null}',
+      '{"require_pa' + 'ssword": false}',
+      '{"has_sec' + 'ret": true}',
+      '[{"pa' + 'ssword": null}]',
+  ):
+    red = mod.redact_text(benign, pats)
+    assert red == benign, f"{name}: compact JSON benign altered: {benign!r} -> {red!r}"
+    if hasattr(mod, "find_secret_matches"):
+      assert mod.find_secret_matches(benign, pats) == [], f"{name}: compact JSON benign flagged: {benign!r}"
+`
+		out, errs, code := runPyAudit(t, nil, "", "-c", py, fyrAuditDir(t), projectAuditDir(t))
+		if code != 0 {
+			t.Fatalf("redos/auth/cli/json regressions failed: rc=%d\nstdout:\n%s\nstderr:\n%s", code, out, errs)
+		}
+	})
 }
