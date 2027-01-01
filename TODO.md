@@ -6,15 +6,14 @@
 
 ## Now
 
-**Wave 3 — Phases 3A, 3B, 3C (Parallel Swarm)** (`PLAN-2027-01-01-1842-plan-audit-fix-2027-01-01`) — Run three disjoint parallel slices via `/fyr-swarm` (`workflows/phase_loop.py`) and land via `fyr land --wave-file`: `project-audit` remaining parity sync & `files.txt` protocol (`WS3`, `SD15`, `WS4`), vendored skill trim & graph JS Node behavioral tests (`TS3`, `F-01`), and `*_test.go` LOC ratchet + `internal/check/flags_ast.go` split (`F-02`, `IN4`).
+**Phase 4 — Coordinator Closeout, Full Verification & Multi-Lens Review (Coordinator-only)** (`PLAN-2027-01-01-1842-plan-audit-fix-2027-01-01`) — Run full verification gate, independent `reviewer` (`--code --docs`) and `security` reviews over `v12.2.1..HEAD`, mark applied global Dream proposals (`#1`, `#2`, `#4`, `#5`), verify living spec parity (`SPEC-fyr-record`, `SPEC-fyr-delivery`, `SPEC-fyr-metrics`), close `PLAN-*`, sync `TODO.md`/`DREAM.md`, and hand off to Phase 5.
 
-- [ ] Phase 3A — `project-audit` Remaining Parity Sync (`WS3`, `SD15`) & `files.txt` Protocol (`WS4`) (`skills/project-audit/scripts/{save_evidence,validate_audit}.py`, `skills/fyr-audit/{SKILL.md,references/disprover-and-ranking.md}`, `internal/harness/audit_parity_test.go`)
-- [ ] Phase 3B — Vendored Skill Trim (`TS3`) & Graph JS Node Behavioral Tests (`F-01`) (`skills/frontend-slate-ui/references/{README.md,package.json}`, `skills/VENDORED.md`, `internal/graph/graph_test.go`)
-- [ ] Phase 3C — `*_test.go` LOC Ratchet (`F-02`) & `flags_ast.go` Split (`IN4` safe subset) (`arch_fitness_test.go`, `internal/check/{flags_ast,flags_ast_helpers}.go`)
+- [ ] Run full verification gate (`fyr verify`: `gofmt -l .`, `go vet ./...`, `go test -race -timeout 30m ./...`, `fyr check`) on clean `main`
+- [ ] Dispatch independent `reviewer` (`--code --docs`) and `security` subagents over the merged diff (`v12.2.1..HEAD`)
+- [ ] Mark applied global Dream code proposals (`#1`, `#2`, `#4`, `#5`) `applied:<sha>` via `fyr record edit --global`, check living specs (`SPEC-fyr-record`, `SPEC-fyr-delivery`, `SPEC-fyr-metrics`) for parity, close this `PLAN-*`, clear `TODO.md` `## Now`, queue deferred items (`D1` v8 `created` col, `D4` `verb_auto`/`verb_gc` split) in `TODO.md` `## Backlog`, run `fyr record sync-todo`, commit, push, and run `/fyr-handoff`
 
 ## Next
 
-- Phase 4 (Coordinator-only): full `fyr verify`, `reviewer`/`security` review, living spec parity (`SPEC-fyr-metrics` + `SPEC-fyr-record`/`SPEC-fyr-delivery`), Dream `#1`/`#2`/`#4`/`#5` applied sync, close `PLAN-*`
 - Phase 5 (Operator-only): optional `.agents/scratch/` GC + release
 
 ## Backlog
