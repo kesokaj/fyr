@@ -16,6 +16,10 @@ var (
 	zeroFailurePhraseRe = regexp.MustCompile(`(?:^|[^0-9a-z_.-])0\s+(?:[a-z][a-z0-9_-]*\s+){0,2}(?:(?:failed|failures?|errors?)\b|(?:failure|error)\(s\))`)
 	zeroFailureKVRe     = regexp.MustCompile(`\b(?:failed|failures?|errors)\s*[:=]\s*0\b`)
 	nonZeroExitRe       = regexp.MustCompile(`\b(?:exit(?:\s+(?:status|code))?|exited\s+with\s+code)\s+[0-9]*[1-9][0-9]*\b`)
+	checksPassRe        = regexp.MustCompile(`\b(?:pass(?:ed|ing)?|ok|green|clean)\b`)
+	checksFailRe        = regexp.MustCompile(`\b(?:fail(?:ed|ing|ures?)?|blocked)\b|\b(?:error|panic):`)
+	fileLinkBulletRe    = regexp.MustCompile(`^[-*]\s+(?:\*\*)?\[[^\]]+\]\((?:file://[^)\s]+|[^):\s]+(?:/|\.[a-z0-9]{1,8})(?:#[^)\s]*)?)\)`)
+	negatedStatusRe     = regexp.MustCompile(`\b(?:(?:no|zero|none)\s+(?:[a-z0-9_-]+\s+){0,2}|(?:not|never)\s+(?:(?:be|been|an?)\s+)?|without\s+(?:[a-z0-9_-]+\s+){0,3})(?:failed|failures?|errors?|denied|panic)\b:?|\b(?:expect(?:ed|ing|s)?|should|want(?:s|ed)?)\s+(?:to\s+)?(?:exit(?:\s+(?:status|code))?|exited\s+with\s+code)\s+[0-9]*[1-9][0-9]*\b`)
 )
 
 // SessionDigest summarizes one conversation's request, key actions/decisions,
@@ -32,11 +36,10 @@ type SessionDigest struct {
 }
 
 func convSourceID(c convSource) string {
-	id := strings.TrimSpace(strings.TrimPrefix(c.label, "antigravity "))
-	if id == "" {
-		return c.label
+	if id := strings.TrimSpace(strings.TrimPrefix(c.label, "antigravity ")); id != "" {
+		return id
 	}
-	return id
+	return c.label
 }
 
 func (r *run) sessionDigestFor(c convSource) SessionDigest {
@@ -74,9 +77,6 @@ func buildSessionDigest(id, label, raw string) SessionDigest {
 func buildRedactedSessionDigest(id, label, redacted string) SessionDigest {
 	w := digestWalker{d: SessionDigest{ID: id, Label: label}}
 	walkDigestLines(redacted, w.ingestLine)
-	if w.d.Request == "" && w.d.Outcome != "" {
-		w.d.Request = w.d.Outcome
-	}
 	return w.d
 }
 
@@ -84,23 +84,20 @@ func buildRedactedSessionDigest(id, label, redacted string) SessionDigest {
 // blocks before line splitting, while preserving single-line JSON objects for
 // per-step parsing and redaction in ingestLine.
 func redactDigestInput(raw string) string {
-	lines := strings.Split(raw, "\n")
-	out := make([]string, 0, len(lines))
-	var plain []string
+	var out, plain []string
 	flush := func() {
-		if len(plain) == 0 {
-			return
+		if len(plain) > 0 {
+			out = append(out, redact.Redact(strings.Join(plain, "\n")))
+			plain = plain[:0]
 		}
-		out = append(out, redact.Redact(strings.Join(plain, "\n")))
-		plain = plain[:0]
 	}
-	for _, ln := range lines {
+	for _, ln := range strings.Split(raw, "\n") {
 		if isJSONObjectLine(ln) {
 			flush()
 			out = append(out, ln)
-			continue
+		} else {
+			plain = append(plain, ln)
 		}
-		plain = append(plain, ln)
 	}
 	flush()
 	return strings.Join(out, "\n")
@@ -121,13 +118,11 @@ func walkDigestLines(raw string, fn func(string)) {
 			continue
 		}
 		if next, skipped := skipMetaBlock(lines, i); skipped {
-			inShowingLines = false
-			i = next
+			inShowingLines, i = false, next
 			continue
 		}
 		if next, skipped := skipResumeSection(lines, i); skipped {
-			inShowingLines = false
-			i = next
+			inShowingLines, i = false, next
 			continue
 		}
 		if inShowingLines && isNumberedFileLine(line) {
@@ -144,6 +139,7 @@ type transcriptStep struct {
 	content     string
 	rawJSON     bool
 	suppressRaw bool
+	structured  bool
 	stepTool    string
 	stepCmd     string
 	stepMsg     string
@@ -151,8 +147,9 @@ type transcriptStep struct {
 }
 
 type digestWalker struct {
-	d            SessionDigest
-	pendingTools []pendingToolCall
+	d                   SessionDigest
+	pendingTools        []pendingToolCall
+	hasAssistantOutcome bool
 }
 
 func (w *digestWalker) ingestLine(line string) {
@@ -161,13 +158,13 @@ func (w *digestWalker) ingestLine(line string) {
 		w.pendingTools = nil
 		return
 	}
-	if isUserRole(st.role) {
+	if isRequestRole(st.role) {
 		w.pendingTools = nil
 	}
 	if isPlannerRole(st.role) && len(st.callTools) > 0 {
 		w.pendingTools = slices.Clone(st.callTools)
 	}
-	if isSkippedStepRole(st.role) {
+	if isSkippedStepRole(st.role) || isThinkingRole(st.role) {
 		return
 	}
 	w.recordStepActions(st)
@@ -176,7 +173,7 @@ func (w *digestWalker) ingestLine(line string) {
 	}
 	content := redactStepContent(st, line)
 	walkDigestLines(content, func(sub string) {
-		w.d.ingestText(st.role, st.status, sub)
+		w.ingestText(st, sub)
 	})
 }
 
@@ -212,7 +209,7 @@ func (w *digestWalker) skipToolResultStep(st transcriptStep) bool {
 	return toolName == "" && hasShowingLinesBody(st.content)
 }
 
-func (d *SessionDigest) ingestText(role, status, raw string) {
+func (w *digestWalker) ingestText(st transcriptStep, raw string) {
 	text := stripUserRequestWrapper(oneLine(raw))
 	if text == "" {
 		return
@@ -221,22 +218,34 @@ func (d *SessionDigest) ingestText(role, status, raw string) {
 	if isNoiseMetadataLine(low) || isListingOutputLine(text) {
 		return
 	}
-	capped := trail.TruncateUTF8(text, 320)
-	userRole := isUserRole(role)
-	if d.Request == "" && (userRole || role == "") && !isCommandExitLine(low) {
-		d.Request = capped
+	capped := truncateWordBoundary(text, 320)
+	userRole := isRequestRole(st.role)
+	if w.d.Request == "" && (userRole || (!st.structured && st.role == "")) && !isCommandExitLine(low) {
+		w.d.Request = capped
 	}
 	if isDecisionLine(low) {
-		d.Decisions = appendUniqueBounded(d.Decisions, capped, 4, 200)
+		w.d.Decisions = appendUniqueBounded(w.d.Decisions, capped, 4, 200)
 	}
-	if status == "ERROR" || isErrorLine(low) {
-		d.Errors = appendUniqueBounded(d.Errors, capped, 4, 200)
+	if st.status == "ERROR" || isErrorLine(low) {
+		w.d.Errors = appendUniqueBounded(w.d.Errors, capped, 4, 200)
 	}
-	if !userRole {
-		d.Outcome = capped
-	} else if d.Outcome == "" {
-		d.Outcome = capped
+	switch {
+	case isAssistantRole(st.role):
+		w.d.Outcome = capped
+		w.hasAssistantOutcome = true
+	case !userRole && !w.hasAssistantOutcome:
+		w.d.Outcome = capped
+	case w.d.Outcome == "":
+		w.d.Outcome = capped
 	}
+}
+
+func isRequestRole(role string) bool { return isUserRole(role) || strings.EqualFold(role, "caller") }
+func isAssistantRole(role string) bool {
+	return isPlannerRole(role) || strings.EqualFold(role, "model")
+}
+func isThinkingRole(role string) bool {
+	return containsAny(strings.ToLower(role), "thought", "thinking")
 }
 
 func parseTranscriptStep(line string) transcriptStep {
@@ -248,12 +257,16 @@ func parseTranscriptStep(line string) transcriptStep {
 		return transcriptStep{content: line}
 	}
 	st := transcriptStep{
-		role:      firstString(m, "type", "role", "source"),
-		status:    strings.ToUpper(firstString(m, "status")),
-		content:   firstString(m, "content", "text", "msg", "prompt", "response"),
-		stepTool:  firstString(m, "tool"),
-		stepCmd:   extractToolCallCommand(m),
-		callTools: extractCallTools(m["tool_calls"]),
+		role:       resolveStepRole(m),
+		status:     strings.ToUpper(firstString(m, "status")),
+		content:    firstString(m, "content", "text", "msg", "prompt", "response"),
+		structured: true,
+		stepTool:   firstString(m, "tool"),
+		stepCmd:    extractToolCallCommand(m),
+		callTools:  extractCallTools(m["tool_calls"]),
+	}
+	if b, ok := m["thought"].(bool); ok && b {
+		st.suppressRaw = true
 	}
 	if isSendMessageTool(st.stepTool) {
 		st.stepMsg = extractSendMessage(m)
@@ -272,6 +285,17 @@ func parseTranscriptStep(line string) transcriptStep {
 	return st
 }
 
+func resolveStepRole(m map[string]any) string {
+	role := firstString(m, "type", "role", "source")
+	if isSkippedStepRole(role) || isThinkingRole(role) || isRequestRole(role) {
+		return role
+	}
+	if src := firstString(m, "source", "role"); isRequestRole(src) || (!isToolResultRole(role) && !isAssistantRole(role) && isAssistantRole(src)) {
+		return src
+	}
+	return role
+}
+
 func firstString(m map[string]any, keys ...string) string {
 	for _, k := range keys {
 		if s, ok := m[k].(string); ok && strings.TrimSpace(s) != "" {
@@ -283,12 +307,10 @@ func firstString(m map[string]any, keys ...string) string {
 
 func stripUserRequestWrapper(raw string) string {
 	s := strings.TrimSpace(raw)
-	low := strings.ToLower(s)
-	if strings.HasPrefix(low, "<user_request>") {
+	if strings.HasPrefix(strings.ToLower(s), "<user_request>") {
 		s = strings.TrimSpace(s[len("<user_request>"):])
-		low = strings.ToLower(s)
 	}
-	if strings.HasSuffix(low, "</user_request>") {
+	if strings.HasSuffix(strings.ToLower(s), "</user_request>") {
 		s = strings.TrimSpace(s[:len(s)-len("</user_request>")])
 	}
 	return s
@@ -322,25 +344,19 @@ func metaBlockCloseTag(low string) string {
 }
 
 func isTruncationMarker(low string) bool {
-	return strings.HasPrefix(low, "[...") &&
-		(strings.Contains(low, "dropped") || strings.Contains(low, "omitted") || strings.Contains(low, "truncated"))
+	return strings.HasPrefix(low, "[...") && containsAny(low, "dropped", "omitted", "truncated")
 }
-
 func isNoiseMetadataLine(low string) bool {
 	return isUserAgentLine(low) || isToolMetadataLine(low) || isPromptMetaTagLine(low) || isBareCodeFence(low)
 }
 
 func isPromptMetaTagLine(low string) bool {
 	low = strings.TrimSpace(low)
-	for _, tag := range []string{"user_request", "additional_metadata", "user_settings_change"} {
-		openTag, closeTag := "<"+tag+">", "</"+tag+">"
-		if low == openTag || low == closeTag || low == openTag+closeTag {
-			return true
-		}
+	if low == "<user_request>" || low == "</user_request>" || low == "<user_request></user_request>" {
+		return true
 	}
 	for _, tag := range []string{"additional_metadata", "user_settings_change"} {
-		openTag, openAttr := "<"+tag+">", "<"+tag+" "
-		if strings.HasPrefix(low, openTag) || strings.HasPrefix(low, openAttr) {
+		if low == "</"+tag+">" || strings.HasPrefix(low, "<"+tag+">") || strings.HasPrefix(low, "<"+tag+" ") {
 			return true
 		}
 	}
@@ -348,17 +364,13 @@ func isPromptMetaTagLine(low string) bool {
 }
 
 func isUserAgentLine(low string) bool {
-	if strings.HasPrefix(low, "user-agent:") {
-		return true
-	}
 	rest, ok := strings.CutPrefix(low, "mozilla/")
-	return ok && rest != "" && isASCIIDigit(rest[0])
+	return strings.HasPrefix(low, "user-agent:") || (ok && rest != "" && isASCIIDigit(rest[0]))
 }
 
 func isToolMetadataLine(low string) bool {
-	return isSystemMessageLine(low) || isZeroExitLine(low) || isShowingLinesHeader(low) ||
-		isTruncationMarker(low) || strings.HasPrefix(low, "created at:") ||
-		strings.HasPrefix(low, "completed at:") || low == "command output:"
+	return isSystemMessageLine(low) || isZeroExitLine(low) || isShowingLinesHeader(low) || isTruncationMarker(low) ||
+		strings.HasPrefix(low, "created at:") || strings.HasPrefix(low, "completed at:") || low == "command output:"
 }
 
 func isShowingLinesHeader(low string) bool {
@@ -406,17 +418,12 @@ func hasShowingLinesBody(content string) bool {
 }
 
 func isSystemMessageLine(low string) bool {
-	prefixes := []string{
-		"<system_message>", "<system_message ", "</system_message>",
-		"[system_message]", "system_message:", "the following system message was injected",
-	}
-	for _, p := range prefixes {
+	for _, p := range []string{"<system_message>", "<system_message ", "</system_message>", "[system_message]", "system_message:", "the following system message was injected"} {
 		if strings.HasPrefix(low, p) {
 			return true
 		}
 	}
-	return strings.Contains(low, "the following is a <system_message>") ||
-		(strings.Contains(low, "<system_message>") && strings.Contains(low, "</system_message>"))
+	return strings.Contains(low, "the following is a <system_message>") || (strings.Contains(low, "<system_message>") && strings.Contains(low, "</system_message>"))
 }
 
 func isZeroExitLine(low string) bool {
@@ -440,31 +447,43 @@ func isBareCodeFence(s string) bool {
 	return i >= 3 && !strings.ContainsAny(strings.TrimSpace(s[i:]), " \t`~")
 }
 
-func isDecisionLine(low string) bool {
-	low = strings.ToLower(strings.TrimSpace(low))
-	if low == "" || isNoiseMetadataLine(low) {
-		return false
-	}
-	for _, kw := range []string{"decision", "decided", "adr-", "plan-", "chose", "because"} {
-		if strings.Contains(low, kw) {
+func containsAny(s string, kws ...string) bool {
+	for _, kw := range kws {
+		if strings.Contains(s, kw) {
 			return true
 		}
 	}
 	return false
 }
 
+func isDecisionLine(low string) bool {
+	low = strings.ToLower(strings.TrimSpace(low))
+	return low != "" && !isNoiseMetadataLine(low) && containsAny(low, "decision", "decided", "adr-", "plan-", "chose", "because")
+}
+
 func isErrorLine(low string) bool {
 	low = strings.ToLower(strings.TrimSpace(low))
-	if low == "" || isNoiseMetadataLine(low) {
+	if low == "" || isNoiseMetadataLine(low) || isNonErrorMarkdownLine(low) {
 		return false
 	}
-	cleaned := stripZeroFailureSummaries(low)
-	for _, kw := range []string{"error:", "failed", "panic:", "denied", "encountered error in tool execution:"} {
-		if strings.Contains(cleaned, kw) {
-			return true
-		}
+	cleaned := negatedStatusRe.ReplaceAllString(stripZeroFailureSummaries(low), " ")
+	return containsAny(cleaned, "error:", "failed", "panic:", "denied", "encountered error in tool execution:") || nonZeroExitRe.MatchString(cleaned)
+}
+
+func isNonErrorMarkdownLine(low string) bool {
+	if (strings.HasPrefix(low, "|") && strings.HasSuffix(low, "|") && strings.Count(low, "|") >= 2) || fileLinkBulletRe.MatchString(low) {
+		return true
 	}
-	return nonZeroExitRe.MatchString(cleaned)
+	rest, ok := strings.CutPrefix(low, ">")
+	if !ok {
+		return false
+	}
+	rest = strings.TrimSpace(rest)
+	if !strings.HasPrefix(rest, "**checks**") && !strings.HasPrefix(rest, "**checks:**") {
+		return false
+	}
+	cleaned := negatedStatusRe.ReplaceAllString(stripZeroFailureSummaries(rest), " ")
+	return checksPassRe.MatchString(cleaned) && !checksFailRe.MatchString(cleaned) && !nonZeroExitRe.MatchString(cleaned)
 }
 
 func stripZeroFailureSummaries(low string) string {
@@ -496,9 +515,6 @@ func isFollowedByKVValue(rest string) bool {
 }
 
 func stripMatchedRanges(s string, matches [][]int, check func(s string, start, end int) (trimStart int, strip bool)) string {
-	if len(matches) == 0 {
-		return s
-	}
 	var b strings.Builder
 	pos := 0
 	for _, m := range matches {
@@ -519,27 +535,36 @@ func stripMatchedRanges(s string, matches [][]int, check func(s string, start, e
 
 func hasTrailingWord(s string, words ...string) bool {
 	for _, w := range words {
-		if strings.HasSuffix(s, w) {
-			idx := len(s) - len(w)
-			if idx == 0 || !isASCIIWordChar(s[idx-1]) {
-				return true
-			}
+		if before, ok := strings.CutSuffix(s, w); ok && (before == "" || !isASCIIWordChar(before[len(before)-1])) {
+			return true
 		}
 	}
 	return false
 }
 
 func isASCIIDigit(b byte) bool { return b >= '0' && b <= '9' }
-
 func isASCIIWordChar(b byte) bool {
 	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || isASCIIDigit(b) || b == '_'
+}
+
+func truncateWordBoundary(s string, maxBytes int) string {
+	if maxBytes <= 0 || len(s) <= maxBytes {
+		return trail.TruncateUTF8(s, maxBytes)
+	}
+	cut := trail.TruncateUTF8(s, maxBytes)
+	if len(cut) < len(s) && s[len(cut)] != ' ' && s[len(cut)] != '\t' {
+		if idx := strings.LastIndexAny(cut, " \t"); idx >= maxBytes/2 {
+			cut = cut[:idx]
+		}
+	}
+	return strings.TrimRight(cut, " \t")
 }
 
 func appendUniqueBounded(list []string, val string, maxItems, maxBytes int) []string {
 	if len(list) >= maxItems {
 		return list
 	}
-	v := trail.TruncateUTF8(oneLine(strings.TrimSpace(val)), maxBytes)
+	v := truncateWordBoundary(oneLine(strings.TrimSpace(val)), maxBytes)
 	if v == "" || slices.Contains(list, v) {
 		return list
 	}
@@ -553,20 +578,16 @@ func (d SessionDigest) Format() string {
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "## Conversation %s\n### SessionDigest (%s)\n", oneLine(d.Label), oneLine(d.ID))
-	if d.Request != "" {
-		fmt.Fprintf(&b, "- Request: %s\n", d.Request)
-	}
-	if len(d.Actions) > 0 {
-		fmt.Fprintf(&b, "- Actions: %s\n", strings.Join(d.Actions, "; "))
-	}
-	if len(d.Decisions) > 0 {
-		fmt.Fprintf(&b, "- Decisions: %s\n", strings.Join(d.Decisions, " | "))
-	}
-	if len(d.Errors) > 0 {
-		fmt.Fprintf(&b, "- Errors: %s\n", strings.Join(d.Errors, " | "))
-	}
-	if len(d.Messages) > 0 {
-		fmt.Fprintf(&b, "- Messages: %s\n", strings.Join(d.Messages, " | "))
+	for _, kv := range [][2]string{
+		{"Request", d.Request},
+		{"Actions", strings.Join(d.Actions, "; ")},
+		{"Decisions", strings.Join(d.Decisions, " | ")},
+		{"Errors", strings.Join(d.Errors, " | ")},
+		{"Messages", strings.Join(d.Messages, " | ")},
+	} {
+		if kv[1] != "" {
+			fmt.Fprintf(&b, "- %s: %s\n", kv[0], kv[1])
+		}
 	}
 	if d.Outcome != "" && d.Outcome != d.Request {
 		fmt.Fprintf(&b, "- Outcome: %s\n", d.Outcome)

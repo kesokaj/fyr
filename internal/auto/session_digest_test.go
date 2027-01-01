@@ -253,6 +253,33 @@ func TestIsErrorLine(t *testing.T) {
 		{name: "created at metadata containing error", line: "Created At: 2026-12-01T10:00:00Z error: ignored", want: false},
 		{name: "system message containing failed", line: "<SYSTEM_MESSAGE> hook failed", want: false},
 		{name: "user-agent header", line: "Mozilla/5.0 (X11; Linux x86_64)", want: false},
+		// Passing > **Checks:** summaries, Markdown table rows, file-link bullets, and negated status phrases -> false.
+		{name: "passing checks summary with verify", line: "> **Checks:** fyr verify (PASS, 5m34s)", want: false},
+		{name: "passing checks summary with denied test name", line: "> **Checks:** go test -run TestPermissionDenied ./internal/auto (PASS, 0.8s)", want: false},
+		{name: "passing checks summary with failed test name", line: "> **Checks:** go test -run TestFailedLogin ./internal/auth (PASS, 1.1s)", want: false},
+		{name: "passing checks summary with zero failures", line: "> **Checks:** fyr verify (PASS, 5m34s; 0 failed, 0 errors)", want: false},
+		{name: "passing checks summary with negated failures", line: "> **Checks:** fyr verify (PASS, 5m34s; no failed checks)", want: false},
+		{name: "passing checks without colon ok", line: "> **Checks** go test -run TestDenied ./... (ok, 0.4s)", want: false},
+		{name: "markdown table row mentioning denied", line: "| 1 | BUG-012 | closed | Judge denied_actions PASS veto |", want: false},
+		{name: "markdown table row mentioning failed", line: "| 2 | PROPOSAL-123 | queued | Fix failed retry counter |", want: false},
+		{name: "markdown table row mentioning error colon", line: "| error: | matched | yes |", want: false},
+		{name: "file link bullet file uri failed denied", line: "- [session_digest.go](file:///home/user/fyr/internal/auto/session_digest.go#L456-L468) — exclude failed/denied table rows", want: false},
+		{name: "file link star bullet file uri denied", line: "* [judge.go](file:///abs/path/judge.go#L10-L20): classify permission denied", want: false},
+		{name: "file link bold bullet file uri error colon", line: "- **[diagnostics.go](file:///abs/path/diagnostics.go#L88-L96)** — rejected bug/plan error: fix", want: false},
+		{name: "file link relative path bullet failed", line: "- [session_digest.go](internal/auto/session_digest.go#L456) — hardened failed line matcher", want: false},
+		{name: "zero failed units", line: "0 failed units", want: false},
+		{name: "negated zero failed units", line: "zero failed units", want: false},
+		{name: "negated no failed units", line: "no failed units", want: false},
+		{name: "negated no tests failed", line: "no tests failed", want: false},
+		{name: "negated no permission denied", line: "no permission denied", want: false},
+		{name: "negated without permission denied", line: "completed without permission denied", want: false},
+		{name: "negated without firmware locking errors", line: "completed without encountering firmware locking errors", want: false},
+		{name: "negated without error colon", line: "completed without error: all clean", want: false},
+		{name: "negated status not failed", line: "status: not failed", want: false},
+		{name: "negated access not denied", line: "access was not denied", want: false},
+		{name: "negated never failed", line: "has never failed", want: false},
+		{name: "negated expected exit 1 comment", line: "# expect exit 1 (BLOCK)", want: false},
+		{name: "negated expected exit status 2", line: "expected exit status 2 on invalid flag", want: false},
 
 		// Must-pass (genuine non-zero failures -> true).
 		{name: "error colon", line: "error: database is locked", want: true},
@@ -277,6 +304,22 @@ func TestIsErrorLine(t *testing.T) {
 		{name: "passed zero failed one colon", line: "passed: 0 failed: 1", want: true},
 		{name: "failed colon fractional", line: "failed: 0.5", want: true},
 		{name: "error colon directly before zero failed", line: "error:0 sources failed", want: true},
+		// Must-pass regressions alongside Checks, tables, bullets, and negated prose.
+		{name: "failing checks summary", line: "> **Checks:** fyr verify (FAIL, 1m10s) — 2 tests failed", want: true},
+		{name: "mixed pass and fail checks summary", line: "> **Checks:** unit (PASS), e2e (FAIL, exit 1)", want: true},
+		{name: "checks summary with error colon", line: "> **Checks:** error: go vet failed", want: true},
+		{name: "checks summary with permission denied", line: "> **Checks:** permission denied running go test", want: true},
+		{name: "non table shell pipe error", line: `cat build.log | grep "error: failed"`, want: true},
+		{name: "plain error bullet", line: "- error: cannot open brain.db: permission denied", want: true},
+		{name: "severity tag bullet error", line: "- [high] internal/foo.go:42: permission denied", want: true},
+		{name: "web link bullet with real error", line: "- [docs](https://example.com/ref) error: failed to fetch", want: true},
+		{name: "negated phrase paired with real error", line: "no failed checks, error: brain.db locked", want: true},
+		{name: "zero failed units paired with real failure", line: "0 failed units, 1 service failed", want: true},
+		{name: "not authorized with permission denied", line: "user not authorized, permission denied", want: true},
+		{name: "error colon with no space", line: "error: no space left on device", want: true},
+		{name: "no such file colon open failed", line: "no such file: open failed", want: true},
+		{name: "denied colon no valid token", line: "denied: no valid token", want: true},
+		{name: "expect exit paired with real panic", line: "expect exit 1, actual error: panic", want: true},
 	}
 
 	for _, tc := range cases {
@@ -1484,4 +1527,99 @@ func TestBuildSessionDigestThinkingFilterAndSendMessageFindings(t *testing.T) {
 func jsonQuoteTest(s string) string {
 	b, _ := json.Marshal(s)
 	return string(b)
+}
+
+func TestBuildSessionDigestRequestAndOutcomeHardening(t *testing.T) {
+	t.Parallel()
+
+	t.Run("jsonl_request_never_falls_back_to_planner_model_tool_or_untyped_steps", func(t *testing.T) {
+		t.Parallel()
+		raw := strings.Join([]string{
+			`{"type":"PLANNER_RESPONSE","status":"DONE","content":"Target storage volumes and mount points remain unverified."}`,
+			`{"source":"MODEL","content":"Model summary without user step."}`,
+			`{"type":"GENERIC","status":"DONE","content":"Tool output line"}`,
+			`{"content":"Untyped JSON object line"}`,
+		}, "\n")
+		got := buildSessionDigest("conv-nouser", "antigravity conv-nouser", raw)
+		if got.Request != "" {
+			t.Errorf("Request = %q, want empty when no user/caller step exists", got.Request)
+		}
+		if got.Outcome != "Model summary without user step." {
+			t.Errorf("Outcome = %q, want latest visible assistant output", got.Outcome)
+		}
+	})
+
+	t.Run("jsonl_request_uses_source_USER_and_skips_prior_model_and_thought_steps", func(t *testing.T) {
+		t.Parallel()
+		raw := strings.Join([]string{
+			`{"source":"MODEL","content":"Step 0 model preamble"}`,
+			`{"role":"model","thought":true,"text":"We decided ADR-999 because error: hidden thought"}`,
+			`{"type":"MODEL_THOUGHT","content":"Another hidden thought because panic: secret"}`,
+			`{"type":"GENERIC","source":"USER","content":"Audit mount points and fix lock race"}`,
+			`{"type":"PLANNER_RESPONSE","content":"Fixed mount lock race and verified tests pass."}`,
+			`{"type":"GENERIC","status":"DONE","tool":"run_command","content":"ok  github.com/kesokaj/fyr/internal/auto  0.22s"}`,
+		}, "\n")
+		got := buildSessionDigest("conv-src-user", "antigravity conv-src-user", raw)
+		if got.Request != "Audit mount points and fix lock race" {
+			t.Errorf("Request = %q, want user step content", got.Request)
+		}
+		if got.Outcome != "Fixed mount lock race and verified tests pass." {
+			t.Errorf("Outcome = %q, want visible assistant output preserved over later tool output", got.Outcome)
+		}
+		if len(got.Decisions) != 0 || len(got.Errors) != 0 {
+			t.Errorf("thought steps leaked: Decisions=%#v Errors=%#v", got.Decisions, got.Errors)
+		}
+	})
+
+	t.Run("jsonl_bare_source_USER_and_MODEL_roles", func(t *testing.T) {
+		t.Parallel()
+		raw := strings.Join([]string{
+			`{"source":"USER","content":"Check failing hooks"}`,
+			`{"source":"MODEL","content":"Checked hooks and fixed race."}`,
+		}, "\n")
+		got := buildSessionDigest("conv-bare-src", "antigravity conv-bare-src", raw)
+		if got.Request != "Check failing hooks" {
+			t.Errorf("Request = %q, want %q", got.Request, "Check failing hooks")
+		}
+		if got.Outcome != "Checked hooks and fixed race." {
+			t.Errorf("Outcome = %q, want %q", got.Outcome, "Checked hooks and fixed race.")
+		}
+	})
+
+	t.Run("word_boundary_truncation_avoids_mid_word_cuts", func(t *testing.T) {
+		t.Parallel()
+		longReq := "Investigate " + strings.Repeat("telemetry ", 40) + "tailword"
+		longDec := "We decided " + strings.Repeat("checkpoint ", 25) + "tailword"
+		longErr := "error: " + strings.Repeat("connection ", 25) + "tailword"
+		longOut := "Completed " + strings.Repeat("verification ", 35) + "tailword"
+		raw := strings.Join([]string{
+			`{"type":"USER_INPUT","content":` + jsonQuoteTest(longReq) + `}`,
+			`{"type":"PLANNER_RESPONSE","content":` + jsonQuoteTest(longDec) + `}`,
+			`{"type":"GENERIC","status":"DONE","content":` + jsonQuoteTest(longErr) + `}`,
+			`{"type":"PLANNER_RESPONSE","content":` + jsonQuoteTest(longOut) + `}`,
+		}, "\n")
+		got := buildSessionDigest("conv-wb", "antigravity conv-wb", raw)
+		assertWordBoundaryTrunc := func(field, val, orig string, limit int) {
+			t.Helper()
+			if len(val) == 0 || len(val) > limit {
+				t.Fatalf("%s len = %d, want in (0, %d]: %q", field, len(val), limit, val)
+			}
+			if !strings.HasPrefix(orig, val) {
+				t.Fatalf("%s is not a prefix of original: %q", field, val)
+			}
+			if len(val) < len(orig) && orig[len(val)] != ' ' {
+				t.Errorf("%s truncated mid-word at byte %d (next byte %q): %q", field, len(val), orig[len(val)], val)
+			}
+		}
+		assertWordBoundaryTrunc("Request", got.Request, longReq, 320)
+		assertWordBoundaryTrunc("Outcome", got.Outcome, longOut, 320)
+		if len(got.Decisions) != 1 {
+			t.Fatalf("Decisions = %#v, want 1", got.Decisions)
+		}
+		assertWordBoundaryTrunc("Decisions[0]", got.Decisions[0], longDec, 200)
+		if len(got.Errors) != 1 {
+			t.Fatalf("Errors = %#v, want 1", got.Errors)
+		}
+		assertWordBoundaryTrunc("Errors[0]", got.Errors[0], longErr, 200)
+	})
 }

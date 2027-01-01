@@ -91,13 +91,23 @@ func (r *run) addressedSignalIDs(root string) map[string]bool {
 		p := brain.Options{Home: r.o.Home, Dir: root, Now: r.o.Now}
 		if recs, err := brain.List(p, brain.ListFilter{}); err == nil {
 			for _, rec := range recs {
-				if rec.Status == "open" || rec.Status == "queued" || recordUpdatedAfter(rec, cutoff) {
+				if isProjectRemediationRecord(rec, cutoff) {
 					collectSignalTokens(seen, rec.Title+"\n"+rec.Body)
 				}
 			}
 		}
 	}
 	return seen
+}
+
+func isProjectRemediationRecord(rec brain.Record, cutoff time.Time) bool {
+	if rec.Kind != "bug" && rec.Kind != "plan" && rec.Kind != "proposal" {
+		return false
+	}
+	if rec.Status == "rejected" {
+		return false
+	}
+	return rec.Status == "open" || rec.Status == "queued" || recordUpdatedAfter(rec, cutoff)
 }
 
 func recordUpdatedAfter(rec brain.Record, cutoff time.Time) bool {
