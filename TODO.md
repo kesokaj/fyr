@@ -17,3 +17,5 @@
 - Phase 5 (Operator-only): optional `.agents/scratch/` GC + release
 
 ## Backlog
+
+- 2027-01-01 · [review] Approve Round 3 fix for 3 security regressions on R1 fixes (`REVIEW-2027-01-01-2202-v1221-phase4-merged`)
