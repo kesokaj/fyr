@@ -22,9 +22,16 @@ import (
 )
 
 const (
-	maxGateJudgeDiffBytes   = 96 << 10
-	maxGateJudgeStatBytes   = 24 << 10
-	maxGateJudgePromptBytes = 120 << 10
+	maxGateJudgeDiffBytes      = 96 << 10
+	maxGateJudgeStatBytes      = 24 << 10
+	maxGateJudgePromptBytes    = 120 << 10
+	judgeCauseSemantic         = "semantic"
+	judgeCauseDeniedActions    = "denied_actions"
+	judgeCauseSchemaTransport  = "schema_transport"
+	judgeCausePolicyBlocked    = "policy_blocked"
+	judgeCauseTimeout          = "timeout"
+	judgeCauseRunnerError      = "runner_error"
+	judgeCauseMalformedVerdict = "malformed_verdict"
 )
 
 // JudgeVerdictRecord captures one cross-family gate verdict for telemetry storage.
@@ -77,6 +84,7 @@ type JudgeResult struct {
 	FallbackReason  string
 	Verdict         string
 	Reason          string
+	FailureCause    string
 	DiffTruncated   bool
 	DeniedActions   bool
 }
@@ -203,11 +211,14 @@ func evalGateHeadlessModel(home, raw string) (string, error) {
 }
 
 func resolveGateJudgeModel(ctx context.Context, home string, opts GateOptions) (agyPath, model, fallback, callerModel string, err error) {
+	if _, _, perr := models.LoadPolicy(home); perr != nil {
+		return "", "", "", "", refuseGateJudgeModelErr(perr)
+	}
 	explicit := opts.JudgeModel
 	if strings.TrimSpace(explicit) != "" || spawnHasControlChar(explicit) {
 		id, verr := evalGateHeadlessModel(home, explicit)
 		if verr != nil {
-			return "", "", "", "", refusef("judge model unavailable: %v", verr)
+			return "", "", "", "", refuseGateJudgeModelErr(verr)
 		}
 		explicit = id
 	}
@@ -225,17 +236,24 @@ func resolveGateJudgeModel(ctx context.Context, home string, opts GateOptions) (
 		PersistPools:  true,
 	})
 	if err != nil {
-		return "", "", "", "", refusef("judge model unavailable: %v", err)
+		return "", "", "", "", refuseGateJudgeModelErr(err)
 	}
 	id, verr := evalGateHeadlessModel(home, model)
 	if verr != nil {
-		return "", "", "", "", refusef("judge model unavailable: %v", verr)
+		return "", "", "", "", refuseGateJudgeModelErr(verr)
 	}
 	model = id
 	if strings.TrimSpace(explicit) == "" && strings.Contains(reason, "fallback") {
 		fallback = reason
 	}
 	return agyPath, model, fallback, callerModel, nil
+}
+
+func refuseGateJudgeModelErr(err error) error {
+	if errors.Is(err, models.ErrPolicyBlocked) {
+		return fmt.Errorf("%w: judge model unavailable: %w", ErrRefused, err)
+	}
+	return refusef("judge model unavailable: %v", err)
 }
 
 func readGateJudgeDiff(ctx context.Context, root, mergeBase, head string) (string, bool, error) {
@@ -344,14 +362,16 @@ func customJudgeErrorResult(model, fb string, req JudgeRequest, err error) (Judg
 	if errors.Is(err, isolate.ErrNoAuthToken) {
 		return JudgeResult{}, fmt.Errorf("%w: %w", ErrRefused, err)
 	}
-	verdict := "ERROR"
+	verdict, cause := "ERROR", ""
 	denied := errors.Is(err, isolate.ErrJudgeDeniedActions)
 	if denied {
-		verdict = "FAIL"
+		verdict, cause = "FAIL", judgeCauseDeniedActions
+	} else {
+		cause = classifyJudgeExecError(err, err.Error())
 	}
 	return JudgeResult{
 		Model: model, WorkerModel: req.WorkerModel, WorkerSessionID: req.WorkerSessionID,
-		FallbackReason: fb, Verdict: verdict, Reason: err.Error(), DeniedActions: denied,
+		FallbackReason: fb, Verdict: verdict, Reason: err.Error(), FailureCause: cause, DeniedActions: denied,
 	}, nil
 }
 
@@ -394,10 +414,14 @@ func buildIsolatedJudgeResult(model, fb string, req JudgeRequest, out isolate.Ju
 		base.Verdict = errVerdict
 		if denied {
 			base.Verdict = "FAIL"
+			base.FailureCause = judgeCauseDeniedActions
 			base.Reason = sanitizeJudgeReason(firstNonEmptyStr(errMsg(perr), strings.TrimSpace(out.Stderr), errMsg(err)))
 			return base
 		}
 		base.Reason = sanitizeJudgeReason(firstNonEmptyStr(reason, strings.TrimSpace(out.Stderr), errMsg(err), fmt.Sprintf("judge exit %d", out.ExitCode)))
+		if base.Verdict == "ERROR" {
+			base.FailureCause = classifyJudgeExecError(err, base.Reason)
+		}
 		return base
 	}
 	if perr != nil {
@@ -408,8 +432,12 @@ func buildIsolatedJudgeResult(model, fb string, req JudgeRequest, out isolate.Ju
 		base.Verdict = errVerdict
 		if denied {
 			base.Verdict = "FAIL"
+			base.FailureCause = judgeCauseDeniedActions
 		}
 		base.Reason = sanitizeJudgeReason(msg)
+		if base.Verdict == "ERROR" {
+			base.FailureCause = classifyJudgeParseError(base.Reason)
+		}
 		return base
 	}
 	base.Verdict = verdict
@@ -467,6 +495,17 @@ func applyGateJudge(ctx context.Context, opts GateOptions, tgt gateTarget, rep *
 	}
 	res, err := EvaluateJudge(ctx, opts, tgt)
 	if err != nil {
+		if errors.Is(err, models.ErrPolicyBlocked) {
+			blockedRes := JudgeResult{
+				Model:        firstNonEmptyStr(search.Printable(opts.JudgeModel), "unknown"),
+				Verdict:      "ERROR",
+				Reason:       err.Error(),
+				FailureCause: judgeCausePolicyBlocked,
+			}
+			rep.JudgeModel = blockedRes.Model
+			rep.JudgeVerdict = blockedRes.Verdict
+			_ = emitJudgeVerdictRecord(ctx, opts, tgt, blockedRes)
+		}
 		return err
 	}
 	rep.JudgeModel = res.Model
@@ -496,6 +535,10 @@ func emitJudgeVerdictRecord(ctx context.Context, opts GateOptions, tgt gateTarge
 		return nil
 	}
 	sum := sha256.Sum256([]byte(strings.TrimSpace(opts.Judge)))
+	fc := judgeFailureCause(res.Verdict, res.DeniedActions, res.Reason)
+	if strings.EqualFold(strings.TrimSpace(res.Verdict), "ERROR") && isKnownJudgeErrorCause(res.FailureCause) {
+		fc = strings.ToLower(strings.TrimSpace(res.FailureCause))
+	}
 	rec := JudgeVerdictRecord{
 		TS:              time.Now().UnixMilli(),
 		ProjectRoot:     tgt.mainRoot,
@@ -507,20 +550,23 @@ func emitJudgeVerdictRecord(ctx context.Context, opts GateOptions, tgt gateTarge
 		FallbackReason:  res.FallbackReason,
 		CriterionHash:   hex.EncodeToString(sum[:]),
 		Verdict:         res.Verdict,
-		FailureCause:    judgeFailureCause(res.Verdict, res.DeniedActions),
+		FailureCause:    fc,
 	}
 	return opts.RecordVerdict(rec)
 }
 
-func judgeFailureCause(verdict string, deniedActions bool) string {
+func judgeFailureCause(verdict string, deniedActions bool, reason string) string {
 	switch strings.ToUpper(strings.TrimSpace(verdict)) {
 	case "ERROR":
-		return "schema_transport"
+		if cause := classifyJudgeErrorReason(reason); cause != "" {
+			return cause
+		}
+		return judgeCauseSchemaTransport
 	case "FAIL":
 		if deniedActions {
-			return "denied_actions"
+			return judgeCauseDeniedActions
 		}
-		return "semantic"
+		return judgeCauseSemantic
 	default:
 		return ""
 	}

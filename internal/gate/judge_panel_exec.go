@@ -101,13 +101,21 @@ func panelRunSeat(ctx context.Context, opts GateOptions, agyPath string, sp mode
 	} else if verdict != "PASS" && verdict != "FAIL" {
 		verdict = "ERROR"
 	}
+	reason := sanitizeJudgeReason(res.Reason)
+	if verdict == "ERROR" && isExplicitJudgeErrorCause(res.FailureCause) && classifyJudgeErrorReason(reason) == "" {
+		if reason == "" {
+			reason = res.FailureCause
+		} else {
+			reason = res.FailureCause + ": " + reason
+		}
+	}
 	return PanelSeatOutcome{
 		Seat:           sp.Seat,
 		Model:          firstNonEmptyStr(res.Model, sp.Pick.Model),
 		Family:         sp.Pick.Family,
 		Subfamily:      sp.Pick.Subfamily,
 		Verdict:        verdict,
-		Reason:         sanitizeJudgeReason(res.Reason),
+		Reason:         reason,
 		FallbackReason: firstNonEmptyStr(res.FallbackReason, sp.Pick.FallbackReason),
 		DeniedActions:  res.DeniedActions,
 		DiffTruncated:  req.DiffTruncated || res.DiffTruncated,
@@ -137,10 +145,16 @@ func panelRunCustomSeat(ctx context.Context, runner func(context.Context, JudgeR
 			FallbackReason: sp.Pick.FallbackReason,
 			Verdict:        "ERROR",
 			Reason:         sanitizeJudgeReason(err.Error()),
+			FailureCause:   classifyJudgeExecError(err, err.Error()),
 		}, nil
 	}
 	if res.Verdict != "PASS" && res.Verdict != "FAIL" {
-		res.Reason = firstNonEmptyStr(res.Reason, fmt.Sprintf("invalid seat verdict %q", res.Verdict))
+		if res.Verdict != "ERROR" {
+			res.Reason = firstNonEmptyStr(res.Reason, fmt.Sprintf("invalid seat verdict %q", res.Verdict))
+			if !isKnownJudgeErrorCause(res.FailureCause) && classifyJudgeErrorReason(res.Reason) == "" {
+				res.FailureCause = judgeCauseMalformedVerdict
+			}
+		}
 		res.Verdict = "ERROR"
 	}
 	return res, nil
@@ -185,7 +199,7 @@ func panelEmitVerdictRecords(ctx context.Context, opts GateOptions, tgt gateTarg
 			err := opts.RecordVerdict(JudgeVerdictRecord{
 				TS: ts, ProjectRoot: tgt.mainRoot, RepoID: repoID, Target: opts.Target,
 				Model: s.Model, FallbackReason: s.FallbackReason, CriterionHash: critHash,
-				Verdict: s.Verdict, FailureCause: judgeFailureCause(s.Verdict, s.DeniedActions),
+				Verdict: s.Verdict, FailureCause: judgeFailureCause(s.Verdict, s.DeniedActions, s.Reason),
 				PanelID: rep.PanelID, PanelRound: r.Round, PanelSeat: s.Seat,
 				ConsensusPolicy: rep.Consensus, RowKind: "panel_seat",
 			})
@@ -227,7 +241,7 @@ func panelFinalFailureCause(rep JudgePanelReport) string {
 			break
 		}
 	}
-	return judgeFailureCause(rep.Verdict, hasDenied)
+	return judgeFailureCause(rep.Verdict, hasDenied, rep.Summary)
 }
 
 func panelShrinkPromptDiff(f search.Fence, prefix, rawDiff, suffix string) (string, error) {
@@ -292,4 +306,82 @@ func panelNewID() string {
 		return hex.EncodeToString(sum[:12])
 	}
 	return hex.EncodeToString(b[:])
+}
+
+func classifyJudgeExecError(err error, reason string) string {
+	if errors.Is(err, models.ErrPolicyBlocked) {
+		return judgeCausePolicyBlocked
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return judgeCauseTimeout
+	}
+	if cause := classifyJudgeErrorReason(reason); cause != "" {
+		return cause
+	}
+	if err != nil {
+		if cause := classifyJudgeErrorReason(err.Error()); cause != "" {
+			return cause
+		}
+	}
+	return judgeCauseRunnerError
+}
+
+func classifyJudgeParseError(reason string) string {
+	if cause := classifyJudgeErrorReason(reason); cause != "" {
+		return cause
+	}
+	return judgeCauseMalformedVerdict
+}
+
+func classifyJudgeErrorReason(reason string) string {
+	s := strings.ToLower(strings.TrimSpace(reason))
+	if s == "" {
+		return ""
+	}
+	if judgeReasonHasAny(s, "policy_blocked", "policy-blocked", "blocked by policy", "policy block",
+		"interactive_only", "interactive-only", "disabled_family", "disabled_model",
+		"belongs to disabled family", "tier_alias", "bare tier alias",
+		"not_allowed", "not allowed in headless", "models-policy.json", "fyr models policy check") {
+		return judgeCausePolicyBlocked
+	}
+	if judgeReasonHasAny(s, "timed out", "timeout", "deadline exceeded") {
+		return judgeCauseTimeout
+	}
+	if judgeReasonHasAny(s, "malformed_verdict", "malformed", "empty judge response", "empty structured_output",
+		"invalid judge json", "unexpected trailing tokens", "invalid judge verdict", "invalid seat verdict",
+		"parse error", "parse failure", "invalid json", "json syntax", "unmarshal") {
+		return judgeCauseMalformedVerdict
+	}
+	if judgeReasonHasAny(s, "runner_error", "runner error", "judge exit ", "exit status ", "signal: ",
+		"judge exec:", "judge agy status ", "judge agy error:", "context canceled", "fork/exec", "exec:", "--json-schema", "sandbox") {
+		return judgeCauseRunnerError
+	}
+	return ""
+}
+
+func judgeReasonHasAny(lower string, needles ...string) bool {
+	for _, n := range needles {
+		if strings.Contains(lower, n) {
+			return true
+		}
+	}
+	return false
+}
+
+func isKnownJudgeErrorCause(cause string) bool {
+	switch strings.ToLower(strings.TrimSpace(cause)) {
+	case judgeCauseSchemaTransport, judgeCausePolicyBlocked, judgeCauseTimeout, judgeCauseRunnerError, judgeCauseMalformedVerdict:
+		return true
+	default:
+		return false
+	}
+}
+
+func isExplicitJudgeErrorCause(cause string) bool {
+	switch strings.ToLower(strings.TrimSpace(cause)) {
+	case judgeCausePolicyBlocked, judgeCauseTimeout, judgeCauseRunnerError, judgeCauseMalformedVerdict:
+		return true
+	default:
+		return false
+	}
 }

@@ -707,3 +707,112 @@ func TestJudgeVerdictUnclassifiedAndWaveFailCauses(t *testing.T) {
 		t.Fatalf("no-table unclassified = (F=%d, H=%d), want (3, 3)", noTable.F.JudgeUnclassified, noTable.Health.JudgeUnclassified)
 	}
 }
+
+func TestJudgeVerdictErrorFailureCauseBuckets(t *testing.T) {
+	t.Parallel()
+	if FailureCausePolicyBlocked != "policy_blocked" ||
+		FailureCauseTimeout != "timeout" ||
+		FailureCauseRunnerError != "runner_error" ||
+		FailureCauseMalformedVerdict != "malformed_verdict" ||
+		FailureCauseSchemaTransport != "schema_transport" {
+		t.Fatalf("unexpected ERROR FailureCause constants: %q %q %q %q %q",
+			FailureCausePolicyBlocked, FailureCauseTimeout, FailureCauseRunnerError, FailureCauseMalformedVerdict, FailureCauseSchemaTransport)
+	}
+
+	dir := t.TempDir()
+	now := time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC)
+	since := now.Add(-2 * time.Hour)
+	ts := now.Add(-30 * time.Minute).UnixMilli()
+	s := openT(t, filepath.Join(dir, "error_buckets.db"))
+	if got := s.meta(t, "schema"); got != "17" {
+		t.Fatalf("schema = %q, want 17 (no schema bump)", got)
+	}
+
+	base := JudgeVerdictRow{
+		TS: ts, ProjectRoot: "/proj/err-buckets", RepoID: "git:github.com/org/err-buckets",
+		Target: "work/err", Model: "claude-opus-5-5-high", WorkerModel: "gemini-4-neon-high",
+		CriterionHash: "h-err",
+	}
+
+	// Must-pass: ERROR allows all five explicit buckets (case/space normalized) and defaults empty to schema_transport.
+	good := []struct {
+		target, inCause, wantCause string
+		offsetMS                   int64
+	}{
+		{"work/err-default", "", FailureCauseSchemaTransport, 100},
+		{"work/err-schema", "schema_transport", FailureCauseSchemaTransport, 200},
+		{"work/err-policy", " POLICY_BLOCKED ", FailureCausePolicyBlocked, 300},
+		{"work/err-timeout", "timeout", FailureCauseTimeout, 400},
+		{"work/err-runner", "Runner_Error", FailureCauseRunnerError, 500},
+		{"work/err-malformed", "malformed_verdict", FailureCauseMalformedVerdict, 600},
+	}
+	for _, tc := range good {
+		r := base
+		r.TS = ts + tc.offsetMS
+		r.Target = tc.target
+		r.Verdict = "ERROR"
+		r.FailureCause = tc.inCause
+		if err := s.RecordJudgeVerdict(r); err != nil {
+			t.Fatalf("RecordJudgeVerdict(%s, %q): %v", tc.target, tc.inCause, err)
+		}
+	}
+
+	// Must-fail: non-ERROR verdicts reject all four new ERROR causes; ERROR still rejects semantic/denied/prose.
+	for _, verdict := range []string{"PASS", "ESCALATE", "FAIL", "UNKNOWN"} {
+		for _, cause := range []string{FailureCausePolicyBlocked, FailureCauseTimeout, FailureCauseRunnerError, FailureCauseMalformedVerdict} {
+			r := base
+			r.Verdict = verdict
+			r.FailureCause = cause
+			if err := s.RecordJudgeVerdict(r); err == nil {
+				t.Errorf("RecordJudgeVerdict(verdict=%q, cause=%q) succeeded, want validation error", verdict, cause)
+			}
+		}
+	}
+	for _, badCause := range []string{FailureCauseSemantic, FailureCauseDeniedActions, "other_error", "timeout: raw prose"} {
+		r := base
+		r.Verdict = "ERROR"
+		r.FailureCause = badCause
+		if err := s.RecordJudgeVerdict(r); err == nil {
+			t.Errorf("RecordJudgeVerdict(ERROR, %q) succeeded, want validation error", badCause)
+		}
+	}
+
+	rows, err := s.JudgeVerdicts("/proj/err-buckets", since, now)
+	if err != nil || len(rows) != len(good) {
+		t.Fatalf("JudgeVerdicts = (%d rows, %v), want %d", len(rows), err, len(good))
+	}
+	byTarget := map[string]JudgeVerdictRow{}
+	for _, r := range rows {
+		byTarget[r.Target] = r
+	}
+	for _, tc := range good {
+		if got := byTarget[tc.target].FailureCause; got != tc.wantCause {
+			t.Errorf("stored %s FailureCause = %q, want %q", tc.target, got, tc.wantCause)
+		}
+	}
+
+	// Export/Import round-trip preserves every explicit ERROR bucket and deduplicates idempotently.
+	exp, err := ExportSanitizedState(s, "git:github.com/org/err-buckets", since)
+	if err != nil || len(exp.JudgeVerdicts) != len(good) {
+		t.Fatalf("ExportSanitizedState = (%d rows, %v), want %d", len(exp.JudgeVerdicts), err, len(good))
+	}
+	dest := openT(t, filepath.Join(dir, "dest_err_buckets.db"))
+	c1, err := ImportSanitizedState(dest, exp, false)
+	if err != nil || c1.Inserted != len(good) {
+		t.Fatalf("first ImportSanitizedState = (%+v, %v), want Inserted=%d", c1, err, len(good))
+	}
+	c2, err := ImportSanitizedState(dest, exp, false)
+	if err != nil || c2.Inserted != 0 || c2.Skipped != len(good) {
+		t.Fatalf("second ImportSanitizedState = (%+v, %v), want 0 inserted / %d skipped", c2, err, len(good))
+	}
+
+	// Summary health tallies all 6 ERROR rows under JudgeError only (never JudgeFailed or JudgeUnclassified).
+	sum := newSummary(since, now)
+	if err := s.populateJudgeVerdictsHealth(sum, ShowOptions{Project: "/proj/err-buckets"}, nil, since, now); err != nil {
+		t.Fatalf("populateJudgeVerdictsHealth: %v", err)
+	}
+	if sum.F.JudgeError != len(good) || sum.Health.JudgeError != len(good) || sum.F.JudgeFailed != 0 || sum.F.JudgeUnclassified != 0 {
+		t.Fatalf("health = (F.err=%d H.err=%d F.fail=%d F.unclass=%d), want (%d, %d, 0, 0)",
+			sum.F.JudgeError, sum.Health.JudgeError, sum.F.JudgeFailed, sum.F.JudgeUnclassified, len(good), len(good))
+	}
+}

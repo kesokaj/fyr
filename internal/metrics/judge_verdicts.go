@@ -13,9 +13,13 @@ import (
 
 // Allowed JudgeVerdictRow.FailureCause values (schema 17+, D5).
 const (
-	FailureCauseSemantic        = "semantic"
-	FailureCauseDeniedActions   = "denied_actions"
-	FailureCauseSchemaTransport = "schema_transport"
+	FailureCauseSemantic         = "semantic"
+	FailureCauseDeniedActions    = "denied_actions"
+	FailureCauseSchemaTransport  = "schema_transport"
+	FailureCausePolicyBlocked    = "policy_blocked"
+	FailureCauseTimeout          = "timeout"
+	FailureCauseRunnerError      = "runner_error"
+	FailureCauseMalformedVerdict = "malformed_verdict"
 )
 
 // JudgeVerdictRow records one cross-family gate or judge verdict in metrics.db
@@ -113,7 +117,8 @@ func normalizeJudgeFailureCause(r *JudgeVerdictRow) error {
 	raw := strings.TrimSpace(r.FailureCause)
 	fc := strings.ToLower(raw)
 	switch fc {
-	case "", FailureCauseSemantic, FailureCauseDeniedActions, FailureCauseSchemaTransport:
+	case "", FailureCauseSemantic, FailureCauseDeniedActions, FailureCauseSchemaTransport,
+		FailureCausePolicyBlocked, FailureCauseTimeout, FailureCauseRunnerError, FailureCauseMalformedVerdict:
 	default:
 		return fmt.Errorf("metrics: judge_verdicts: invalid failure_cause %q", clipPrintable(raw, 64))
 	}
@@ -126,7 +131,7 @@ func normalizeJudgeFailureCause(r *JudgeVerdictRow) error {
 	case "ERROR":
 		if fc == "" {
 			fc = FailureCauseSchemaTransport
-		} else if fc != FailureCauseSchemaTransport {
+		} else if !isJudgeErrorFailureCause(fc) {
 			return fmt.Errorf("metrics: judge_verdicts: ERROR verdict forbids failure_cause %q", fc)
 		}
 	case "FAIL":
@@ -140,6 +145,15 @@ func normalizeJudgeFailureCause(r *JudgeVerdictRow) error {
 	}
 	r.FailureCause = fc
 	return nil
+}
+
+func isJudgeErrorFailureCause(fc string) bool {
+	switch fc {
+	case FailureCauseSchemaTransport, FailureCausePolicyBlocked, FailureCauseTimeout, FailureCauseRunnerError, FailureCauseMalformedVerdict:
+		return true
+	default:
+		return false
+	}
 }
 
 func normalizeJudgePanelFields(r *JudgeVerdictRow) error {

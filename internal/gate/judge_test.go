@@ -2133,3 +2133,291 @@ func TestGateOptionsAgyPathEnvParallelSeam(t *testing.T) {
 		}
 	})
 }
+
+func TestGateJudgeErrorFailureCauseBucketsAndPolicyPreflight(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	t.Run("judgeFailureCause classifies all ERROR buckets and preserves legacy fallback", func(t *testing.T) {
+		t.Parallel()
+		cases := []struct {
+			name    string
+			verdict string
+			denied  bool
+			reason  string
+			want    string
+		}{
+			{"pass_empty", "PASS", false, "ok", ""},
+			{"escalate_empty", "ESCALATE", true, "timeout", ""},
+			{"fail_semantic", "FAIL", false, "missing test", "semantic"},
+			{"fail_denied", "FAIL", true, "judge attempted disallowed tool action(s): Bash", "denied_actions"},
+			{"error_empty_compat", "ERROR", false, "", "schema_transport"},
+			{"error_unclassified_compat", "ERROR", false, "unexpected transport blip", "schema_transport"},
+			{"error_policy_disabled_family", "ERROR", false, `judge model unavailable: model blocked by policy (disabled_family): model "claude-opus-5-5-high" belongs to disabled family "anthropic"`, "policy_blocked"},
+			{"error_policy_interactive_only", "ERROR", false, `interactive-only model "gemini-pro-orchestrator-neon" is not allowed in headless mode`, "policy_blocked"},
+			{"error_policy_tier_alias", "ERROR", false, `bare tier alias "pro" is forbidden`, "policy_blocked"},
+			{"error_policy_cli_check", "ERROR", false, "fyr models policy check exited 1", "policy_blocked"},
+			{"error_timeout_after", "ERROR", false, "judge timed out after 3m0s", "timeout"},
+			{"error_timeout_deadline", "ERROR", false, "context deadline exceeded", "timeout"},
+			{"error_timeout_short", "ERROR", false, "judge timeout", "timeout"},
+			{"error_malformed_json", "ERROR", false, "invalid judge JSON: unexpected EOF", "malformed_verdict"},
+			{"error_malformed_empty", "ERROR", false, "empty judge response", "malformed_verdict"},
+			{"error_malformed_trailing", "ERROR", false, "unexpected trailing tokens in judge JSON", "malformed_verdict"},
+			{"error_malformed_structured_output", "ERROR", false, "empty structured_output in judge response", "malformed_verdict"},
+			{"error_malformed_verdict_val", "ERROR", false, `invalid judge verdict "MAYBE"`, "malformed_verdict"},
+			{"error_malformed_seat_verdict", "ERROR", false, `invalid seat verdict "BOGUS"`, "malformed_verdict"},
+			{"error_runner_exit", "ERROR", false, "judge exit 1", "runner_error"},
+			{"error_runner_exit_status", "ERROR", false, "exit status 2", "runner_error"},
+			{"error_runner_agy_status", "ERROR", false, "judge agy status ERROR: upstream 503", "runner_error"},
+			{"error_runner_agy_error", "ERROR", false, "judge agy error: sandbox crashed", "runner_error"},
+			{"error_runner_json_schema", "ERROR", false, "Error: --json-schema failed", "runner_error"},
+			{"error_runner_canceled", "ERROR", false, "context canceled", "runner_error"},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				if got := judgeFailureCause(tc.verdict, tc.denied, tc.reason); got != tc.want {
+					t.Errorf("judgeFailureCause(%q, %v, %q) = %q, want %q", tc.verdict, tc.denied, tc.reason, got, tc.want)
+				}
+			})
+		}
+	})
+
+	t.Run("headless policy preflight wraps ErrPolicyBlocked and emits policy_blocked verdict", func(t *testing.T) {
+		t.Parallel()
+		repo, wt, home := setupPanelTestRepo(t, "feat-policy-preflight")
+		if err := models.SavePolicy(home, models.Policy{
+			DisabledFamilies: []string{"anthropic", "other"},
+			DisabledModels:   []string{"gemini-3*"},
+			AllowedModels:    []string{"gemini-4-*"},
+			FailoverPolicy:   "strict",
+			DiversityMode:    "cross_subfamily",
+			QuotaShedding:    models.QuotaSheddingPolicy{SoftHeadroomPct: 40, HardHeadroomPct: 20},
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		for _, bad := range []string{"claude-opus-5-5-high", "gemini-3.1-pro-high", "gemini-pro-orchestrator-neon", "pro"} {
+			var recorded []JudgeVerdictRecord
+			called := false
+			rep, err := Gate(ctx, GateOptions{
+				Dir: repo, Target: wt, Home: home, Lease: []string{"pkg/**"},
+				Judge: "Mul ok", JudgeModel: bad,
+				JudgeRunner: func(context.Context, JudgeRequest) (JudgeResult, error) {
+					called = true
+					return JudgeResult{Verdict: "PASS"}, nil
+				},
+				RecordVerdict: func(r JudgeVerdictRecord) error {
+					recorded = append(recorded, r)
+					return nil
+				},
+			})
+			if !errors.Is(err, ErrRefused) || !errors.Is(err, models.ErrPolicyBlocked) || called {
+				t.Fatalf("JudgeModel=%q: err=%v called=%v, want ErrRefused+ErrPolicyBlocked with runner skipped", bad, err, called)
+			}
+			if rep.JudgeVerdict != "ERROR" {
+				t.Errorf("JudgeModel=%q: rep.JudgeVerdict=%q, want ERROR", bad, rep.JudgeVerdict)
+			}
+			if len(recorded) != 1 || recorded[0].Verdict != "ERROR" || recorded[0].FailureCause != "policy_blocked" || recorded[0].Model != bad {
+				t.Fatalf("JudgeModel=%q: recorded=%+v, want 1 ERROR/policy_blocked record", bad, recorded)
+			}
+		}
+
+		// Auto-resolved headless judge when all agy-listed models are blocked by policy must also fail closed and record policy_blocked.
+		blockedAgy := writeFakeGateAgy(t, filepath.Join(t.TempDir(), "bin"), "claude-opus-5-5-high\tClaude Opus 5.5 (High)\n", "", `{"verdict":"PASS","reason":"unused"}`)
+		var autoRecs []JudgeVerdictRecord
+		_, err := Gate(ctx, GateOptions{
+			Dir: repo, Target: wt, Home: home, RealHome: t.TempDir(), AgyPath: blockedAgy,
+			Lease: []string{"pkg/**"}, Judge: "Mul ok",
+			RecordVerdict: func(r JudgeVerdictRecord) error {
+				autoRecs = append(autoRecs, r)
+				return nil
+			},
+		})
+		if !errors.Is(err, ErrRefused) || !errors.Is(err, models.ErrPolicyBlocked) {
+			t.Fatalf("auto policy-blocked err=%v, want ErrRefused+ErrPolicyBlocked", err)
+		}
+		if len(autoRecs) != 1 || autoRecs[0].Verdict != "ERROR" || autoRecs[0].FailureCause != "policy_blocked" || autoRecs[0].Model == "" {
+			t.Fatalf("auto policy-blocked recorded=%+v, want 1 ERROR/policy_blocked record with non-empty Model", autoRecs)
+		}
+
+		// Corrupt models-policy.json fails fast at preflight before invoking agy.
+		corruptHome := t.TempDir()
+		polPath := filepath.Join(corruptHome, harness.StateDir, "models-policy.json")
+		writeFile(t, polPath, "{not valid json\n")
+		marker := filepath.Join(t.TempDir(), "agy-ran")
+		spyAgy := filepath.Join(t.TempDir(), "agy")
+		writeFile(t, spyAgy, "#!/bin/sh\necho ran > "+shSingleQuote(marker)+"\nexit 0\n")
+		if err := os.Chmod(spyAgy, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Gate(ctx, GateOptions{
+			Dir: repo, Target: wt, Home: corruptHome, RealHome: t.TempDir(), AgyPath: spyAgy,
+			Lease: []string{"pkg/**"}, Judge: "Mul ok",
+		}); !errors.Is(err, ErrRefused) {
+			t.Fatalf("corrupt policy err=%v, want ErrRefused", err)
+		}
+		if _, statErr := os.Stat(marker); !os.IsNotExist(statErr) {
+			t.Fatalf("agy was invoked despite corrupt models-policy.json")
+		}
+	})
+
+	t.Run("Gate emits timeout runner_error malformed_verdict and schema_transport failure_cause", func(t *testing.T) {
+		t.Parallel()
+		repo, wt, home := setupPanelTestRepo(t, "feat-error-causes")
+		realHome := t.TempDir()
+		stageFakeJudgeAuth(t, realHome)
+
+		runnerCases := []struct {
+			name      string
+			runner    func(context.Context, JudgeRequest) (JudgeResult, error)
+			wantCause string
+		}{
+			{
+				name: "timeout_err",
+				runner: func(context.Context, JudgeRequest) (JudgeResult, error) {
+					return JudgeResult{}, context.DeadlineExceeded
+				},
+				wantCause: "timeout",
+			},
+			{
+				name: "runner_opaque_err",
+				runner: func(context.Context, JudgeRequest) (JudgeResult, error) {
+					return JudgeResult{}, errors.New("sandbox exploded")
+				},
+				wantCause: "runner_error",
+			},
+			{
+				name: "malformed_verdict_result",
+				runner: func(context.Context, JudgeRequest) (JudgeResult, error) {
+					return JudgeResult{Verdict: "ERROR", Reason: "invalid judge JSON: bad token"}, nil
+				},
+				wantCause: "malformed_verdict",
+			},
+			{
+				name: "empty_error_compat_schema_transport",
+				runner: func(context.Context, JudgeRequest) (JudgeResult, error) {
+					return JudgeResult{Verdict: "ERROR"}, nil
+				},
+				wantCause: "schema_transport",
+			},
+		}
+		for _, tc := range runnerCases {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				var recorded []JudgeVerdictRecord
+				rep, err := Gate(ctx, GateOptions{
+					Dir: repo, Target: wt, Home: home, RealHome: realHome, Lease: []string{"pkg/**"},
+					Judge: "Mul ok", JudgeModel: "gemini-4-carbon-high",
+					JudgeRunner: tc.runner,
+					RecordVerdict: func(r JudgeVerdictRecord) error {
+						recorded = append(recorded, r)
+						return nil
+					},
+				})
+				if !errors.Is(err, ErrFailed) || rep.OK || rep.JudgeVerdict != "ERROR" {
+					t.Fatalf("Gate(%s) = (err=%v, rep=%+v), want ErrFailed+ERROR", tc.name, err, rep)
+				}
+				if len(recorded) != 1 || recorded[0].FailureCause != tc.wantCause {
+					t.Fatalf("Gate(%s) recorded=%+v, want FailureCause=%q", tc.name, recorded, tc.wantCause)
+				}
+			})
+		}
+
+		// Isolated fake agy: nonzero exit -> runner_error; invalid JSON on exit 0 -> malformed_verdict.
+		for _, tc := range []struct {
+			name      string
+			script    string
+			wantCause string
+		}{
+			{
+				name:      "isolated_nonzero_exit_runner_error",
+				script:    "echo 'boom crash' >&2; exit 2",
+				wantCause: "runner_error",
+			},
+			{
+				name:      "isolated_invalid_json_malformed_verdict",
+				script:    "printf 'not-json\\n'; exit 0",
+				wantCause: "malformed_verdict",
+			},
+			{
+				name:      "isolated_agy_status_error_runner_error",
+				script:    `printf '{"conversation_id":"c1","status":"ERROR","error":"upstream 503"}\n'; exit 0`,
+				wantCause: "runner_error",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				binDir := filepath.Join(t.TempDir(), "bin")
+				if err := os.MkdirAll(binDir, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				agyPath := filepath.Join(binDir, "agy")
+				fullScript := "#!/bin/sh\nif [ \"$1\" = \"-p\" ]; then\n  " + tc.script + "\nfi\nexit 1\n"
+				if err := os.WriteFile(agyPath, []byte(fullScript), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				var recorded []JudgeVerdictRecord
+				rep, err := Gate(ctx, GateOptions{
+					Dir: repo, Target: wt, Home: t.TempDir(), RealHome: realHome, AgyPath: agyPath,
+					Lease: []string{"pkg/**"}, Judge: "Mul ok", JudgeModel: "gemini-4-carbon-high",
+					RecordVerdict: func(r JudgeVerdictRecord) error {
+						recorded = append(recorded, r)
+						return nil
+					},
+				})
+				if !errors.Is(err, ErrFailed) || rep.OK || rep.JudgeVerdict != "ERROR" {
+					t.Fatalf("Gate(%s) = (err=%v, rep=%+v), want ErrFailed+ERROR", tc.name, err, rep)
+				}
+				if len(recorded) != 1 || recorded[0].FailureCause != tc.wantCause {
+					t.Fatalf("Gate(%s) recorded=%+v, want FailureCause=%q", tc.name, recorded, tc.wantCause)
+				}
+			})
+		}
+	})
+
+	t.Run("panel seats classify timeout runner_error malformed_verdict and empty ERROR", func(t *testing.T) {
+		t.Parallel()
+		repo, wt, home := setupPanelTestRepo(t, "feat-panel-error-causes")
+		var recorded []JudgeVerdictRecord
+		rep, err := Gate(ctx, GateOptions{
+			Dir: repo, Target: wt, Home: home, Lease: []string{"pkg/**"},
+			Judge: "Mul ok", JudgePanel: true,
+			JudgeModels: []string{"gemini-4-neon-high", "gemini-4-carbon-high", "gemini-4-hydrogen-high"},
+			JudgeRunner: func(_ context.Context, req JudgeRequest) (JudgeResult, error) {
+				switch req.Seat {
+				case 1:
+					return JudgeResult{}, context.DeadlineExceeded
+				case 2:
+					return JudgeResult{}, errors.New("seat subprocess crashed")
+				default:
+					return JudgeResult{Verdict: "BOGUS"}, nil
+				}
+			},
+			RecordVerdict: func(r JudgeVerdictRecord) error {
+				recorded = append(recorded, r)
+				return nil
+			},
+		})
+		if !errors.Is(err, ErrFailed) || rep.OK || rep.JudgePanel == nil || rep.JudgePanel.Verdict != "ESCALATE" {
+			t.Fatalf("panel error seats: err=%v rep=%+v", err, rep)
+		}
+		gotRound1 := map[int]string{}
+		var finalRec *JudgeVerdictRecord
+		for i := range recorded {
+			r := &recorded[i]
+			if r.RowKind == "panel_seat" && r.PanelRound == 1 {
+				gotRound1[r.PanelSeat] = r.FailureCause
+			}
+			if r.RowKind == "panel_final" {
+				finalRec = r
+			}
+		}
+		if gotRound1[1] != "timeout" || gotRound1[2] != "runner_error" || gotRound1[3] != "malformed_verdict" {
+			t.Fatalf("round 1 seat failure causes = %v, want {1:timeout 2:runner_error 3:malformed_verdict}", gotRound1)
+		}
+		if finalRec == nil || finalRec.Verdict != "ESCALATE" || finalRec.FailureCause != "" {
+			t.Fatalf("panel_final = %+v, want ESCALATE with empty FailureCause", finalRec)
+		}
+	})
+}
