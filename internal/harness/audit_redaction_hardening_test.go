@@ -174,6 +174,10 @@ for name, mod in mods:
       ("document.cook" + "ie='sid=SyntheticUnclosedSq99\r\nnextline", "SyntheticUnclosedSq99"),
       ('document.cook' + 'ie = "a=1" + "; sid=SyntheticConcatUnclosed99\nnext', "SyntheticConcatUnclosed99"),
       ("document.cook" + "ie = \x60a=1; sid=SyntheticBacktick99\x60; console.log(1)", "SyntheticBacktick99"),
+      ('document.cook' + 'ie = "sid=SyntheticTrailBsNl99\\\nnext', "SyntheticTrailBsNl99"),
+      ("document.cook" + "ie = 'sid=SyntheticTrailBsSq99\\\nnext", "SyntheticTrailBsSq99"),
+      ("document.cook" + "ie = \x60sid=SyntheticTrailBsBt99\\\nnext", "SyntheticTrailBsBt99"),
+      ('document.cook' + 'ie = "sid=SyntheticTrailBsEof99\\', "SyntheticTrailBsEof99"),
   ):
     red = mod.redact_text(sample, pats)
     assert leak not in red and "[REDACTED]" in red, f"{name}: cookie bypass leaked {leak!r} in {red!r}"
