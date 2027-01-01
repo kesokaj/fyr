@@ -6,15 +6,15 @@
 
 ## Now
 
-**Wave 1 — Phases 1A, 1B, 1C (Parallel Swarm)** (`PLAN-2027-01-01-1842-plan-audit-fix-2027-01-01`) — Run three disjoint parallel slices via `/fyr-swarm` (`workflows/phase_loop.py`) and land via `fyr land --wave-file`: P0 workflow & audit-guard redaction parity (`SD16`, `SD15`, `SD17`), `AG4` diagnostics, and `reconcileHookScopeView` `SIGSEGV` + `-race` stability (`F-05`).
+**Wave 2 — Phases 2A, 2B, 2C, 2D (Parallel Swarm)** (`PLAN-2027-01-01-1842-plan-audit-fix-2027-01-01`) — Run four disjoint parallel slices via `/fyr-swarm` (`workflows/phase_loop.py`) and land via `fyr land --wave-file`: gate/land isolation & wave-landing fixes (`IN6`, `IN7`, `IN8`), judge failure buckets + `phase_loop` halt codes (Dream `#2`, Field Report), auto signal filter + `SessionDigest` hardening (`SD14`, Dream `#1`/`#4`), and `brain.Edit` immutability + dream rating noise filter (`TR4`, Dream `#5`).
 
-- [ ] Phase 1A — Workflow Redactor Parity (`SD16`) & AG4 Subprocess Diagnostics (`workflows/fyr_wf_redact.py`, `workflows_test.go`, `workflows_phase_loop_test.go`)
-- [ ] Phase 1B — Audit Guard Redaction Parity (`SD15`), Preflight Sync & Payload Cap (`SD17`) (`skills/fyr-audit/scripts/{audit_guard,save_evidence,validate_audit}.py`, `skills/project-audit/scripts/preflight_scan.py`, `internal/harness/{fyr_audit_test,audit_parity_test}.go`)
-- [ ] Phase 1C — `reconcileHookScopeView` `SIGSEGV` Fix & `-race` Test Stability (`F-05`) (`internal/hooks/hook_pre_invocation_{dirty,fast}.go`, `internal/hooks/{hook_pre_invocation_fast,hook_impact}_test.go`, `internal/metrics/ingest_health_regressions_test.go`, `internal/search/schema_migration_ast_test.go`)
+- [ ] Phase 2A — Gate/Land Isolation & Wave Landing Fixes (`IN6`, `IN7`, `IN8`) (`internal/gate/{land,land_wave,land_wave_test}.go`, `cmd/fyr/{verb_gate,verb_gate_test}.go`)
+- [ ] Phase 2B — Judge Failure Buckets (Dream `#2`) & `phase_loop` Halt Codes (Field Report) (`internal/gate/{judge,judge_test,judge_attribution_test}.go`, `workflows/phase_loop.py`, `workflows_phase_loop_test.go`)
+- [ ] Phase 2C — Auto Signal Filter (`SD14`) & `SessionDigest` Hardening (Dream `#1`+`#4`) (`internal/auto/{diagnostics,diagnostics_test,session_digest,session_digest_test}.go`)
+- [ ] Phase 2D — `brain.Edit` Immutability (`TR4`) & Dream Rating Noise Filter (Dream `#5`) (`internal/brain/{brain,brain_test,watch_test}.go`, `internal/dream/{ratings_write,proposals_write,ratings_proposals_test}.go`)
 
 ## Next
 
-- Wave 2 (Phases 2A, 2B, 2C, 2D — parallel swarm): `IN6`/`IN7`/`IN8`, Dream `#2` + `phase_loop` halt codes, `SD14` + Dream `#1`/`#4`, `TR4` + Dream `#5`
 - Wave 3 (Phases 3A, 3B, 3C — parallel swarm): `project-audit` parity (`WS3`/`WS4`), `TS3` + `F-01`, `F-02` + `IN4` (`flags_ast.go` split)
 - Phase 4 (Coordinator-only): full `fyr verify`, `reviewer`/`security` review, living spec parity, close `PLAN-*`, then Phase 5 (Operator)
 
