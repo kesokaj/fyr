@@ -170,7 +170,8 @@ func Get(o Options, ids []string) ([]Record, []string, error) {
 }
 
 // Edit changes a record's status, title or body (D9: without a body only the
-// metadata changes); a plan's status follows its new body.
+// metadata changes); a plan's status follows its new body. Change records are
+// immutable, and ADR records only allow superseded:ADR-NNN status transitions.
 func Edit(o Options, in EditInput) error {
 	title, body, err := editFields(in)
 	if err != nil {
@@ -200,7 +201,25 @@ func Edit(o Options, in EditInput) error {
 	})
 }
 
+func checkEditImmutability(r Record, in EditInput) error {
+	switch r.Kind {
+	case "change":
+		return refuse("%s: change records are immutable (add a new change record instead)", r.ID)
+	case "adr":
+		if in.Title != nil || in.Body != nil {
+			return refuse("%s: adr records are immutable (only --status superseded:ADR-NNN transitions are allowed)", r.ID)
+		}
+		if in.Status == nil || !superseded.MatchString(*in.Status) {
+			return refuse("%s: adr records are immutable (only --status superseded:ADR-NNN transitions are allowed)", r.ID)
+		}
+	}
+	return nil
+}
+
 func applyEditChanges(ctx context.Context, c *sql.Conn, s *session, r *Record, in EditInput, title, body string, now time.Time) error {
+	if err := checkEditImmutability(*r, in); err != nil {
+		return err
+	}
 	var err error
 	if in.Status != nil {
 		if r.Status, err = resolveStatus(r.Kind, *in.Status, r.Body); err != nil {

@@ -56,13 +56,14 @@ func TestSnapshotScopes(t *testing.T) {
 	// Watched writes (project record, memory, global feedback for watched,
 	// unattributed global record, and watched meta) must each change the digest.
 	prev := d1
+	var watchedID string
 	steps := []struct {
 		name string
 		fn   func()
 	}{
-		{"watched record add", func() { add(t, opts(watched, home), "change", "Watched change", "body") }},
+		{"watched record add", func() { watchedID = add(t, opts(watched, home), "bug", "Watched bug", "body") }},
 		{"watched record edit", func() {
-			if err := Edit(opts(watched, home), EditInput{ID: "CHANGE-2026-10-25-1430-watched-change", Title: str("Edited title")}); err != nil {
+			if err := Edit(opts(watched, home), EditInput{ID: watchedID, Title: str("Edited title")}); err != nil {
 				t.Fatal(err)
 			}
 		}},

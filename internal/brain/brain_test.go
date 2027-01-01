@@ -298,3 +298,120 @@ func TestEditMemoryRecomputesKindVerifiedAtAndValidity(t *testing.T) {
 		t.Errorf("Validity after stale pin edit = %.2f, want 0.35", r2.Validity)
 	}
 }
+
+func TestEditChangeRecordImmutability(t *testing.T) {
+	t.Parallel()
+	dir, home := repo(t), t.TempDir()
+	t1 := time.Date(2026, 10, 25, 14, 30, 0, 0, time.UTC)
+	t2 := t1.Add(time.Hour)
+	o1 := Options{Home: home, Dir: dir, Now: func() time.Time { return t1 }}
+	o2 := Options{Home: home, Dir: dir, Now: func() time.Time { return t2 }}
+
+	id := add(t, o1, "change", "Initial release", "Shipped v1.0.0.")
+	before, _, err := Get(o1, []string{id})
+	if err != nil || len(before) != 1 {
+		t.Fatalf("Get before: %v %v", before, err)
+	}
+
+	cases := []struct {
+		name string
+		in   EditInput
+	}{
+		{"title", EditInput{ID: id, Title: str("Rewritten title")}},
+		{"body", EditInput{ID: id, Body: strings.NewReader("Rewritten body.")}},
+		{"status closed", EditInput{ID: id, Status: str("closed")}},
+		{"status open", EditInput{ID: id, Status: str("open")}},
+		{"all fields", EditInput{ID: id, Status: str("closed"), Title: str("Same or new"), Body: strings.NewReader("New body.")}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := Edit(o2, tc.in)
+			if !IsRefusal(err) || !strings.Contains(err.Error(), "immutable") {
+				t.Fatalf("Edit(%s) err = %v, want refusal mentioning immutable", tc.name, err)
+			}
+		})
+	}
+
+	after, _, err := Get(o2, []string{id})
+	if err != nil || len(after) != 1 {
+		t.Fatalf("Get after: %v %v", after, err)
+	}
+	if after[0] != before[0] {
+		t.Fatalf("change record mutated after refused edits:\ngot:  %+v\nwant: %+v", after[0], before[0])
+	}
+}
+
+func TestEditADRImmutabilityAndSupersede(t *testing.T) {
+	t.Parallel()
+	dir, home := repo(t), t.TempDir()
+	t1 := time.Date(2026, 10, 25, 14, 30, 0, 0, time.UTC)
+	t2 := t1.Add(time.Hour)
+	t3 := t2.Add(time.Hour)
+	o1 := Options{Home: home, Dir: dir, Now: func() time.Time { return t1 }}
+	o2 := Options{Home: home, Dir: dir, Now: func() time.Time { return t2 }}
+	o3 := Options{Home: home, Dir: dir, Now: func() time.Time { return t3 }}
+
+	id := add(t, o1, "adr", "Use SQLite for brain", "Decision body.")
+	before, _, err := Get(o1, []string{id})
+	if err != nil || len(before) != 1 {
+		t.Fatalf("Get before: %v %v", before, err)
+	}
+
+	refusedCases := []struct {
+		name string
+		in   EditInput
+	}{
+		{"title", EditInput{ID: id, Title: str("Edited ADR title")}},
+		{"body", EditInput{ID: id, Body: strings.NewReader("Edited ADR body.")}},
+		{"status accepted", EditInput{ID: id, Status: str("accepted")}},
+		{"status closed", EditInput{ID: id, Status: str("closed")}},
+		{"status retired", EditInput{ID: id, Status: str("retired")}},
+		{"status empty superseded target", EditInput{ID: id, Status: str("superseded:")}},
+		{"status blank superseded target", EditInput{ID: id, Status: str("superseded:   ")}},
+		{"status invalid superseded target", EditInput{ID: id, Status: str("superseded:soon")}},
+		{"superseded plus title", EditInput{ID: id, Status: str("superseded:ADR-002"), Title: str("Use SQLite for brain")}},
+		{"superseded plus body", EditInput{ID: id, Status: str("superseded:ADR-002"), Body: strings.NewReader("Decision body.")}},
+	}
+	for _, tc := range refusedCases {
+		t.Run("refuse_"+tc.name, func(t *testing.T) {
+			err := Edit(o2, tc.in)
+			if !IsRefusal(err) || !strings.Contains(err.Error(), "immutable") {
+				t.Fatalf("Edit(%s) err = %v, want refusal mentioning immutable", tc.name, err)
+			}
+		})
+	}
+
+	unchanged, _, err := Get(o2, []string{id})
+	if err != nil || len(unchanged) != 1 {
+		t.Fatalf("Get unchanged: %v %v", unchanged, err)
+	}
+	if unchanged[0] != before[0] {
+		t.Fatalf("adr record mutated after refused edits:\ngot:  %+v\nwant: %+v", unchanged[0], before[0])
+	}
+
+	// Valid superseded:<target> status-only transition succeeds and preserves title/body.
+	if err := Edit(o2, EditInput{ID: id, Status: str("superseded:ADR-002")}); err != nil {
+		t.Fatalf("Edit adr superseded:ADR-002: %v", err)
+	}
+	after, _, err := Get(o2, []string{id})
+	if err != nil || len(after) != 1 {
+		t.Fatalf("Get after supersede: %v %v", after, err)
+	}
+	if after[0].Status != "superseded:ADR-002" {
+		t.Errorf("Status = %q, want superseded:ADR-002", after[0].Status)
+	}
+	if after[0].Title != before[0].Title || after[0].Body != before[0].Body {
+		t.Errorf("title/body altered on supersede: got (%q, %q), want (%q, %q)", after[0].Title, after[0].Body, before[0].Title, before[0].Body)
+	}
+	if after[0].Updated != t2.UTC().Format(time.RFC3339) {
+		t.Errorf("Updated = %q, want %q", after[0].Updated, t2.UTC().Format(time.RFC3339))
+	}
+
+	// Letter-suffixed superseded target is also accepted; reverting back to accepted is refused.
+	if err := Edit(o3, EditInput{ID: id, Status: str("superseded:ADR-047a")}); err != nil {
+		t.Fatalf("Edit adr superseded:ADR-047a: %v", err)
+	}
+	if err := Edit(o3, EditInput{ID: id, Status: str("accepted")}); !IsRefusal(err) {
+		t.Fatalf("Edit adr back to accepted err = %v, want refusal", err)
+	}
+}
