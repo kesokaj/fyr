@@ -537,3 +537,220 @@ func TestLandWaveBranchOnlyIgnoresShadowDir(t *testing.T) {
 		t.Fatalf("LandWave failed despite BranchOnly isolation: err=%v rep=%+v", err, rep)
 	}
 }
+
+func TestLandForwardsAgyPathAndEnv(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	repo := initTestGoRepo(t)
+	home, realHome := t.TempDir(), t.TempDir()
+	stageFakeJudgeAuth(t, realHome)
+	agyPath, callsLog := writeHermeticAgyStub(t, hermeticGatePassJSON)
+	env := hermeticGateEnv(realHome, hermeticWorkerModel, hermeticWorkerSession)
+
+	makeWaveBranch(t, repo, "feat-iso-land", map[string]string{
+		"iso.go": "package main\n\nfunc IsoVal() int { return 42 }\n",
+	}, "add IsoVal")
+
+	var recorded []JudgeVerdictRecord
+	rep, err := Land(ctx, LandOptions{
+		Dir:      repo,
+		Branch:   "feat-iso-land",
+		Home:     home,
+		RealHome: realHome,
+		AgyPath:  agyPath,
+		Env:      env,
+		Lease:    []string{"iso.go"},
+		Judge:    "verify IsoVal",
+		RecordVerdict: func(rec JudgeVerdictRecord) error {
+			recorded = append(recorded, rec)
+			return nil
+		},
+	})
+	if err != nil || !rep.OK {
+		t.Fatalf("Land with explicit AgyPath/Env failed: err=%v rep=%+v", err, rep)
+	}
+	assertHermeticCallsContain(t, callsLog, "models", "usage")
+	if rep.Gate == nil || rep.Gate.JudgeModel != hermeticJudgeModel {
+		t.Fatalf("JudgeModel = %+v, want %q", rep.Gate, hermeticJudgeModel)
+	}
+	if len(recorded) != 1 || recorded[0].WorkerModel != hermeticWorkerModel || recorded[0].WorkerSessionID != hermeticWorkerSession {
+		t.Fatalf("recorded verdicts = %+v, want worker=(%q,%q)", recorded, hermeticWorkerModel, hermeticWorkerSession)
+	}
+}
+
+func TestLandWaveFallbackTempWorktreeAndScratchManifest(t *testing.T) {
+	t.Parallel()
+	t.Run("fallback temp worktree released before finish", testLandWaveFallbackRelease)
+	t.Run("isLandWorktreeStatusEntry matches fallback worktrees only", testIsLandWorktreeStatusEntryFallback)
+	t.Run("unignored scratch wave manifest succeeds", testLandWaveUnignoredScratchManifest)
+	t.Run("rejects unexempted scratch and non-scratch untracked files", testLandWaveRejectsUnexemptedFiles)
+	t.Run("rejects symlinked scratch manifest and symlinked scratch dir", testLandWaveRejectsSymlinkScratchManifest)
+}
+
+func testLandWaveFallbackRelease(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	repo := initWaveNonGoRepo(t)
+	home := t.TempDir()
+	makeWaveBranch(t, repo, "work/fb-a", map[string]string{"a.txt": "a\n"}, "add a")
+	makeWaveBranch(t, repo, "work/fb-b", map[string]string{"b.txt": "b\n"}, "add b")
+
+	lockFile, locked, err := tryLockLandWorktree(repo)
+	if err != nil || !locked {
+		t.Fatalf("tryLockLandWorktree = (locked=%v, err=%v), want locked", locked, err)
+	}
+	defer releaseLandLock(lockFile)
+
+	// Also place a sibling fallback worktree dir entry to confirm isLandWorktreeStatusEntry exempts land-wt-*.
+	siblingDir := filepath.Join(repo, ".agents", "scratch", "land-wt-sibling")
+	writeFile(t, filepath.Join(siblingDir, "keep.txt"), "sibling\n")
+	defer func() { _ = os.RemoveAll(siblingDir) }()
+
+	manifestRel := ".agents/scratch/wave-manifest-fallback.json"
+	writeFile(t, filepath.Join(repo, filepath.FromSlash(manifestRel)),
+		`[{"branch":"work/fb-a","lease":["a.txt"]},{"branch":"work/fb-b","lease":["b.txt"]}]`)
+
+	rep, err := LandWave(ctx, LandWaveOptions{Dir: repo, Home: home, WaveFile: manifestRel, TestCmd: "true"})
+	if err != nil || !rep.OK {
+		t.Fatalf("LandWave fallback failed: err=%v rep=%+v", err, rep)
+	}
+	if branchExists(repo, "work/fb-a") || branchExists(repo, "work/fb-b") {
+		t.Fatalf("wave branches were not deleted after fallback land")
+	}
+	matches, _ := filepath.Glob(filepath.Join(repo, ".agents", "scratch", "land-wt-*"))
+	for _, m := range matches {
+		if m != siblingDir {
+			t.Fatalf("fallback temp worktree leaked on disk: %s", m)
+		}
+	}
+	if list := runGit(t, repo, "worktree", "list", "--porcelain"); strings.Contains(list, "land-wt-") {
+		t.Fatalf("fallback temp worktree still registered in git worktree list:\n%s", list)
+	}
+}
+
+func testIsLandWorktreeStatusEntryFallback(t *testing.T) {
+	t.Parallel()
+	for _, allow := range []string{
+		"?? .agents/scratch/land-wt.lock",
+		"?? .agents/scratch/land-wt/",
+		"?? .agents/scratch/land-wt/a.go",
+		"?? .agents/scratch/land-wt-123456/",
+		"?? .agents/scratch/land-wt-123456/sub/a.go",
+	} {
+		if !isLandWorktreeStatusEntry(allow) {
+			t.Errorf("isLandWorktreeStatusEntry(%q) = false, want true", allow)
+		}
+	}
+	for _, deny := range []string{
+		"?? .agents/scratch/land-wt-/",
+		"?? .agents/scratch/land-wt-notes.txt",
+		"?? .agents/scratch/other.txt",
+		" M .agents/scratch/land-wt-123456/a.go",
+	} {
+		if isLandWorktreeStatusEntry(deny) {
+			t.Errorf("isLandWorktreeStatusEntry(%q) = true, want false", deny)
+		}
+	}
+}
+
+func testLandWaveUnignoredScratchManifest(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	for _, useAbs := range []bool{false, true} {
+		repo := initWaveNonGoRepo(t)
+		home := t.TempDir()
+		makeWaveBranch(t, repo, "work/wm-a", map[string]string{"a.txt": "a\n"}, "add a")
+		makeWaveBranch(t, repo, "work/wm-b", map[string]string{"b.txt": "b\n"}, "add b")
+		manifestRel := ".agents/scratch/wave-manifest-123.json"
+		manifestAbs := filepath.Join(repo, filepath.FromSlash(manifestRel))
+		writeFile(t, manifestAbs, `[{"branch":"work/wm-a","lease":["a.txt"]},{"branch":"work/wm-b","lease":["b.txt"]}]`)
+		wavePath := manifestRel
+		if useAbs {
+			wavePath = manifestAbs
+		}
+		rep, err := LandWave(ctx, LandWaveOptions{Dir: repo, Home: home, WaveFile: wavePath, TestCmd: "true"})
+		if err != nil || !rep.OK {
+			t.Fatalf("useAbs=%v LandWave unignored scratch manifest failed: err=%v rep=%+v", useAbs, err, rep)
+		}
+	}
+}
+
+func testLandWaveRejectsUnexemptedFiles(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	// Case 1: unrelated unignored scratch file alongside valid wave manifest must be refused.
+	repo1 := initWaveNonGoRepo(t)
+	makeWaveBranch(t, repo1, "work/u1", map[string]string{"a.txt": "a\n"}, "add a")
+	manifest1 := ".agents/scratch/wave-manifest-ok.json"
+	writeFile(t, filepath.Join(repo1, filepath.FromSlash(manifest1)), `[{"branch":"work/u1","lease":["a.txt"]}]`)
+	writeFile(t, filepath.Join(repo1, ".agents", "scratch", "stray-untracked.json"), "stray\n")
+	if _, err := LandWave(ctx, LandWaveOptions{Dir: repo1, Home: t.TempDir(), WaveFile: manifest1, TestCmd: "true"}); !errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), "dirty") {
+		t.Fatalf("unrelated scratch file: got %v, want dirty ErrRefused", err)
+	}
+
+	// Case 2: untracked manifest outside .agents/scratch/ is NOT exempted from dirty check.
+	repo2 := initWaveNonGoRepo(t)
+	makeWaveBranch(t, repo2, "work/u2", map[string]string{"a.txt": "a\n"}, "add a")
+	writeFile(t, filepath.Join(repo2, "wave-outside.json"), `[{"branch":"work/u2","lease":["a.txt"]}]`)
+	if _, err := LandWave(ctx, LandWaveOptions{Dir: repo2, Home: t.TempDir(), WaveFile: "wave-outside.json", TestCmd: "true"}); !errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), "dirty") {
+		t.Fatalf("untracked non-scratch manifest: got %v, want dirty ErrRefused", err)
+	}
+}
+
+func testLandWaveRejectsSymlinkScratchManifest(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	// Case 1: symlinked manifest inside .agents/scratch/.
+	repo1 := initWaveNonGoRepo(t)
+	makeWaveBranch(t, repo1, "work/s1", map[string]string{"a.txt": "a\n"}, "add a")
+	realFile := filepath.Join(t.TempDir(), "outside.json")
+	writeFile(t, realFile, `[{"branch":"work/s1","lease":["a.txt"]}]`)
+	scratchDir1 := filepath.Join(repo1, ".agents", "scratch")
+	if err := os.MkdirAll(scratchDir1, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(realFile, filepath.Join(scratchDir1, "wave-link.json")); err != nil {
+		t.Skipf("symlink unsupported: %v", err)
+	}
+	if _, err := LandWave(ctx, LandWaveOptions{Dir: repo1, Home: t.TempDir(), WaveFile: ".agents/scratch/wave-link.json", TestCmd: "true"}); !errors.Is(err, ErrRefused) {
+		t.Fatalf("symlinked scratch manifest: got %v, want ErrRefused", err)
+	}
+	if _, err := waveAllowedScratchPath(repo1, ".agents/scratch/wave-link.json"); !errors.Is(err, ErrRefused) {
+		t.Fatalf("waveAllowedScratchPath(symlink file): got %v, want ErrRefused", err)
+	}
+
+	// Case 2: symlinked .agents/scratch directory.
+	repo2 := initWaveNonGoRepo(t)
+	makeWaveBranch(t, repo2, "work/s2", map[string]string{"a.txt": "a\n"}, "add a")
+	extScratch := t.TempDir()
+	writeFile(t, filepath.Join(extScratch, "wave.json"), `[{"branch":"work/s2","lease":["a.txt"]}]`)
+	if err := os.MkdirAll(filepath.Join(repo2, ".agents"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(extScratch, filepath.Join(repo2, ".agents", "scratch")); err != nil {
+		t.Skipf("symlink unsupported: %v", err)
+	}
+	if _, err := LandWave(ctx, LandWaveOptions{Dir: repo2, Home: t.TempDir(), WaveFile: ".agents/scratch/wave.json", TestCmd: "true"}); !errors.Is(err, ErrRefused) {
+		t.Fatalf("symlinked scratch dir: got %v, want ErrRefused", err)
+	}
+	if _, err := waveAllowedScratchPath(repo2, ".agents/scratch/wave.json"); !errors.Is(err, ErrRefused) {
+		t.Fatalf("waveAllowedScratchPath(symlink scratch dir): got %v, want ErrRefused", err)
+	}
+
+	// Case 3: non-regular dir inside scratch & outside-scratch path returns "".
+	repo3 := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(repo3, ".agents", "scratch", "as-dir"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := waveAllowedScratchPath(repo3, ".agents/scratch/as-dir"); !errors.Is(err, ErrRefused) {
+		t.Fatalf("waveAllowedScratchPath(dir): got %v, want ErrRefused", err)
+	}
+	writeFile(t, filepath.Join(repo3, "outside.json"), `[]`)
+	if rel, err := waveAllowedScratchPath(repo3, "outside.json"); err != nil || rel != "" {
+		t.Fatalf("waveAllowedScratchPath(outside) = (%q, %v), want (\"\", nil)", rel, err)
+	}
+	writeFile(t, filepath.Join(repo3, ".agents", "scratch", "ok.json"), `[]`)
+	if rel, err := waveAllowedScratchPath(repo3, "./.agents/scratch//ok.json"); err != nil || rel != ".agents/scratch/ok.json" {
+		t.Fatalf("waveAllowedScratchPath(ok) = (%q, %v), want (\".agents/scratch/ok.json\", nil)", rel, err)
+	}
+}

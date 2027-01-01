@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -31,6 +32,8 @@ type LandOptions struct {
 	Message         string
 	Home            string
 	RealHome        string
+	AgyPath         string
+	Env             func(string) string
 	Vocab           check.Vocabulary
 	Timeout         time.Duration
 	Lease           []string
@@ -64,12 +67,13 @@ type LandReport struct {
 }
 
 type landCtx struct {
-	root           string
-	mainBranch     string
-	baseHead       string
-	msg            string
-	snap           checkoutSnapshot
-	landStatusHash string
+	root                string
+	mainBranch          string
+	baseHead            string
+	msg                 string
+	snap                checkoutSnapshot
+	landStatusHash      string
+	extraAllowedScratch []string
 }
 
 // Land runs deterministic Gate checks on opts.Branch, squash-merges into a
@@ -86,12 +90,10 @@ func Land(ctx context.Context, opts LandOptions) (LandReport, error) {
 	}
 	rep := LandReport{MainRoot: lc.root, Target: lc.mainBranch, Branch: opts.Branch}
 	gateOpts := GateOptions{
-		Dir: lc.root, Target: opts.Branch, BranchOnly: true, Base: lc.baseHead, Home: opts.Home, RealHome: opts.RealHome,
-		Lease: opts.Lease, LeaseFile: opts.LeaseFile,
-		MaxFiles: opts.MaxFiles, MaxLines: opts.MaxLines,
-		JudgeModel: opts.JudgeModel, WorkerModel: opts.WorkerModel,
-		WorkerSessionID: opts.WorkerSessionID, JudgeRunner: opts.JudgeRunner,
-		RecordVerdict: opts.RecordVerdict,
+		Dir: lc.root, Target: opts.Branch, BranchOnly: true, Base: lc.baseHead, Home: opts.Home, RealHome: opts.RealHome, AgyPath: opts.AgyPath, Env: opts.Env,
+		Lease: opts.Lease, LeaseFile: opts.LeaseFile, MaxFiles: opts.MaxFiles, MaxLines: opts.MaxLines,
+		JudgeModel: opts.JudgeModel, WorkerModel: opts.WorkerModel, WorkerSessionID: opts.WorkerSessionID,
+		JudgeRunner: opts.JudgeRunner, RecordVerdict: opts.RecordVerdict,
 	}
 	gateRep, err := Gate(ctx, gateOpts)
 	rep.Gate = &gateRep
@@ -124,7 +126,7 @@ func prepareLand(ctx context.Context, opts LandOptions) (landCtx, error) {
 	if strings.TrimSpace(opts.Branch) == "" {
 		return landCtx{}, refusef("missing branch name")
 	}
-	lc, err := prepareMainLandCtx(ctx, opts.Dir, opts.Branch)
+	lc, err := prepareMainLandCtx(ctx, opts.Dir, nil, opts.Branch)
 	if err != nil {
 		return landCtx{}, err
 	}
@@ -132,7 +134,7 @@ func prepareLand(ctx context.Context, opts LandOptions) (landCtx, error) {
 	return lc, err
 }
 
-func prepareMainLandCtx(ctx context.Context, dir string, branches ...string) (landCtx, error) {
+func prepareMainLandCtx(ctx context.Context, dir string, extraAllowedScratch []string, branches ...string) (landCtx, error) {
 	if dir == "" {
 		dir = "."
 	}
@@ -150,7 +152,7 @@ func prepareMainLandCtx(ctx context.Context, dir string, branches ...string) (la
 	if err := validateMainLandBranches(branch, branches); err != nil {
 		return landCtx{}, err
 	}
-	if dirty, err := landCheckoutDirty(ctx, top); err != nil {
+	if dirty, err := landCheckoutDirty(ctx, top, extraAllowedScratch); err != nil {
 		return landCtx{}, err
 	} else if dirty {
 		return landCtx{}, refusef("main checkout is dirty; commit or clean before landing")
@@ -164,8 +166,8 @@ func prepareMainLandCtx(ctx context.Context, dir string, branches ...string) (la
 	if err != nil {
 		return landCtx{}, err
 	}
-	statusHash, err := landFilteredStatusHash(ctx, top)
-	return landCtx{root: top, mainBranch: branch, baseHead: snap.head, snap: snap, landStatusHash: statusHash}, err
+	statusHash, err := landFilteredStatusHash(ctx, top, extraAllowedScratch)
+	return landCtx{root: top, mainBranch: branch, baseHead: snap.head, snap: snap, landStatusHash: statusHash, extraAllowedScratch: extraAllowedScratch}, err
 }
 
 func checkBranchPreconditions(ctx context.Context, root, branch string) error {
@@ -388,7 +390,7 @@ func fallbackTempLandWorktree(ctx context.Context, root, scratchDir, commit stri
 	return wtDir, release, nil
 }
 
-func landCheckoutDirty(ctx context.Context, root string) (bool, error) {
+func landCheckoutDirty(ctx context.Context, root string, extraAllowedScratch []string) (bool, error) {
 	dirty, err := checkoutDirty(ctx, root)
 	if err != nil || !dirty {
 		return dirty, err
@@ -404,33 +406,38 @@ func landCheckoutDirty(ctx context.Context, root string) (bool, error) {
 		return true, err
 	}
 	for _, entry := range bytes.Split(out, []byte{0}) {
-		if len(entry) > 0 && !isAllowedLandScratchEntry(string(entry)) {
+		if len(entry) > 0 && !isAllowedLandScratchEntry(string(entry), extraAllowedScratch) {
 			return true, nil
 		}
 	}
 	return false, nil
 }
 
-func isAllowedLandScratchEntry(entry string) bool {
-	return entry == "?? "+StampRelPath ||
-		entry == "?? .agents/scratch/stop-nudge.stamp" ||
-		isLandWorktreeStatusEntry(entry)
+func isAllowedLandScratchEntry(entry string, extraAllowedScratch []string) bool {
+	if entry == "?? "+StampRelPath || entry == "?? .agents/scratch/stop-nudge.stamp" || isLandWorktreeStatusEntry(entry) {
+		return true
+	}
+	rel, ok := strings.CutPrefix(entry, "?? ")
+	return ok && strings.HasPrefix(rel, ".agents/scratch/") && slices.Contains(extraAllowedScratch, rel)
 }
 
 func isLandWorktreeStatusEntry(entry string) bool {
-	return entry == "?? .agents/scratch/"+landWorktreeLockName ||
-		entry == "?? .agents/scratch/"+landWorktreeDirName+"/" ||
-		strings.HasPrefix(entry, "?? .agents/scratch/"+landWorktreeDirName+"/")
+	const prefix = "?? .agents/scratch/" + landWorktreeDirName
+	if entry == "?? .agents/scratch/"+landWorktreeLockName || entry == prefix+"/" || strings.HasPrefix(entry, prefix+"/") {
+		return true
+	}
+	rest, ok := strings.CutPrefix(entry, prefix+"-")
+	return ok && strings.IndexByte(rest, '/') > 0
 }
 
-func landFilteredStatusHash(ctx context.Context, root string) (string, error) {
+func landFilteredStatusHash(ctx context.Context, root string, extraAllowedScratch []string) (string, error) {
 	out, err := gitBytes(ctx, root, "status", "--porcelain=v1", "-z", "--untracked-files=all")
 	if err != nil {
 		return "", err
 	}
 	h := sha256.New()
 	for _, entry := range bytes.Split(out, []byte{0}) {
-		if len(entry) == 0 || isLandWorktreeStatusEntry(string(entry)) {
+		if len(entry) == 0 || isAllowedLandScratchEntry(string(entry), extraAllowedScratch) {
 			continue
 		}
 		h.Write(entry)
@@ -439,7 +446,7 @@ func landFilteredStatusHash(ctx context.Context, root string) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
-func landCheckoutUnchanged(ctx context.Context, root string, snap checkoutSnapshot, beforeHash string) error {
+func landCheckoutUnchanged(ctx context.Context, root string, snap checkoutSnapshot, beforeHash string, extraAllowedScratch []string) error {
 	err := checkoutUnchanged(ctx, root, snap)
 	if err == nil || !errors.Is(err, ErrRefused) {
 		return err
@@ -451,7 +458,7 @@ func landCheckoutUnchanged(ctx context.Context, root string, snap checkoutSnapsh
 	if now.raw.Head != snap.raw.Head || now.raw.Branch != snap.raw.Branch {
 		return err
 	}
-	afterHash, hashErr := landFilteredStatusHash(ctx, root)
+	afterHash, hashErr := landFilteredStatusHash(ctx, root, extraAllowedScratch)
 	if hashErr != nil {
 		return hashErr
 	}
@@ -491,7 +498,7 @@ func finishLand(ctx context.Context, lc landCtx, branch, gatedHead, landCommit s
 		rep.Detail = search.Printable(err.Error())
 		return *rep, err
 	}
-	if err := landCheckoutUnchanged(ctx, lc.root, lc.snap, lc.landStatusHash); err != nil {
+	if err := landCheckoutUnchanged(ctx, lc.root, lc.snap, lc.landStatusHash, lc.extraAllowedScratch); err != nil {
 		return fail(err)
 	}
 	curHead, err := verifyCommitRef(ctx, lc.root, "refs/heads/"+branch)

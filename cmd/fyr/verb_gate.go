@@ -186,7 +186,7 @@ func runLand(c *runtimeCtx) error {
 		return err
 	}
 	rep, err := gate.Land(context.Background(), gate.LandOptions{
-		Dir: wd, Branch: c.fs.Arg(0), Message: o.landMessage, Home: c.home, RealHome: realUserHomeFor(c.home), Vocab: vocabulary(), Timeout: o.timeout,
+		Dir: wd, Branch: c.fs.Arg(0), Message: o.landMessage, Home: c.home, RealHome: realUserHomeFor(c.home), AgyPath: cliAgyPath(c.home), Env: cliEnvFunc(c.home), Vocab: vocabulary(), Timeout: o.timeout,
 		Lease: o.lease, LeaseFile: o.leaseFile, MaxFiles: o.maxFiles, MaxLines: o.maxLines, Judge: o.judge, JudgeModel: o.judgeModel, JudgePanel: o.judgePanel,
 		PanelConsensus: strings.TrimSpace(o.panelConsensus), JudgeModels: judgeModels, WorkerModel: strings.TrimSpace(o.workerModel),
 		WorkerSessionID: strings.TrimSpace(o.workerSession), RecordVerdict: recordGateJudgeVerdict(c.home),

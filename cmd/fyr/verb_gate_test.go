@@ -302,6 +302,89 @@ func TestVerbGateJudge(t *testing.T) {
 	}
 }
 
+func TestVerbGateJudgeLandIsolatedAgyPathAndEnv(t *testing.T) {
+	repo := initCLITestRepo(t)
+	home, realHome := t.TempDir(), t.TempDir()
+	isoBinDir, poisonBinDir := t.TempDir(), t.TempDir()
+	if os.Getenv("GOCACHE") == "" {
+		if cacheDir, err := os.UserCacheDir(); err == nil {
+			goCache := filepath.Join(cacheDir, "go-build")
+			if st, err := os.Stat(goCache); err == nil && st.IsDir() {
+				t.Setenv("GOCACHE", goCache)
+			}
+		}
+	}
+	// Stage OAuth ONLY in isolated realHome, NOT in host HOME.
+	authPath := filepath.Join(realHome, filepath.FromSlash(iso.TokenRel))
+	if err := os.MkdirAll(filepath.Dir(authPath), 0o700); err != nil {
+		t.Fatalf("mkdir auth dir: %v", err)
+	}
+	if err := os.WriteFile(authPath, []byte("iso-land-auth\n"), 0o600); err != nil {
+		t.Fatalf("write auth file: %v", err)
+	}
+	// Poison host PATH and worker env vars; isolated runLand must ignore them.
+	writeCLITestFile(t, filepath.Join(poisonBinDir, "agy"), "#!/bin/sh\necho poison-host-agy >&2\nexit 99\n")
+	if err := os.Chmod(filepath.Join(poisonBinDir, "agy"), 0o755); err != nil {
+		t.Fatalf("chmod poison agy: %v", err)
+	}
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("PATH", poisonBinDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("FYR_WORKER_MODEL", "poison-worker-model")
+	t.Setenv("FYR_WORKER_SESSION", "poison-worker-sess")
+
+	calledFile := filepath.Join(t.TempDir(), "iso-agy.called")
+	isoScript := "#!/bin/sh\n" +
+		"printf 'called\\n' >> '" + calledFile + "'\n" +
+		"if [ \"$1\" = \"models\" ]; then\n" +
+		"  printf 'gemini-4-carbon-high\\tGemini 4 Carbon (High)\\nclaude-opus-5-5-high\\tClaude Opus 5.5 (High)\\n'\n" +
+		"  exit 0\n" +
+		"fi\n" +
+		"if [ \"$1\" = \"-p\" ] && [ \"$2\" = \"/usage\" ]; then\n" +
+		"  printf 'Claude and GPT models\\tWeekly Limit Remaining\\t50%%\\tx\\nClaude and GPT models\\tFive Hour Limit Remaining\\t70%%\\tx\\n'\n" +
+		"  exit 0\n" +
+		"fi\n" +
+		"if [ \"$1\" = \"-p\" ]; then\n" +
+		"  printf '%s\\n' '{\"verdict\":\"PASS\",\"reason\":\"isolated land judge\"}'\n" +
+		"  exit 0\n" +
+		"fi\n" +
+		"exit 1\n"
+	writeCLITestFile(t, filepath.Join(isoBinDir, "agy"), isoScript)
+	if err := os.Chmod(filepath.Join(isoBinDir, "agy"), 0o755); err != nil {
+		t.Fatalf("chmod iso agy: %v", err)
+	}
+
+	restore := withCLITestOverride(home, func(ov *cliTestOverride) {
+		ov.env = map[string]string{
+			"HOME":               realHome,
+			"PATH":               isoBinDir,
+			"FYR_WORKER_MODEL":   "gemini-4-carbon-high",
+			"FYR_WORKER_SESSION": "iso-land-sess-1",
+		}
+	})
+	defer restore()
+
+	commitBranchFilesT(t, repo, "feat-iso-land", map[string]string{
+		"iso.go":      "package main\n\nfunc isoVal() int { return 7 }\n",
+		"iso_test.go": "package main\n\nimport \"testing\"\n\nfunc TestIsoVal(t *testing.T) {\n\tif isoVal() != 7 {\n\t\tt.Fatal()\n\t}\n}\n",
+	})
+
+	outStr, errStr, code := runCLIWithErr("land", "feat-iso-land", "--home", home, "--dir", repo, "--judge", "verify isoVal", "--json")
+	if code != 0 {
+		t.Fatalf("isolated land --judge failed: code=%d out=%q err=%q", code, outStr, errStr)
+	}
+	var landRep gate.LandReport
+	if err := json.Unmarshal([]byte(outStr), &landRep); err != nil || !landRep.OK {
+		t.Fatalf("unmarshal isolated LandReport: ok=%v err=%v out=%q", landRep.OK, err, outStr)
+	}
+	if _, err := os.Stat(calledFile); err != nil {
+		t.Fatalf("isolated agyPath was not invoked: %v", err)
+	}
+	rows := queryJudgeVerdictsT(t, home, repo)
+	if !hasJudgeAttribution(rows, "gemini-4-carbon-high", "iso-land-sess-1") {
+		t.Fatalf("isolated Env worker attribution missing: %+v", rows)
+	}
+}
+
 func hasJudgeAttribution(rows []metrics.JudgeVerdictRow, model, sess string) bool {
 	for _, r := range rows {
 		if r.WorkerModel == model && r.WorkerSessionID == sess {

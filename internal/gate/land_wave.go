@@ -87,6 +87,7 @@ func LandWave(ctx context.Context, opts LandWaveOptions) (LandWaveReport, error)
 	if err := runFinalWaveVerify(ctx, wtDir, opts, testParallel, stagedCommits, &rep); err != nil {
 		return rep, err
 	}
+	release()
 	return finishLandWave(ctx, lc, opts.Entries, gatedHeads, stagedCommits[len(stagedCommits)-1], &rep)
 }
 
@@ -98,22 +99,9 @@ func initLandWave(ctx context.Context, opts LandWaveOptions) (int, landCtx, []Wa
 	if err != nil {
 		return 0, landCtx{}, nil, err
 	}
-	entries := opts.Entries
-	if len(entries) == 0 && strings.TrimSpace(opts.WaveFile) != "" {
-		dir := opts.Dir
-		if dir == "" {
-			dir = "."
-		}
-		mainRoot, top, rerr := trail.Roots(dir)
-		if rerr != nil {
-			return 0, landCtx{}, nil, refusef("resolve checkout root: %v", rerr)
-		}
-		if mainRoot != "" && top != mainRoot {
-			return 0, landCtx{}, nil, refusef("land must run from main checkout %s, not %s", mainRoot, top)
-		}
-		if entries, err = loadWaveManifest(top, opts.WaveFile); err != nil {
-			return 0, landCtx{}, nil, err
-		}
+	entries, extraAllowedScratch, err := loadWaveEntriesAndScratch(opts)
+	if err != nil {
+		return 0, landCtx{}, nil, err
 	}
 	if err := validateWaveEntries(entries); err != nil {
 		return 0, landCtx{}, nil, err
@@ -122,8 +110,59 @@ func initLandWave(ctx context.Context, opts LandWaveOptions) (int, landCtx, []Wa
 	for i, e := range entries {
 		branches[i] = e.Branch
 	}
-	lc, err := prepareMainLandCtx(ctx, opts.Dir, branches...)
+	lc, err := prepareMainLandCtx(ctx, opts.Dir, extraAllowedScratch, branches...)
 	return testParallel, lc, entries, err
+}
+
+func loadWaveEntriesAndScratch(opts LandWaveOptions) ([]WaveEntry, []string, error) {
+	if len(opts.Entries) > 0 || strings.TrimSpace(opts.WaveFile) == "" {
+		return opts.Entries, nil, nil
+	}
+	dir := opts.Dir
+	if dir == "" {
+		dir = "."
+	}
+	mainRoot, top, err := trail.Roots(dir)
+	if err != nil {
+		return nil, nil, refusef("resolve checkout root: %v", err)
+	}
+	if mainRoot != "" && top != mainRoot {
+		return nil, nil, refusef("land must run from main checkout %s, not %s", mainRoot, top)
+	}
+	entries, err := loadWaveManifest(top, opts.WaveFile)
+	if err != nil {
+		return nil, nil, err
+	}
+	rel, err := waveAllowedScratchPath(top, opts.WaveFile)
+	if err != nil {
+		return nil, nil, err
+	}
+	if rel == "" {
+		return entries, nil, nil
+	}
+	return entries, []string{rel}, nil
+}
+
+// waveAllowedScratchPath validates manifestPath as a confined, symlink-rejected
+// regular file under .agents/scratch/ via os.OpenRoot and returns its
+// slash-normalized repo-relative path, or "" if it is outside .agents/scratch/.
+func waveAllowedScratchPath(root, manifestPath string) (string, error) {
+	rel, err := waveResolveRelPath(root, manifestPath)
+	if err != nil {
+		return "", err
+	}
+	if !strings.HasPrefix(rel, ".agents/scratch/") || len(rel) <= len(".agents/scratch/") {
+		return "", nil
+	}
+	r, err := os.OpenRoot(root)
+	if err != nil {
+		return "", refusef("open wave manifest root: %v", err)
+	}
+	defer r.Close()
+	if _, err := waveLstatNoSymlinks(r, rel); err != nil {
+		return "", err
+	}
+	return rel, nil
 }
 
 func stageWaveSlices(ctx context.Context, lc landCtx, wtDir string, opts LandWaveOptions, testParallel int, rep *LandWaveReport) ([]string, []string, error) {
@@ -372,7 +411,7 @@ func finishLandWave(ctx context.Context, lc landCtx, entries []WaveEntry, gatedH
 		rep.Detail = firstLineCompact(err.Error(), 300)
 		return *rep, err
 	}
-	if err := landCheckoutUnchanged(ctx, lc.root, lc.snap, lc.landStatusHash); err != nil {
+	if err := landCheckoutUnchanged(ctx, lc.root, lc.snap, lc.landStatusHash, lc.extraAllowedScratch); err != nil {
 		return fail(err)
 	}
 	for i, e := range entries {
