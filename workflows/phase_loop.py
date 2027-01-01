@@ -10,6 +10,7 @@ _MODEL_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z")
 _SESSION_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}\Z")
 _BRANCH_REF_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}\Z")
 _FORBIDDEN_TRAIL_PATH = ".agents/trail.jsonl"
+_DEFAULT_ESCALATE_HALT_CODE = "ESCALATE_UNCLASSIFIED"
 _PASSING_AUDIT_VERDICTS = {
     "reviewer": frozenset({"APPROVE", "APPROVE_WITH_NITS"}),
     "security": frozenset({"CLEAR"}),
@@ -757,8 +758,18 @@ def _extract_audit_defects(audit_results):
         findings.append(f"[{role_label}] {reason}: {summary}" if summary else f"[{role_label}] {reason}: blocking audit")
     return findings, sources
 
-def _slice_res(s, status, branch, commit, rounds_run, packets, reason=""):
-    return {"slice_id": s["id"], "status": status, "branch": branch, "commit": commit, "rounds": rounds_run, "defect_packets": packets, "escalation_reason": reason}
+def _resolve_halt_code(explicit="", reason=""):
+    return str(explicit or "").strip() or str(_wf.classify_phase_halt_code(reason) or "").strip() or _DEFAULT_ESCALATE_HALT_CODE
+
+def _resolve_phase_halt_code(overall_status, escalations, slice_halts):
+    if str(overall_status or "").strip().upper() != "ESCALATE":
+        return ""
+    halts = slice_halts if isinstance(slice_halts, dict) else {}
+    codes = (str(halts.get(str(e.get("slice_id") or "").strip()) or e.get("halt_code") or "").strip() or str(_wf.classify_phase_halt_code(e.get("reason", "")) or "").strip() for e in (escalations or ()) if isinstance(e, dict))
+    return next((c for c in codes if c), next((str(v).strip() for v in halts.values() if str(v or "").strip()), _DEFAULT_ESCALATE_HALT_CODE))
+
+def _slice_res(s, status, branch, commit, rounds_run, packets, reason="", halt_code=""):
+    return {"slice_id": s["id"], "status": status, "branch": branch, "commit": commit, "rounds": rounds_run, "defect_packets": packets, "escalation_reason": reason, **({"halt_code": _resolve_halt_code(halt_code, reason)} if status == "ESCALATE" else {})}
 
 def _extract_intent_defects(res):
     if not isinstance(res, dict):
@@ -816,9 +827,9 @@ async def _run_slice(s, cfg):
                 log_fn = globals().get("log")
                 if callable(log_fn):
                     log_fn(f"[{s['id']}] native builder call failed ({reason}); escalating")
-                return _slice_res(s, "ESCALATE", branch, commit, rounds_run, packets, f"native builder call failed: {reason}")
+                return _slice_res(s, "ESCALATE", branch, commit, rounds_run, packets, f"native builder call failed: {reason}", "BUILDER_ERROR")
             if not isinstance(b_res, dict):
-                return _slice_res(s, "ESCALATE", branch, commit, rounds_run, packets, "native builder result invalid: non-object result")
+                return _slice_res(s, "ESCALATE", branch, commit, rounds_run, packets, "native builder result invalid: non-object result", "BUILDER_ERROR")
             ret_art = _wf.safe_artifact_rel(b_res.get("artifact_path"), "")
             if ret_art:
                 seen_artifacts.add(ret_art)
@@ -828,44 +839,44 @@ async def _run_slice(s, cfg):
                 if not isinstance(raw_branch, str) or not _is_valid_branch_ref(cand, s["branch"]):
                     if isinstance(cfg.get("slice_halts"), dict):
                         cfg["slice_halts"][s["id"]] = "INVALID_BRANCH"
-                    return _slice_res(s, "ESCALATE", branch, commit, rounds_run, packets, f"invalid branch ref from builder: {raw_branch!r}")
+                    return _slice_res(s, "ESCALATE", branch, commit, rounds_run, packets, f"invalid branch ref from builder: {raw_branch!r}", "INVALID_BRANCH")
                 branch = cand
             raw_commit, tool_calls = str(b_res.get("commit") or "").strip(), b_res.get("tool_calls", 0)
             commit = raw_commit or commit
             if isinstance(tool_calls, int) and tool_calls > cfg["builder_call_cap"]:
-                return _slice_res(s, "ESCALATE", branch, commit, rounds_run, packets, f"builder exceeded call cap ({tool_calls} > {cfg['builder_call_cap']})")
+                return _slice_res(s, "ESCALATE", branch, commit, rounds_run, packets, f"builder exceeded call cap ({tool_calls} > {cfg['builder_call_cap']})", "CALL_CAP")
             raw_changed = b_res.get("files_changed")
             if raw_changed is not None and (not isinstance(raw_changed, list) or not all(isinstance(x, str) for x in raw_changed)):
-                return _slice_res(s, "ESCALATE", branch, commit, rounds_run, packets, "native builder result invalid: files_changed must be a list")
+                return _slice_res(s, "ESCALATE", branch, commit, rounds_run, packets, "native builder result invalid: files_changed must be a list", "BUILDER_ERROR")
             bad_paths = _out_of_lease_paths(raw_changed, s["files"])
             if bad_paths:
-                return _slice_res(s, "ESCALATE", branch, commit, rounds_run, packets, f"out-of-lease edit detected: {', '.join(bad_paths)}")
+                return _slice_res(s, "ESCALATE", branch, commit, rounds_run, packets, f"out-of-lease edit detected: {', '.join(bad_paths)}", "LEASE_VIOLATION")
             if b_status == "BLOCKED":
-                return _slice_res(s, "ESCALATE", branch, commit, rounds_run, packets, f"builder blocked: {str(b_res.get('summary') or 'BLOCKED').strip()}")
+                return _slice_res(s, "ESCALATE", branch, commit, rounds_run, packets, f"builder blocked: {str(b_res.get('summary') or 'BLOCKED').strip()}", "BUILDER_BLOCKED")
             if round_num >= 2 and prev_commit and raw_commit and raw_commit.lower() == prev_commit.lower():
-                return _slice_res(s, "ESCALATE", branch, commit, rounds_run, packets, f"stalled diff: round {round_num} produced unchanged commit {_wf.safe_err_reason(raw_commit)[:64]}")
+                return _slice_res(s, "ESCALATE", branch, commit, rounds_run, packets, f"stalled diff: round {round_num} produced unchanged commit {_wf.safe_err_reason(raw_commit)[:64]}", "STALLED_DIFF")
             if raw_commit:
                 prev_commit = raw_commit
             lease_hits, findings, sources, escalate_reason = await _check_round_gates(s, b_res, branch, round_num, cfg)
             if lease_hits:
-                return _slice_res(s, "ESCALATE", branch, commit, rounds_run, packets, f"out-of-lease edit detected by fyr gate: {'; '.join(lease_hits)}")
+                return _slice_res(s, "ESCALATE", branch, commit, rounds_run, packets, f"out-of-lease edit detected by fyr gate: {'; '.join(lease_hits)}", "LEASE_VIOLATION")
             if escalate_reason:
-                return _slice_res(s, "ESCALATE", branch, commit, rounds_run, packets, escalate_reason)
+                return _slice_res(s, "ESCALATE", branch, commit, rounds_run, packets, escalate_reason, cfg["slice_halts"].get(s["id"], "") if isinstance(cfg.get("slice_halts"), dict) else "")
             if not findings:
                 return _slice_res(s, "PASS", branch, commit, rounds_run, packets)
             packet = _build_defect_packet(round_num, sources, findings)
             packets.append(packet)
             if packet["error_hash"] in seen_hashes:
-                return _slice_res(s, "ESCALATE", branch, commit, rounds_run, packets, f"repeating error_hash {packet['error_hash']} (stuck loop)")
+                return _slice_res(s, "ESCALATE", branch, commit, rounds_run, packets, f"repeating error_hash {packet['error_hash']} (stuck loop)", "STUCK_LOOP")
             seen_hashes.add(packet["error_hash"])
             if round_num >= cfg["max_rounds"]:
-                return _slice_res(s, "ESCALATE", branch, commit, rounds_run, packets, f"failed after {cfg['max_rounds']} round(s): {'; '.join(findings[:3])}")
+                return _slice_res(s, "ESCALATE", branch, commit, rounds_run, packets, f"failed after {cfg['max_rounds']} round(s): {'; '.join(findings[:3])}", "MAX_ROUNDS")
             turn_prompt = _builder_round2_prompt(s, packet)
     finally:
         for art in sorted(seen_artifacts):
             _wf.scrub_artifact_file(art)
         del worker
-    return _slice_res(s, "ESCALATE", branch, commit, rounds_run, packets, "slice loop exited without verdict")
+    return _slice_res(s, "ESCALATE", branch, commit, rounds_run, packets, "slice loop exited without verdict", _DEFAULT_ESCALATE_HALT_CODE)
 
 def _extract_cli_failure_detail(res, fallback):
     if not isinstance(res, dict):
@@ -896,7 +907,8 @@ def _phase_run_row(cfg, overall_status, slice_results, landed, ok_slices, total_
         "worker_model": worker_model or cfg.get("worker_model", ""), "judge_model": judge_model or cfg.get("judge_model", ""), "verdict": overall_status,
     }
     row["passed"] = ok_n
-    return {**row, "halt_code": halt_code} if halt_code else row
+    eff_halt = str(halt_code or "").strip() or (_DEFAULT_ESCALATE_HALT_CODE if str(overall_status or "").strip().upper() == "ESCALATE" else "")
+    return {**row, "halt_code": eff_halt} if eff_halt else row
 
 run_start, plan_id = time.monotonic(), str(args.get("plan_id", "")).strip()
 phase_name = str(args.get("phase_name") or args.get("wave_name") or "phase").strip()
@@ -936,18 +948,19 @@ if cfg["exec_cli"] and cfg["judge_model"]:
         _pol_err = f"judge_model {cfg['judge_model']!r} blocked by policy ({_pol_rule}): {_pol_reason}"
 
 if _pol_err:
-    print(json.dumps(_wf.redact_value({"plan_id": plan_id, "phase": phase_name, "status": "ESCALATE", "halt_code": "POLICY_BLOCKED", "max_rounds": cfg["max_rounds"], "cross_family": cfg["cross_family"], "exec_cli": cfg["exec_cli"], "mocked": not cfg["exec_cli"], "escalation_reason": _pol_err, "slices": [], "landed": [], "ready_branches": [], "final_verify": None, "escalations": [{"slice_id": "phase", "reason": _pol_err, "rounds": 0}]}), indent=2))
+    print(json.dumps(_wf.redact_value({"plan_id": plan_id, "phase": phase_name, "status": "ESCALATE", "halt_code": "POLICY_BLOCKED", "max_rounds": cfg["max_rounds"], "cross_family": cfg["cross_family"], "exec_cli": cfg["exec_cli"], "mocked": not cfg["exec_cli"], "escalation_reason": _pol_err, "slices": [], "landed": [], "ready_branches": [], "final_verify": None, "escalations": [{"slice_id": "phase", "reason": _pol_err, "rounds": 0, "halt_code": "POLICY_BLOCKED"}]}), indent=2))
 elif cfg["dry_run"]:
     print(json.dumps(_wf.redact_value({"plan_id": plan_id, "phase": phase_name, "status": "DRY_RUN", "max_rounds": cfg["max_rounds"], "cross_family": cfg["cross_family"], "exec_cli": cfg["exec_cli"], "mocked": not cfg["exec_cli"], "slices": [{"slice_id": s["id"], "branch": s["branch"], "files": s["files"], "model": "inherit"} for s in slices], "landed": [], "ready_branches": [], "escalations": []}), indent=2))
 elif not cfg["exec_cli"] and not cfg["mocks"]:
     reason = "exec_cli disabled without mocks (missing CONVERSATION_ID)"
-    print(json.dumps(_wf.redact_value({"plan_id": plan_id, "phase": phase_name, "status": "ESCALATE", "halt_code": _wf.classify_phase_halt_code(reason), "max_rounds": cfg["max_rounds"], "cross_family": cfg["cross_family"], "exec_cli": cfg["exec_cli"], "mocked": True, "escalation_reason": reason, "slices": [], "landed": [], "ready_branches": [], "final_verify": None, "escalations": [{"slice_id": "phase", "reason": reason, "rounds": 0}]}), indent=2))
+    ec_halt = _resolve_halt_code("", reason)
+    print(json.dumps(_wf.redact_value({"plan_id": plan_id, "phase": phase_name, "status": "ESCALATE", "halt_code": ec_halt, "max_rounds": cfg["max_rounds"], "cross_family": cfg["cross_family"], "exec_cli": cfg["exec_cli"], "mocked": True, "escalation_reason": reason, "slices": [], "landed": [], "ready_branches": [], "final_verify": None, "escalations": [{"slice_id": "phase", "reason": reason, "rounds": 0, "halt_code": ec_halt}]}), indent=2))
 else:
     phase(f"Parallel build & gate ({phase_name})")
     slice_results = await parallel(slices, lambda s: _run_slice(s, cfg))
     slice_by_id, ok_slices = {s["id"]: s for s in slices}, [r for r in slice_results if r["status"] == "PASS"]
     ready_branches = [{"slice_id": r["slice_id"], "branch": r["branch"], "commit": r["commit"], "files": list(slice_by_id[r["slice_id"]]["files"])} for r in ok_slices]
-    escalations = [{"slice_id": r["slice_id"], "reason": r["escalation_reason"], "rounds": r["rounds"]} for r in slice_results if r["status"] != "PASS"]
+    escalations = [{"slice_id": r["slice_id"], "reason": r["escalation_reason"], "rounds": r["rounds"], "halt_code": _resolve_halt_code(r.get("halt_code") or cfg["slice_halts"].get(r["slice_id"], ""), r["escalation_reason"])} for r in slice_results if r["status"] != "PASS"]
     landed, final_verify = [], None
     if cfg["land"] and ok_slices and (not escalations or cfg["land_partial"]):
         if cfg["wave_land"] and len(ok_slices) >= 2:
@@ -962,7 +975,7 @@ else:
                     phase("Final main verification")
                     final_verify = await _run_fyr_verify(cfg)
                 if final_verify.get("ok") is not True:
-                    escalations.append({"slice_id": "main", "reason": f"final fyr verify failed: {_extract_cli_failure_detail(final_verify, 'verify failed without detail')}", "rounds": 0})
+                    escalations.append({"slice_id": "main", "reason": f"final fyr verify failed: {_extract_cli_failure_detail(final_verify, 'verify failed without detail')}", "rounds": 0, "halt_code": "VERIFY_FAIL"})
             else:
                 landed = [{"slice_id": r["slice_id"], "branch": r["branch"], "ok": False, "commit": ""} for r in ok_slices]
                 bisected = str(wave_res.get("bisectedBranch") or "").strip()
@@ -974,7 +987,7 @@ else:
                 tag = f"bisected {bisected}" if bisected else (f"slice {fail_branches[0]}" if fail_branches else "")
                 reason = f"fyr land failed ({tag}): {detail}" if (tag and fail_branches[0] not in detail) else f"fyr land failed: {detail}"
                 cfg["slice_halts"][esc_sid] = "LAND_FAIL"
-                escalations.append({"slice_id": esc_sid, "reason": reason, "rounds": 0})
+                escalations.append({"slice_id": esc_sid, "reason": reason, "rounds": 0, "halt_code": "LAND_FAIL"})
                 if fail_branches:
                     ready_branches = [rb for rb in ready_branches if rb["branch"] not in fail_branches]
         else:
@@ -984,19 +997,18 @@ else:
                 land_ok = land_res.get("ok") is True
                 landed.append({"slice_id": r["slice_id"], "branch": r["branch"], "ok": land_ok, "commit": land_res.get("landCommit", "")})
                 if not land_ok:
-                    escalations.append({"slice_id": r["slice_id"], "reason": f"fyr land failed: {_extract_cli_failure_detail(land_res, 'land failed without detail')}", "rounds": r["rounds"]})
+                    escalations.append({"slice_id": r["slice_id"], "reason": f"fyr land failed: {_extract_cli_failure_detail(land_res, 'land failed without detail')}", "rounds": r["rounds"], "halt_code": "LAND_FAIL"})
                     break
             if landed and all(item["ok"] for item in landed):
                 phase("Final main verification")
                 final_verify = await _run_fyr_verify(cfg)
                 if final_verify.get("ok") is not True:
-                    escalations.append({"slice_id": "main", "reason": f"final fyr verify failed: {_extract_cli_failure_detail(final_verify, 'verify failed without detail')}", "rounds": 0})
+                    escalations.append({"slice_id": "main", "reason": f"final fyr verify failed: {_extract_cli_failure_detail(final_verify, 'verify failed without detail')}", "rounds": 0, "halt_code": "VERIFY_FAIL"})
     overall_status = "PASS" if (not escalations and len(ok_slices) == len(slices)) else "ESCALATE"
     for r in slice_results:
         log(f"[{r['slice_id']}] status={r['status']} rounds={r['rounds']} branch={r['branch']}")
     inv_branch = any(cfg["slice_halts"].get(e.get("slice_id", "")) == "INVALID_BRANCH" for e in escalations)
-    esc0 = escalations[0] if (overall_status != "PASS" and escalations) else None
-    halt_code = (cfg["slice_halts"].get(esc0.get("slice_id", ""), "") or _wf.classify_phase_halt_code(esc0.get("reason", ""))) if esc0 else ""
+    halt_code = _resolve_phase_halt_code(overall_status, escalations, cfg["slice_halts"])
     obs_j, obs_w = [cfg["obs_judge"][s["id"]] for s in slices if s["id"] in cfg["obs_judge"]], [cfg["obs_worker"][s["id"]] for s in slices if s["id"] in cfg["obs_worker"]]
     wm, jm = _wf.resolve_phase_runtime_models(cfg, slices, obs_j, obs_w, allow_pick=cfg["exec_cli"] and cfg["cross_family"] and not inv_branch)
     if not inv_branch:

@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/kesokaj/fyr/internal/redact"
 )
 
 func TestWorkflowScriptsPhaseLoop(t *testing.T) {
@@ -2937,6 +2939,326 @@ func TestPhaseLoopReadyBranches(t *testing.T) {
 		rbs, ok := res.Output["ready_branches"].([]any)
 		if !ok || len(rbs) != 0 {
 			t.Fatalf("dry_run ready_branches = %#v, want []", res.Output["ready_branches"])
+		}
+	})
+}
+
+func TestWorkflowScriptsPhaseLoopZeroUncodedEscalateHaltCodes(t *testing.T) {
+	t.Parallel()
+	pyBin, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 not installed")
+	}
+
+	t.Run("unit halt_code fallback, _slice_res, _phase_run_row, and AST ESCALATE invariants", func(t *testing.T) {
+		absLoop, err := filepath.Abs("workflows/phase_loop.py")
+		if err != nil {
+			t.Fatal(err)
+		}
+		absLib, err := filepath.Abs("workflows/fyr_workflow_lib.py")
+		if err != nil {
+			t.Fatal(err)
+		}
+		const pyUnit = `
+import ast, importlib.util, os, sys, time
+from datetime import datetime, timezone
+
+loop_path, lib_path = sys.argv[1], sys.argv[2]
+src = open(loop_path, encoding="utf-8").read()
+# Standard ast.parse(mode="exec") must succeed without py_compile.
+tree = ast.parse(src, filename=loop_path, mode="exec")
+
+# Static AST guard: every dict literal with "status": "ESCALATE" must include "halt_code".
+for node in ast.walk(tree):
+    if isinstance(node, ast.Dict):
+        kv = {}
+        for k, v in zip(node.keys, node.values):
+            if isinstance(k, ast.Constant) and isinstance(k.value, str):
+                kv[k.value] = v
+        st = kv.get("status")
+        if isinstance(st, ast.Constant) and st.value == "ESCALATE":
+            assert "halt_code" in kv, f"ESCALATE dict literal at line {node.lineno} missing halt_code"
+
+spec = importlib.util.spec_from_file_location("wf", lib_path)
+wf = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(wf)
+
+keep = {"_resolve_halt_code", "_resolve_phase_halt_code", "_slice_res", "_phase_run_row"}
+assigns = [n for n in tree.body if isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "_DEFAULT_ESCALATE_HALT_CODE" for t in n.targets)]
+defs = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in keep]
+assert len(defs) == len(keep), f"missing expected halt helpers: got {[d.name for d in defs]}"
+ns = {"_wf": wf, "os": os, "time": time, "datetime": datetime, "timezone": timezone}
+exec(compile(ast.fix_missing_locations(ast.Module(body=assigns + defs, type_ignores=[])), loop_path, "exec"), ns)
+
+resolve_code = ns["_resolve_halt_code"]
+resolve_phase = ns["_resolve_phase_halt_code"]
+slice_res = ns["_slice_res"]
+phase_row = ns["_phase_run_row"]
+
+# _resolve_halt_code: explicit > classify_phase_halt_code > ESCALATE_UNCLASSIFIED
+assert resolve_code("LAND_FAIL", "whatever") == "LAND_FAIL"
+assert resolve_code("", "builder blocked: needs ADR") == "BUILDER_BLOCKED"
+assert resolve_code("", "unknown custom failure") == "ESCALATE"
+assert resolve_code("", "") == "ESCALATE_UNCLASSIFIED"
+assert resolve_code("   ", "   ") == "ESCALATE_UNCLASSIFIED"
+
+# _resolve_phase_halt_code: PASS omits; ESCALATE always returns non-empty deterministic code.
+assert resolve_phase("PASS", [], {}) == ""
+assert resolve_phase("DRY_RUN", [], {}) == ""
+assert resolve_phase("ESCALATE", [], {}) == "ESCALATE_UNCLASSIFIED"
+assert resolve_phase("ESCALATE", [{"slice_id": "s1", "reason": "", "rounds": 1}], {}) == "ESCALATE_UNCLASSIFIED"
+assert resolve_phase("ESCALATE", [{"slice_id": "s1", "reason": "  ", "rounds": 1}], {"s1": "JUDGE_INFRA_ERROR"}) == "JUDGE_INFRA_ERROR"
+assert resolve_phase("ESCALATE", [{"slice_id": "s1", "reason": "", "rounds": 1}, {"slice_id": "s2", "reason": "fyr land failed: boom", "rounds": 1}], {}) == "LAND_FAIL"
+assert resolve_phase("ESCALATE", [], {"s1": "LAND_FAIL"}) == "LAND_FAIL"
+
+# Even when classify_phase_halt_code returns empty string for an unknown reason, fallback must fire.
+orig_classify = wf.classify_phase_halt_code
+try:
+    wf.classify_phase_halt_code = lambda reason: ""
+    assert resolve_code("", "mystery failure") == "ESCALATE_UNCLASSIFIED"
+    assert resolve_phase("ESCALATE", [{"slice_id": "s1", "reason": "mystery failure", "rounds": 1}], {}) == "ESCALATE_UNCLASSIFIED"
+    sr_unknown = slice_res({"id": "s1"}, "ESCALATE", "work/s1", "abc", 1, [], "mystery failure")
+    assert sr_unknown["halt_code"] == "ESCALATE_UNCLASSIFIED", sr_unknown
+finally:
+    wf.classify_phase_halt_code = orig_classify
+
+# _slice_res populates halt_code on ESCALATE and omits it on PASS.
+sr_esc = slice_res({"id": "s1"}, "ESCALATE", "work/s1", "abc", 1, [], "")
+assert sr_esc["halt_code"] == "ESCALATE_UNCLASSIFIED", sr_esc
+sr_ok = slice_res({"id": "s1"}, "PASS", "work/s1", "abc", 1, [], "")
+assert "halt_code" not in sr_ok, sr_ok
+
+# _phase_run_row never produces an uncoded ESCALATE row; PASS omits halt_code.
+cfg = {"plan_id": "PLAN-x", "phase_name": "Wave 2B", "land": False, "worker_model": "m-w", "judge_model": "m-j"}
+row_empty = phase_row(cfg, "ESCALATE", [], [], [], 1, time.monotonic(), halt_code="")
+assert row_empty["halt_code"] == "ESCALATE_UNCLASSIFIED", row_empty
+row_ws = phase_row(cfg, "ESCALATE", [], [], [], 1, time.monotonic(), halt_code="   ")
+assert row_ws["halt_code"] == "ESCALATE_UNCLASSIFIED", row_ws
+row_coded = phase_row(cfg, "ESCALATE", [], [], [], 1, time.monotonic(), halt_code="VERIFY_FAIL")
+assert row_coded["halt_code"] == "VERIFY_FAIL", row_coded
+row_ok = phase_row(cfg, "PASS", [], [], [{"slice_id": "s1"}], 1, time.monotonic(), halt_code="")
+assert "halt_code" not in row_ok, row_ok
+`
+		if out, err := exec.Command(pyBin, "-B", "-c", pyUnit, absLoop, absLib).CombinedOutput(); err != nil {
+			t.Fatalf("phase_loop halt_code invariant unit check failed: %v\n%s", err, out)
+		}
+	})
+
+	builderDone := map[string]any{
+		"status": "DONE", "branch": "work/slice-a", "commit": "111aaaa",
+		"files_changed": []string{"internal/alpha/a.go"}, "verify_ok": true,
+	}
+	e2eCases := []phaseHaltCase{
+		{
+			name: "gate semantic fail hits max_rounds",
+			args: map[string]any{"cross_family": false, "max_rounds": 1, "worker_model": "gemini-4-neon-high"},
+			rawMocks: map[string]any{
+				"builder:slice-a": builderDone,
+			},
+			fyrCase:      `  gate) printf '{"ok":false,"findings":[{"check":"numstat","detail":"diff too large"}]}\n'; exit 1 ;;`,
+			wantStatus:   "ESCALATE",
+			wantHaltCode: "MAX_ROUNDS",
+		},
+		{
+			name: "audit reviewer REQUEST_CHANGES hits max_rounds",
+			args: map[string]any{"cross_family": false, "max_rounds": 1, "run_reviewer": true, "worker_model": "gemini-4-neon-high"},
+			rawMocks: map[string]any{
+				"builder:slice-a": builderDone,
+				"reviewer":        map[string]any{"role": "reviewer", "verdict": "REQUEST_CHANGES", "blocking": true, "findings": []string{"missing guard"}, "summary": "needs fix"},
+			},
+			fyrCase:      `  gate) printf '{"ok":true,"findings":[]}\n' ;;`,
+			wantStatus:   "ESCALATE",
+			wantHaltCode: "MAX_ROUNDS",
+		},
+		{
+			name: "audit security repeating BLOCKED hits stuck loop",
+			args: map[string]any{"cross_family": false, "max_rounds": 2, "run_security": true, "worker_model": "gemini-4-neon-high"},
+			rawMocks: map[string]any{
+				"builder:slice-a": []any{
+					builderDone,
+					map[string]any{"status": "DONE", "branch": "work/slice-a", "commit": "222bbbb", "files_changed": []string{"internal/alpha/a.go"}, "verify_ok": true},
+				},
+				"security": map[string]any{"role": "security", "verdict": "BLOCKED", "blocking": true, "findings": []string{"same sec finding"}, "summary": "blocked"},
+			},
+			fyrCase:      `  gate) printf '{"ok":true,"findings":[]}\n' ;;`,
+			wantStatus:   "ESCALATE",
+			wantHaltCode: "STUCK_LOOP",
+		},
+		{
+			name: "audit verifier exception hits max_rounds",
+			args: map[string]any{"cross_family": false, "max_rounds": 1, "run_verifier": true, "worker_model": "gemini-4-neon-high"},
+			rawMocks: map[string]any{
+				"builder:slice-a": builderDone,
+				"verifier":        map[string]any{"__raise__": "verifier runtime crash"},
+			},
+			fyrCase:      `  gate) printf '{"ok":true,"findings":[]}\n' ;;`,
+			wantStatus:   "ESCALATE",
+			wantHaltCode: "MAX_ROUNDS",
+		},
+		{
+			name: "builder verify_ok false hits max_rounds",
+			args: map[string]any{"cross_family": false, "max_rounds": 1, "worker_model": "gemini-4-neon-high"},
+			rawMocks: map[string]any{
+				"builder:slice-a": map[string]any{"status": "DONE", "branch": "work/slice-a", "commit": "111aaaa", "files_changed": []string{"internal/alpha/a.go"}, "verify_ok": false, "summary": "unit tests failed"},
+			},
+			wantStatus:   "ESCALATE",
+			wantHaltCode: "MAX_ROUNDS",
+		},
+		{
+			name: "wave land fail emits LAND_FAIL in row and stdout",
+			args: map[string]any{
+				"cross_family": false, "wave_land": true, "worker_model": "gemini-4-neon-high",
+				"slices": []map[string]any{
+					{"id": "slice-a", "goal": "Add alpha", "files": []string{"internal/alpha/*.go"}, "branch": "work/slice-a"},
+					{"id": "slice-b", "goal": "Add beta", "files": []string{"internal/beta/*.go"}, "branch": "work/slice-b"},
+				},
+			},
+			rawMocks: map[string]any{
+				"builder:slice-a": builderDone,
+				"builder:slice-b": map[string]any{"status": "DONE", "branch": "work/slice-b", "commit": "222bbbb", "files_changed": []string{"internal/beta/b.go"}, "verify_ok": true},
+			},
+			fyrCase: `  gate) printf '{"ok":true,"findings":[]}\n' ;;
+  land) printf '{"ok":false,"bisectedBranch":"work/slice-b","detail":"wave verify failed"}\n'; exit 1 ;;`,
+			wantStatus:   "ESCALATE",
+			wantHaltCode: "LAND_FAIL",
+		},
+		{
+			name: "wave land final verify fail emits VERIFY_FAIL in row and stdout",
+			args: map[string]any{
+				"cross_family": false, "wave_land": true, "worker_model": "gemini-4-neon-high",
+				"slices": []map[string]any{
+					{"id": "slice-a", "goal": "Add alpha", "files": []string{"internal/alpha/*.go"}, "branch": "work/slice-a"},
+					{"id": "slice-b", "goal": "Add beta", "files": []string{"internal/beta/*.go"}, "branch": "work/slice-b"},
+				},
+			},
+			rawMocks: map[string]any{
+				"builder:slice-a": builderDone,
+				"builder:slice-b": map[string]any{"status": "DONE", "branch": "work/slice-b", "commit": "222bbbb", "files_changed": []string{"internal/beta/b.go"}, "verify_ok": true},
+			},
+			fyrCase: `  gate) printf '{"ok":true,"findings":[]}\n' ;;
+  land) printf '{"ok":true,"landCommit":"deadbeef","finalVerify":{"ok":false,"detail":"post-wave verify failed"}}\n' ;;`,
+			wantStatus:   "ESCALATE",
+			wantHaltCode: "VERIFY_FAIL",
+		},
+		{
+			name: "sequential land fail emits LAND_FAIL in row and stdout",
+			args: map[string]any{"cross_family": false, "wave_land": false, "worker_model": "gemini-4-neon-high"},
+			rawMocks: map[string]any{
+				"builder:slice-a": builderDone,
+			},
+			fyrCase: `  gate) printf '{"ok":true,"findings":[]}\n' ;;
+  land) printf '{"ok":false,"detail":"rebase conflict"}\n'; exit 1 ;;`,
+			wantStatus:   "ESCALATE",
+			wantHaltCode: "LAND_FAIL",
+		},
+		{
+			name: "sequential verify fail emits VERIFY_FAIL in row and stdout",
+			args: map[string]any{"cross_family": false, "wave_land": false, "worker_model": "gemini-4-neon-high"},
+			rawMocks: map[string]any{
+				"builder:slice-a": builderDone,
+			},
+			fyrCase: `  gate) printf '{"ok":true,"findings":[]}\n' ;;
+  land) printf '{"ok":true,"branch":"%s","landCommit":"deadbeef"}\n' "$2" ;;
+  verify) printf '{"ok":false,"detail":"go test failed"}\n'; exit 1 ;;`,
+			wantStatus:   "ESCALATE",
+			wantHaltCode: "VERIFY_FAIL",
+		},
+	}
+
+	for _, tc := range e2eCases {
+		t.Run(tc.name, func(t *testing.T) {
+			res, row := runPhaseHaltCase(t, tc)
+			if row["status"] != "ESCALATE" || row["halt_code"] != tc.wantHaltCode {
+				t.Fatalf("%s: recorded row status=%v halt_code=%v, want ESCALATE/%q", tc.name, row["status"], row["halt_code"], tc.wantHaltCode)
+			}
+			escs, _ := res.Output["escalations"].([]any)
+			if len(escs) == 0 {
+				t.Fatalf("%s: expected non-empty escalations on ESCALATE", tc.name)
+			}
+			for i, rawEsc := range escs {
+				em, _ := rawEsc.(map[string]any)
+				if hc, _ := em["halt_code"].(string); strings.TrimSpace(hc) == "" {
+					t.Fatalf("%s: escalations[%d] missing non-empty halt_code: %+v", tc.name, i, em)
+				}
+			}
+			for i, rawSlice := range res.Output["slices"].([]any) {
+				sm, _ := rawSlice.(map[string]any)
+				if sm["status"] == "ESCALATE" {
+					if hc, _ := sm["halt_code"].(string); strings.TrimSpace(hc) == "" {
+						t.Fatalf("%s: slices[%d] ESCALATE missing non-empty halt_code: %+v", tc.name, i, sm)
+					}
+				}
+			}
+		})
+	}
+
+	t.Run("preflight exec_cli disabled without mocks emits EXEC_CLI_DISABLED on stdout and escalations", func(t *testing.T) {
+		res := runWorkflowScript(t, "workflows/phase_loop.py", map[string]any{
+			"plan_id": "PLAN-2b", "phase_name": "Wave 2B",
+			"slices": []map[string]any{{"id": "s1", "goal": "g1", "files": []string{"internal/a/*.go"}}},
+		})
+		if res.Output["status"] != "ESCALATE" || res.Output["halt_code"] != "EXEC_CLI_DISABLED" {
+			t.Fatalf("expected ESCALATE/EXEC_CLI_DISABLED, got %+v", res.Output)
+		}
+		escs, _ := res.Output["escalations"].([]any)
+		if len(escs) != 1 || escs[0].(map[string]any)["halt_code"] != "EXEC_CLI_DISABLED" {
+			t.Fatalf("expected escalations[0].halt_code=EXEC_CLI_DISABLED, got %+v", escs)
+		}
+	})
+
+	t.Run("invalid branch ref emits INVALID_BRANCH on stdout, slice, and escalations without CLI calls", func(t *testing.T) {
+		res := runWorkflowScriptWithOpts(t, "workflows/phase_loop.py", map[string]any{
+			"plan_id": "PLAN-2b", "phase_name": "Wave 2B",
+			"slices": []map[string]any{{"id": "slice-a", "goal": "g1", "files": []string{"internal/a/*.go"}, "branch": "work/slice-a"}},
+		}, workflowExecOpts{
+			rawMocks: map[string]any{
+				"builder:slice-a": map[string]any{"status": "DONE", "branch": "../escape", "commit": "111aaaa", "files_changed": []string{"internal/a/a.go"}, "verify_ok": true},
+			},
+		})
+		if res.Output["status"] != "ESCALATE" || res.Output["halt_code"] != "INVALID_BRANCH" {
+			t.Fatalf("expected ESCALATE/INVALID_BRANCH, got %+v", res.Output)
+		}
+		s0 := res.Output["slices"].([]any)[0].(map[string]any)
+		e0 := res.Output["escalations"].([]any)[0].(map[string]any)
+		if s0["halt_code"] != "INVALID_BRANCH" || e0["halt_code"] != "INVALID_BRANCH" {
+			t.Fatalf("expected slice/escalation halt_code=INVALID_BRANCH, got slice=%+v esc=%+v", s0, e0)
+		}
+	})
+
+	t.Run("phase_loop.py has zero secret-assignment needle matches", func(t *testing.T) {
+		badShape := strings.Join([]string{`"verdict": overall_status, "pas`, `sed": ok_n,`}, "")
+		if cls, hit := redact.FirstNeedle(badShape); !hit || cls != "secret assignment" {
+			t.Fatalf("FirstNeedle(badShape) = (%q, %v), want (\"secret assignment\", true)", cls, hit)
+		}
+		badTestShape := strings.Join([]string{"row_", "pass", " = phase_row(cfg)"}, "")
+		if cls, hit := redact.FirstNeedle(badTestShape); !hit || cls != "secret assignment" {
+			t.Fatalf("FirstNeedle(badTestShape) = (%q, %v), want (\"secret assignment\", true)", cls, hit)
+		}
+		raw, err := os.ReadFile("workflows/phase_loop.py")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, line := range strings.Split(string(raw), "\n") {
+			if cls, hit := redact.FirstNeedle(line); hit {
+				t.Errorf("workflows/phase_loop.py:%d matched redact needle %q", i+1, cls)
+			}
+		}
+		rawTest, err := os.ReadFile("workflows_phase_loop_test.go")
+		if err != nil {
+			t.Fatal(err)
+		}
+		lines := strings.Split(string(rawTest), "\n")
+		inFn := false
+		for i, line := range lines {
+			if strings.HasPrefix(line, "func TestWorkflowScriptsPhaseLoopZeroUncodedEscalateHaltCodes(") {
+				inFn = true
+			}
+			if !inFn {
+				continue
+			}
+			if cls, hit := redact.FirstNeedle(line); hit {
+				t.Errorf("workflows_phase_loop_test.go:%d matched redact needle %q", i+1, cls)
+			}
 		}
 	})
 }
