@@ -6,6 +6,7 @@
 ## Auto / Proposals
 
 <!-- fyr:auto-proposals:start -->
+- 2027-01-01 · [harness/procedure] Check Unicode C1/BiDi runes and redact decoder errors on untrusted Go inputs (`PROPOSAL-2027-01-01-0304-dream-harness-check-unicode-c1-bidi-runes-and-re`)
 - 2027-01-01 · [project/proposal] Version-invalidate cached SessionDigests and tighten Request and Errors… (`PROPOSAL-2027-01-01-0119-auto-project-version-invalidate-cached-sessiondi`)
 - 2027-01-01 · [project/proposal] Suppress 1-line fyr dream skill-rating summary proposals lacking concrete edit… (`PROPOSAL-2027-01-01-0119-auto-project-suppress-1-line-fyr-dream-skill-rat`)
 - 2027-01-01 · [project/proposal] Record recursive sensitive-map redaction and verification-suffix comment… (`PROPOSAL-2027-01-01-0119-auto-project-record-recursive-sensitive-map-reda`)
