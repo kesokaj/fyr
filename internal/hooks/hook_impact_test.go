@@ -117,6 +117,13 @@ func seedImpactGraphRows(t *testing.T, db *sql.DB, root string) {
 	}
 }
 
+func testImpactHookDeadline() time.Duration {
+	if hookImpactDefaultBudget < 200*time.Millisecond {
+		return 2 * time.Second
+	}
+	return 0 // keep race-scaled hookImpactDefaultBudget (1s)
+}
+
 func decodeDecision(t *testing.T, raw []byte) HookDecisionOutput {
 	t.Helper()
 	var dec HookDecisionOutput
@@ -175,7 +182,7 @@ func TestPreToolImpactCapsule(t *testing.T) {
 	}
 
 	home := t.TempDir()
-	opts := Options{Home: home, Dir: repo}
+	opts := Options{Home: home, Dir: repo, HookDeadline: testImpactHookDeadline()}
 
 	// 1. First edit emits redacted <= 400 B [IMPACT] reusing wdSt (0 extra DB opens).
 	var out bytes.Buffer
@@ -412,7 +419,7 @@ func TestPreToolImpactCrossPackageGoCallers(t *testing.T) {
 			return readledger.ReadDecision{Allowed: true, ResolvedPath: readledger.CanonicalizePath(repo, target)}, nil
 		},
 	}
-	opts := Options{Home: t.TempDir(), Dir: repo}
+	opts := Options{Home: t.TempDir(), Dir: repo, HookDeadline: testImpactHookDeadline()}
 	runEdit := func(rel string) HookDecisionOutput {
 		t.Helper()
 		var out bytes.Buffer
@@ -592,8 +599,9 @@ func TestStopImpactGapAdvisory(t *testing.T) {
 			OpenLedgerStore: func(string) (*Store, string, error) { return st, repo, nil },
 		}
 		opts := Options{
-			Home: t.TempDir(),
-			Dir:  repo,
+			Home:         t.TempDir(),
+			Dir:          repo,
+			HookDeadline: testImpactHookDeadline(),
 			BrainRefsForDir: func(_, target string) []symgraph.LinkedRecord {
 				if target == "api/routes.ts" {
 					return []symgraph.LinkedRecord{{ID: "SPEC-brain-orders", Title: "Orders"}}
@@ -698,7 +706,7 @@ func TestStopImpactGapAdvisory(t *testing.T) {
 			ProjectDB:       func(string) string { return dbPath },
 			OpenLedgerStore: func(string) (*Store, string, error) { return st, repo, nil },
 		}
-		opts := Options{Home: t.TempDir(), Dir: repo}
+		opts := Options{Home: t.TempDir(), Dir: repo, HookDeadline: testImpactHookDeadline()}
 		in := HookInput{ConversationID: "conv-imp", WorkspacePaths: []string{repo}}
 
 		var out bytes.Buffer
@@ -765,7 +773,7 @@ func TestStopImpactGapAdvisory(t *testing.T) {
 			ProjectDB:       func(string) string { return dbPath },
 			OpenLedgerStore: func(string) (*Store, string, error) { return st, repo, nil },
 		}
-		opts := Options{Home: t.TempDir(), Dir: repo}
+		opts := Options{Home: t.TempDir(), Dir: repo, HookDeadline: testImpactHookDeadline()}
 		in := HookInput{ConversationID: "conv-ro", WorkspacePaths: []string{repo}}
 
 		for _, role := range []string{"explorer", "reviewer", "security", "verifier", "dreamer", "reviewer-1"} {

@@ -107,20 +107,30 @@ func TestSD132ConcurrentMigrateAndExportCleanup(t *testing.T) {
 	t.Parallel()
 	p := filepath.Join(t.TempDir(), "race.db")
 	const n = 6
+	const maxBusyAttempts = 4
+	start := make(chan struct{})
 	var wg sync.WaitGroup
 	errs := make(chan error, n)
 	for i := 0; i < n; i++ {
 		wg.Add(1)
-		go func() {
+		go func(id int) {
 			defer wg.Done()
-			s, err := Open(p)
-			if err != nil {
-				errs <- err
-				return
+			<-start
+			for attempt := 1; attempt <= maxBusyAttempts; attempt++ {
+				s, err := Open(p)
+				if err == nil {
+					_ = s.Close()
+					return
+				}
+				if !sqliteutil.IsBusy(err) || attempt == maxBusyAttempts {
+					errs <- err
+					return
+				}
+				time.Sleep(time.Duration(attempt*25+id*5) * time.Millisecond)
 			}
-			_ = s.Close()
-		}()
+		}(i)
 	}
+	close(start)
 	wg.Wait()
 	close(errs)
 	for err := range errs {

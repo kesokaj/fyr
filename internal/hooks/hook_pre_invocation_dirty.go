@@ -258,7 +258,19 @@ func scanDirtyUntrackedEntries(ctx context.Context, d Deps, root string, fsRoot 
 	return dirty, labels, true
 }
 
+func canReconcileHookScopeView(d Deps) bool {
+	return d.GitView != nil && d.DiffCount != nil && d.ApplyView != nil
+}
+
 func reconcileHookScopeView(ctx context.Context, d Deps, root string, st *Store, existingFiles int) (*Scope, string, bool, error) {
+	if !canReconcileHookScopeView(d) {
+		return &Scope{St: st, Projects: []string{root}}, "", false, nil
+	}
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return nil, "", false, err
+		}
+	}
 	view, leftOut, err := d.GitView(root)
 	if err != nil {
 		return nil, "", false, err

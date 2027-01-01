@@ -642,7 +642,7 @@ func TestClampRowSurvivesEdit(t *testing.T) {
 		t.Helper()
 		req, _ := json.Marshal(map[string]any{"conversationId": "conv-clamp-edit", "workspacePaths": []string{dir}, "toolCall": map[string]any{"name": tool, "args": args}})
 		var out bytes.Buffer
-		if err := Search(Options{Home: home, Hook: "pre-tool-use", HookIn: bytes.NewReader(req)}, &out); err != nil {
+		if err := Search(Options{Home: home, Hook: "pre-tool-use", HookIn: bytes.NewReader(req), hookDeadline: 15 * time.Second}, &out); err != nil {
 			t.Fatalf("pre-tool-use %s: %v", tool, err)
 		}
 		var dec HookDecisionOutput

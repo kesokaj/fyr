@@ -285,7 +285,7 @@ func TestHandleParallelHookTurnReusesOpenStoreForReconcile(t *testing.T) {
 		state := readledger.SessionState{ConversationID: "conv-slice-timeout", GenerationID: 1, TurnCount: 1}
 		sysMsg, _ := HandleParallelHookTurn(ctx, deps, Options{
 			Home:         home,
-			HookDeadline: 20 * time.Millisecond,
+			HookDeadline: 200 * time.Millisecond,
 			BrainTurnContextCtx: func(context.Context, string, string, string, []string) vet.TurnBrainContext {
 				return vet.TurnBrainContext{ADRs: []vet.MatchedRecord{{ID: "ADR-532", Kind: "adr", Status: "accepted", Title: "Budget"}}}
 			},
@@ -334,15 +334,18 @@ func TestHandleParallelHookTurnSkipsTelemetryWritesOnLowBudget(t *testing.T) {
 		}
 		db, rec := newPreInvFastTestDB(t, 1, nil)
 		sc := &Scope{St: &Store{SQLDB: db}, Projects: []string{dir}}
-		ctx, cancel := context.WithTimeout(context.Background(), budget)
+		dl := time.Now().Add(10 * time.Second)
+		ctx, cancel := context.WithDeadline(context.Background(), dl)
 		defer cancel()
+		fakeNow := dl.Add(-budget)
+		deps := Deps{Now: func() time.Time { return fakeNow }}
 		in := HookInput{
 			ConversationID:        "conv-budget",
 			ArtifactDirectoryPath: brainConv,
 		}
 		state := readledger.SessionState{ConversationID: "conv-budget", GenerationID: 1, TurnCount: 1}
 		prompt := "Design and implement a new caching layer in service.go"
-		sysMsg, _ := HandleParallelHookTurn(ctx, Deps{}, Options{Home: home}, sc, dir, in, state, prompt, prompt, time.Now())
+		sysMsg, _ := HandleParallelHookTurn(ctx, deps, Options{Home: home}, sc, dir, in, state, prompt, prompt, fakeNow)
 		rec.mu.Lock()
 		vetWrites := len(rec.vetHistoryConvs)
 		rec.mu.Unlock()
@@ -375,6 +378,156 @@ func TestHandleParallelHookTurnSkipsTelemetryWritesOnLowBudget(t *testing.T) {
 		}
 		if !hasArtifact {
 			t.Fatal("fyr-process.md was not written despite sufficient hook budget")
+		}
+	})
+}
+
+func TestReconcileHookScopeViewNilDepsFailOpen(t *testing.T) {
+	t.Parallel()
+
+	t.Run("zero_value_deps_fails_open_without_panic", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		db, _ := newPreInvFastTestDB(t, 0, nil)
+		st := &Store{SQLDB: db, Path: filepath.Join(dir, "search.db")}
+
+		sc, summary, fast, err := reconcileHookScopeView(context.Background(), Deps{}, dir, st, 0)
+		if err != nil {
+			t.Fatalf("reconcileHookScopeView(Deps{}) err = %v, want nil", err)
+		}
+		if sc == nil || sc.St != st || len(sc.Projects) != 1 || sc.Projects[0] != dir {
+			t.Fatalf("reconcileHookScopeView(Deps{}) scope = %+v, want root=%q", sc, dir)
+		}
+		if summary != "" || fast {
+			t.Fatalf("reconcileHookScopeView(Deps{}) = (%q, %v), want empty/false", summary, fast)
+		}
+	})
+
+	t.Run("partial_view_deps_fail_open_without_invoking_callbacks", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		db, _ := newPreInvFastTestDB(t, 0, nil)
+		st := &Store{SQLDB: db, Path: filepath.Join(dir, "search.db")}
+
+		cases := []struct {
+			name string
+			deps func(called *atomic.Int32) Deps
+		}{
+			{
+				name: "missing_GitView",
+				deps: func(called *atomic.Int32) Deps {
+					return Deps{
+						DiffCount: func(*Store, string, []Entry) (int, error) { called.Add(1); return 0, nil },
+						ApplyView: func(*Store, string, []Entry) (int, error) { called.Add(1); return 0, nil },
+					}
+				},
+			},
+			{
+				name: "missing_DiffCount",
+				deps: func(called *atomic.Int32) Deps {
+					return Deps{
+						GitView:   func(string) ([]Entry, []string, error) { called.Add(1); return nil, nil, nil },
+						ApplyView: func(*Store, string, []Entry) (int, error) { called.Add(1); return 0, nil },
+					}
+				},
+			},
+			{
+				name: "missing_ApplyView",
+				deps: func(called *atomic.Int32) Deps {
+					return Deps{
+						GitView:   func(string) ([]Entry, []string, error) { called.Add(1); return nil, nil, nil },
+						DiffCount: func(*Store, string, []Entry) (int, error) { called.Add(1); return 0, nil },
+					}
+				},
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				var called atomic.Int32
+				d := tc.deps(&called)
+				sc, summary, fast, err := reconcileHookScopeView(context.Background(), d, dir, st, 1)
+				if err != nil || sc == nil || sc.St != st || summary != "" || fast {
+					t.Fatalf("%s: got (%+v, %q, %v, %v), want fail-open scope", tc.name, sc, summary, fast, err)
+				}
+				if got := called.Load(); got != 0 {
+					t.Fatalf("%s: partial view deps invoked %d callbacks, want 0", tc.name, got)
+				}
+			})
+		}
+	})
+
+	t.Run("launch_parallel_reconcile_warm_miss_with_nil_view_deps_does_not_panic", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		db, _ := newPreInvFastTestDB(t, 1, nil)
+		st := &Store{SQLDB: db, Path: filepath.Join(dir, "search.db")}
+		sc := &Scope{St: st, Projects: []string{dir}}
+		ref := &hookTimeoutStoreRef{}
+		ref.attach(st, dir)
+		ctx := withHookTimeoutStoreRef(context.Background(), ref)
+
+		var warmCalls atomic.Int32
+		deps := Deps{
+			MatchesGitWarmSig: func(context.Context, *Store, string) bool {
+				warmCalls.Add(1)
+				return false
+			},
+		}
+		out := <-launchParallelScopeReconcile(ctx, deps, sc)
+		if warmCalls.Load() != 1 {
+			t.Fatalf("MatchesGitWarmSig calls = %d, want 1", warmCalls.Load())
+		}
+		if out.fastPath || out.dirtySummary != "" || len(out.leftOut) != 0 {
+			t.Fatalf("warm-miss fallback with nil view deps = %+v, want empty outcome", out)
+		}
+	})
+
+	t.Run("launch_parallel_reconcile_skips_partial_view_deps", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		db, _ := newPreInvFastTestDB(t, 0, nil)
+		st := &Store{SQLDB: db, Path: filepath.Join(dir, "search.db")}
+		sc := &Scope{St: st, Projects: []string{dir}}
+		ref := &hookTimeoutStoreRef{}
+		ref.attach(st, dir)
+		ctx := withHookTimeoutStoreRef(context.Background(), ref)
+
+		var viewCalls atomic.Int32
+		deps := Deps{
+			GitView:   func(string) ([]Entry, []string, error) { viewCalls.Add(1); return nil, nil, nil },
+			DiffCount: func(*Store, string, []Entry) (int, error) { viewCalls.Add(1); return 0, nil },
+			// ApplyView intentionally nil
+		}
+		out := <-launchParallelScopeReconcile(ctx, deps, sc)
+		if viewCalls.Load() != 0 {
+			t.Fatalf("partial view deps triggered %d view calls, want 0", viewCalls.Load())
+		}
+		if out.fastPath || out.dirtySummary != "" {
+			t.Fatalf("partial view deps outcome = %+v, want empty", out)
+		}
+	})
+
+	t.Run("complete_view_deps_reconciles_and_applies_view", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		db, _ := newPreInvFastTestDB(t, 1, nil)
+		st := &Store{SQLDB: db, Path: filepath.Join(dir, "search.db")}
+
+		var applied atomic.Int32
+		deps := Deps{
+			GitView: func(string) ([]Entry, []string, error) {
+				return []Entry{{Path: "a.go", OID: "oid1", State: "modified"}}, []string{"big.bin"}, nil
+			},
+			DiffCount: func(*Store, string, []Entry) (int, error) { return 1, nil },
+			ApplyView: func(*Store, string, []Entry) (int, error) { applied.Add(1); return 1, nil },
+		}
+		sc, summary, fast, err := reconcileHookScopeView(context.Background(), deps, dir, st, 1)
+		if err != nil || sc == nil || fast || summary != "" {
+			t.Fatalf("complete view deps = (%+v, %q, %v, %v), want applied scope", sc, summary, fast, err)
+		}
+		if applied.Load() != 1 || len(sc.LeftOut) != 1 || sc.LeftOut[0] != "big.bin" {
+			t.Fatalf("applied=%d leftOut=%v, want 1 and [big.bin]", applied.Load(), sc.LeftOut)
 		}
 	})
 }

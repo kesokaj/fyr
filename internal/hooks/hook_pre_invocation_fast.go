@@ -284,7 +284,7 @@ func finalizeParallelEnvelope(ctx context.Context, d Deps, o Options, pCat preIn
 	if ctx != nil && ctx.Err() != nil {
 		return "", ""
 	}
-	if skipWrites || !hasRemainingBudget(ctx, postParallelTelemetryMinBudget) {
+	if skipWrites || !hasRemainingBudgetAt(ctx, budgetNow(d, o), postParallelTelemetryMinBudget) {
 		sysMsg, banner := telemetry.BuildTurnEnvelopeWithMeta(&vetRes, slice, brainCtx, meta)
 		if vetRes.Gate == vet.GatePassThrough && !vetRes.Bypassed && !state.Compacted && len(sections) == 0 && len(vetRes.Conflicts) == 0 {
 			return "", ""
@@ -497,8 +497,8 @@ func finalizeParallelMetaWithCatalog(pCat preInvocationCatalog, sc *Scope, convI
 
 func launchParallelScopeReconcile(sliceCtx context.Context, d Deps, sc *Scope) chan parallelSliceOutcome {
 	ch := make(chan parallelSliceOutcome, 1)
-	hasReconcile := (d.GitView != nil && d.DiffCount != nil && d.ApplyView != nil) || d.MatchesGitWarmSig != nil || (d.MatchesGitIdxHeadSig != nil && d.ApplyDirtyPaths != nil)
-	if sc == nil || sc.St == nil || len(sc.Projects) == 0 || !hasReconcile || sliceCtx.Err() != nil {
+	hasReconcile := canReconcileHookScopeView(d) || d.MatchesGitWarmSig != nil || (d.MatchesGitIdxHeadSig != nil && d.ApplyDirtyPaths != nil)
+	if sc == nil || sc.St == nil || len(sc.Projects) == 0 || !hasReconcile || (sliceCtx != nil && sliceCtx.Err() != nil) {
 		ch <- parallelSliceOutcome{}
 		return ch
 	}
@@ -536,7 +536,21 @@ func reconcileParallelScopeSnapshot(sliceCtx context.Context, d Deps, root strin
 	return parallelSliceOutcome{dirtySummary: dirtySummary, fastPath: fast, leftOut: append([]string(nil), prepSc.LeftOut...)}
 }
 
+func budgetNow(d Deps, o Options) time.Time {
+	if d.Now != nil {
+		return d.Now()
+	}
+	if o.NowFunc != nil {
+		return o.NowFunc()
+	}
+	return time.Now()
+}
+
 func hasRemainingBudget(ctx context.Context, minRem time.Duration) bool {
+	return hasRemainingBudgetAt(ctx, time.Now(), minRem)
+}
+
+func hasRemainingBudgetAt(ctx context.Context, now time.Time, minRem time.Duration) bool {
 	if ctx == nil {
 		return true
 	}
@@ -544,5 +558,5 @@ func hasRemainingBudget(ctx context.Context, minRem time.Duration) bool {
 		return false
 	}
 	dl, ok := ctx.Deadline()
-	return !ok || time.Until(dl) >= minRem
+	return !ok || dl.Sub(now) >= minRem
 }
