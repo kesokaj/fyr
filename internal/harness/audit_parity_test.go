@@ -649,8 +649,8 @@ var (
 	sharedGuardRedactionFuncs = []string{
 		"_is_json_metric_number", "_is_numeric_token_metric_key", "_scan_quoted_value",
 		"_is_open_quote_pos", "_advance_quote_state", "_advance_cred_state", "_scan_to_line_or_quote_end",
-		"_trim_val_end", "_skip_closers", "_is_field_sep", "_is_clean_close_end", "_is_quoted_val_end", "_outer_quote_alt_end", "_scan_compound_end",
-		"_eval_cred_assign_match", "_find_cred_assign_spans", "_is_clean_auth_redacted", "_scan_auth_eq_followup", "_is_auth_hdr_done", "_is_json_auth_val_end", "_find_auth_spans",
+		"_trim_val_end", "_skip_closers", "_is_clean_close_end", "_is_quoted_val_end", "_outer_quote_alt_end", "_scan_compound_end",
+		"_eval_cred_assign_match", "_find_cred_assign_spans", "_is_clean_auth_redacted", "_scan_auth_eq_followup", "_is_auth_hdr_done", "_is_json_auth_val_end", "_find_cookie_spans", "_find_auth_spans",
 		"_is_kv_auth_secret", "_dequote_kv_forms", "_starts_red_after_quotes", "_kv_boundary_head", "_kv_safe_end", "_kv_in_hole", "_kv_cache_hit", "_kv_cache_put", "_scan_kv_bare_prefix", "_kv_outer_quote_alt_end", "_find_kv_auth_spans",
 		"_scan_bearer_followup", "_find_bearer_spans",
 		"_is_cli_flag_secret", "_find_cli_flag_secret_spans",
@@ -664,10 +664,8 @@ var (
 	}
 	sharedGuardRedactionConsts = []string{
 		"KEY_BLOCK_OPEN_RE", "KEY_BLOCK_CLOSE_RE", "SENSITIVE_KEY_RE",
-		"_CRED_ASSIGN_RE", "_AUTH_ASSIGN_RE", "_AUTH_SCHEMES", "_AUTH_SCHEME_RE",
+		"_CRED_ASSIGN_RE", "_AUTH_ASSIGN_RE", "_COOKIE_ASSIGN_RE", "_AUTH_SCHEMES", "_AUTH_SCHEME_RE",
 		"_KV_AUTH_RE", "_KV_SPLIT_RE", "_KV_EQ_SEG_RE", "_B64_SEG_SPLIT_RE", "_B64_AUTH8_RE", "_B64_AUTH16_RE", "_CRED_VAL16_RE", "_WS_CHARS",
-		"_CK_RED", "_CK_ITEM", "_CK_JSON_PAT", "_CK_EDQ_END", "_CK_EDQ_RED", "_CK_EDQ_ITEM", "_CK_EDQ_PAT",
-		"_CK_ESQ_END", "_CK_ESQ_RED", "_CK_ESQ_ITEM", "_CK_ESQ_PAT",
 		"_BEARER_RE", "_BEARER_TOK_RE", "_USER_CRED_VAL_RE",
 		"_BUILTIN_PAT_SPECS", "_CLI_FLAG_SPECS", "_PEM_CLOSE_CANDIDATE_RE",
 	}

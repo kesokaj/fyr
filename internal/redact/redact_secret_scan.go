@@ -32,19 +32,32 @@ func skipHSpaceHasColon(s string, k int) bool {
 	return k < len(s) && s[k] == ':'
 }
 
+func isFieldSepEscapedQuotedKey(s string, j, limit int, eq byte) bool {
+	for k := j + 2; k < limit && s[k] != '\n' && s[k] != '\r' && s[k] != eq; {
+		if s[k] != '\\' {
+			k++
+			continue
+		}
+		next, closed := stepEscapedQuoteEscape(s, k, eq)
+		if closed {
+			return skipHSpaceHasColon(s, next)
+		}
+		k = next
+	}
+	return false
+}
+
 func isFieldSepQuotedKey(s string, j int, inDQ, inSQ bool) bool {
 	n, limit := len(s), min(len(s), j+64)
-	if j+1 < n && s[j] == '\\' && ((inDQ && s[j+1] == '"') || (inSQ && s[j+1] == '\'')) {
-		eq := s[j+1]
-		for k := j + 2; k < limit && s[k] != '\n' && s[k] != '\r' && s[k] != eq; k++ {
-			if s[k] == '\\' && k+1 < n && s[k+1] == eq {
-				return skipHSpaceHasColon(s, k+2)
-			}
-		}
-		return false
+	if isEscapedFieldQuoteAt(s, j, inDQ, inSQ) {
+		return isFieldSepEscapedQuotedKey(s, j, limit, s[j+1])
 	}
 	q, k := s[j], j+1
 	for k < limit && s[k] != q && s[k] != '\n' && s[k] != '\r' {
+		if s[k] == '\\' && k+1 < n && s[k+1] != '\n' && s[k+1] != '\r' {
+			k += 2
+			continue
+		}
 		k++
 	}
 	return k < limit && s[k] == q && skipHSpaceHasColon(s, k+1)
@@ -101,29 +114,29 @@ func isFieldSepToken(s string, j int, inDQ, inSQ, inContainer bool) bool {
 	return false
 }
 
-func stepSepChain(s string, sepIdx int, inDQ, inSQ, afterCloser bool) (int, bool, bool, bool, bool) {
+func stepSepChain(s string, sepIdx int, inDQ, inSQ, afterCloser bool) (int, bool, bool, bool, bool, bool) {
 	j, n := sepIdx+1, len(s)
 	if j >= n || isASCIIWhite(s[j]) {
-		return j, inDQ, inSQ, true, true
+		return j, inDQ, inSQ, false, true, true
 	}
 	if s[j] == ',' || s[j] == ';' {
-		return j, inDQ, inSQ, true, false
+		return j, inDQ, inSQ, false, true, false
 	}
 	inContainer := false
-	if afterCloser {
+	if afterCloser && !strings.HasPrefix(s[j:], "[REDACTED]") {
 		j, inContainer = stepContainerOpen(s, j)
 		if j >= n || s[j] == '\n' || s[j] == '\r' {
-			return j, inDQ, inSQ, true, true
+			return j, inDQ, inSQ, false, true, true
 		}
 	}
 	if strings.HasPrefix(s[j:], "[REDACTED]") {
-		idx, dq, sq, _ := stepOuterQuoteAt(s, j+len("[REDACTED]"), inDQ, inSQ)
-		return idx, dq, sq, false, false
+		idx, dq, sq, stepped := stepOuterQuoteAt(s, j+len("[REDACTED]"), inDQ, inSQ)
+		return idx, dq, sq, afterCloser && !inContainer && !stepped, false, false
 	}
 	if isClosingDelim(s[j]) {
-		return j, inDQ, inSQ, false, false
+		return j, inDQ, inSQ, false, false, false
 	}
-	return j, inDQ, inSQ, true, isFieldSepToken(s, j, inDQ, inSQ, inContainer)
+	return j, inDQ, inSQ, false, true, isFieldSepToken(s, j, inDQ, inSQ, inContainer)
 }
 
 func stepCloserPrefix(s string, idx int, inDQ, inSQ bool) (int, bool, bool, bool, bool, bool) {
@@ -140,7 +153,7 @@ func stepCloserPrefix(s string, idx int, inDQ, inSQ bool) (int, bool, bool, bool
 }
 
 func isCleanCloseEnd(s string, idx int, inDQ, inSQ bool) bool {
-	n := len(s)
+	n, carryCloser := len(s), false
 	for {
 		if idx >= n || isASCIIWhite(s[idx]) {
 			return true
@@ -151,13 +164,18 @@ func isCleanCloseEnd(s string, idx int, inDQ, inSQ bool) bool {
 			return true
 		}
 		if stepped {
+			carryCloser = false
 			continue
 		}
+		if !afterCloser {
+			afterCloser = carryCloser
+		}
+		carryCloser = false
 		if s[idx] != ',' && s[idx] != ';' {
 			return false
 		}
 		var ok bool
-		idx, inDQ, inSQ, done, ok = stepSepChain(s, idx, inDQ, inSQ, afterCloser)
+		idx, inDQ, inSQ, carryCloser, done, ok = stepSepChain(s, idx, inDQ, inSQ, afterCloser)
 		if done {
 			return ok
 		}

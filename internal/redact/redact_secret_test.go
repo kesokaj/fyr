@@ -80,6 +80,11 @@ func TestRedactEmptyQuoteSuffixSmuggling(t *testing.T) {
 		{"redacted_chain2_outer_quote_tail", j(`msg="pa`, `ssword="",[REDACTED],[REDACTED]"SyntheticSecret99`), "SyntheticSecret99"},
 		{"redacted_array_chain3_glued_tail", j(`[{"pa`, `ssword":"",[REDACTED]},{[REDACTED]},{[REDACTED]},[REDACTED]SyntheticSecret99]`), "SyntheticSecret99"},
 		{"redacted_array_chain3_brace_tail", j(`[{"pa`, `ssword":"",[REDACTED]},{[REDACTED]},{[REDACTED]},{[REDACTED]}SyntheticSecret99]`), "SyntheticSecret99"},
+		// Round 6 #4 & #10: },[REDACTED] smuggling and quoted-next-key escape parsing.
+		{"redacted_closer_comma_glued_tail", j(`[{"pa`, `ssword":""},[REDACTED]SyntheticSecret99]`), "SyntheticSecret99"},
+		{"redacted_closer_comma_bare_tail", j(`[{"pa`, `ssword":""},[REDACTED],SyntheticSecret99]`), "SyntheticSecret99"},
+		{"quoted_next_key_escaped_bs_smug", j(`msg="pa`, `ssword="",\"LiveSec999\\":1`), "LiveSec999"},
+		{"quoted_next_key_unescaped_quote_smug", j("pa", `ssword="","LiveSec999\":1`), "LiveSec999"},
 	}
 	for _, tc := range leaks {
 		t.Run(tc.name, func(t *testing.T) {
@@ -123,6 +128,11 @@ func TestRedactEmptyQuoteSuffixSmuggling(t *testing.T) {
 		{"json_compact_array_redacted_2item", j(`[{"pa`, `ssword":"",[REDACTED]},{"ok":1}]`)},
 		{"json_compact_array_redacted_3item", j(`[{"pa`, `ssword":"",[REDACTED]},{[REDACTED]},{[REDACTED]},{"ok":1}]`)},
 		{"empty_quote_redacted_chain3_clean", j("pa", `ssword="",[REDACTED],[REDACTED],[REDACTED]`)},
+		// Round 6 #4 & #10: },[REDACTED] idempotency & valid escaped-backslash quoted next key.
+		{"json_closer_comma_redacted_array", j(`[{"pa`, `ssword":""},[REDACTED]]`)},
+		{"json_closer_comma_redacted_trailing", j(`{"pa`, `ssword":""},[REDACTED]`)},
+		{"json_closer_comma_redacted_next_obj", j(`[{"pa`, `ssword":""},[REDACTED],{"ok":1}]`)},
+		{"json_escaped_bs_next_key_clean", j(`{"msg": "{\"pa`, `ssword\":\"\",\"k\\\\\":\"v\"}"}`)},
 	}
 	for _, tc := range benign {
 		t.Run(tc.name, func(t *testing.T) {

@@ -9,6 +9,7 @@ _WORD_BOUNDARY = r"(?:(?<![A-Za-z0-9_])|(?<=\\n)|(?<=\\r)|(?<=\\t))"
 _JSON_FLOAT_RE = re.compile(r"^-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?\Z")
 _BENIGN_BARE_LITERALS = frozenset({"true", "false", "null", "none"})
 _AUTH_ASSIGN_RE = re.compile(r"(?i)" + _WORD_BOUNDARY + r"(?P<qopen>\\?[\"'])?(?P<key>auth" + r"orization)(?P<qclose>\\?[\"'])?[ \t]*(?P<sep>[:=])[ \t]*")
+_COOKIE_ASSIGN_RE = re.compile(r"(?i)(?P<qopen>\\?[\"'])?(?P<key>(?:set-)?cook" + r"ie)(?P<qclose>\\?[\"'])?[ \t]*:[ \t]*")
 _AUTH_SCHEMES = frozenset({"bear" + "er", "basic", "tok" + "en", "digest", "ntlm", "oauth", "aws4-hmac-sha256"})
 _AUTH_SCHEME_RE = re.compile(r"^[A-Za-z0-9._\-]{1,64}\Z")
 _WS_CHARS = frozenset(" \t\n\f\r")
@@ -87,13 +88,13 @@ def _advance_quote_state(s, pos, target, in_dq, in_sq):
     return _advance_cred_state(s, pos, target, in_dq, in_sq, 0, 0, 0)[:3]
 
 
-def _scan_to_line_or_quote_end(s, start, in_dq, in_sq):
+def _scan_to_line_or_quote_end(s, start, in_dq, in_sq, strict_ws=False):
     end, n = start, len(s)
     while end < n and s[end] not in ("\n", "\r"):
         if s[end] == "\\" and end + 1 < n and s[end + 1] not in ("\n", "\r"):
             end += 2
             continue
-        if ((s[end] == '"' and in_dq) or (s[end] == "'" and in_sq)) and _is_clean_close_end(s, end + 1, False if s[end] == '"' else in_dq, False if s[end] == "'" else in_sq, True):
+        if ((s[end] == '"' and in_dq) or (s[end] == "'" and in_sq)) and _is_clean_close_end(s, end + 1, False if s[end] == '"' else in_dq, False if s[end] == "'" else in_sq, not strict_ws, strict_ws):
             break
         end += 1
     return end
@@ -125,32 +126,47 @@ def _skip_closers(s, k):
     return k
 
 
-def _is_field_sep(s, i, in_dq=False, in_sq=False, allow_arr_elem=False):
-    return _is_clean_close_end(s, i, in_dq, in_sq, allow_arr_elem)
-
-
-def _is_clean_close_end(s, idx, in_dq, in_sq, allow_arr_elem=False):
-    n = len(s)
+def _is_clean_close_end(s, idx, in_dq, in_sq, allow_arr_elem=False, strict_ws=False):
+    n, carry_closer, in_arr_chain, arr_steps = len(s), False, False, 0
     while True:
-        if idx >= n or s[idx] in _WS_CHARS:
+        if strict_ws or in_arr_chain:
+            while idx < n and s[idx] in (" ", "\t"):
+                idx += 1
+            if not in_arr_chain and (idx >= n or s[idx] in ("\n", "\r", "\f")):
+                return True
+        elif idx >= n or s[idx] in _WS_CHARS:
+            return True
+        if not in_arr_chain and not strict_ws and (in_dq or in_sq) and s[idx:idx + 2] in ("\\n", "\\r"):
             return True
         after_closer = False
-        if s[idx] in (")", "]", "}"):
-            idx, after_closer, allow_arr_elem = _skip_closers(s, idx), True, False
-            if idx >= n or s[idx] in _WS_CHARS:
+        if not in_arr_chain and idx < n and s[idx] in (")", "]", "}"):
+            idx, after_closer, allow_arr_elem, carry_closer = _skip_closers(s, idx), True, False, False
+            if idx >= n or s[idx] in _WS_CHARS or ((in_dq or in_sq) and s[idx:idx + 2] in ("\\n", "\\r", "\\t")):
                 return True
             if (s[idx] == '"' and in_dq) or (s[idx] == "'" and in_sq):
-                in_dq, in_sq, idx, allow_arr_elem = in_dq and s[idx] != '"', in_sq and s[idx] != "'", idx + 1, True
+                in_dq, in_sq, idx, allow_arr_elem = in_dq and s[idx] != '"', in_sq and s[idx] != "'", idx + 1, not strict_ws
+                if idx >= n or s[idx] in _WS_CHARS:
+                    return True
                 continue
-        if s[idx] not in (",", ";"):
+        if not after_closer:
+            after_closer = carry_closer
+        carry_closer = False
+        if idx >= n or (s[idx] != "," and (strict_ws or in_arr_chain or s[idx] != ";")):
             return False
         j = idx + 1
-        if j >= n or s[j] in _WS_CHARS:
+        if strict_ws or in_arr_chain:
+            while j < n and s[j] in (" ", "\t"):
+                j += 1
+            if not in_arr_chain and (j >= n or s[j] in ("\n", "\r", "\f") or ((in_dq or in_sq) and s[j:j + 2] in ("\\n", "\\r"))):
+                return True
+            if j >= n:
+                return False
+        elif j >= n or s[j] in _WS_CHARS or ((in_dq or in_sq) and s[j:j + 2] in ("\\n", "\\r")):
             return True
         if s[j] in (",", ";"):
             return False
         in_container = False
-        if after_closer and s[j] in ("{", "["):
+        if after_closer and not in_arr_chain and s[j] in ("{", "[") and not s.startswith("[REDACTED]", j):
             in_container = True
             j += 2 if (s[j] == "[" and j + 1 < n and s[j + 1] == "{") else 1
             while j < n and s[j] in (" ", "\t"):
@@ -158,40 +174,64 @@ def _is_clean_close_end(s, idx, in_dq, in_sq, allow_arr_elem=False):
             if j >= n or s[j] in ("\n", "\r"):
                 return True
         if s.startswith("[REDACTED]", j):
-            idx, allow_arr_elem = j + 10, False
-            if idx < n and ((s[idx] == '"' and in_dq) or (s[idx] == "'" and in_sq)):
-                in_dq, in_sq, idx, allow_arr_elem = in_dq and s[idx] != '"', in_sq and s[idx] != "'", idx + 1, True
+            idx = j + 10
+            stepped = idx < n and ((s[idx] == '"' and in_dq) or (s[idx] == "'" and in_sq))
+            if stepped:
+                in_dq, in_sq, idx = in_dq and s[idx] != '"', in_sq and s[idx] != "'", idx + 1
+                allow_arr_elem, carry_closer, in_arr_chain = not strict_ws, False, False
+                if idx >= n or s[idx] in _WS_CHARS:
+                    return True
+            else:
+                carry_closer = after_closer and not in_container
+                if not in_arr_chain:
+                    allow_arr_elem = allow_arr_elem and not after_closer and not in_container
             continue
-        if s[j] in (")", "]", "}"):
-            idx, allow_arr_elem = j, False
+        if not in_arr_chain and s[j] in (")", "]", "}"):
+            idx, allow_arr_elem, carry_closer = j, False, False
             continue
         limit = min(n, j + 64)
-        if s[j] in ('"', "'") or (in_dq and s[j:j + 2] == '\\"') or (in_sq and s[j:j + 2] == "\\'"):
+        if s[j] in ('"', "'") or (not in_arr_chain and ((in_dq and s[j:j + 2] == '\\"') or (in_sq and s[j:j + 2] == "\\'"))):
             esc = s[j] == "\\"
-            q, k = (s[j + 1], j + 2) if esc else (s[j], j + 1)
-            while k < limit and s[k] not in ("\n", "\r", q):
-                if esc and s[k] == "\\" and k + 1 < n and s[k + 1] == q:
-                    k += 2
-                    break
+            q, k, closed = (s[j + 1], j + 2, False) if esc else (s[j], j + 1, False)
+            while k < limit and s[k] not in ("\n", "\r"):
+                if esc:
+                    if s[k] == q:
+                        break
+                    if s[k] == "\\" and k + 1 < n:
+                        if s[k + 1] == q:
+                            k, closed = k + 2, True
+                            break
+                        if k + 3 < n and s[k + 1] == "\\" and s[k + 2] == "\\" and s[k + 3] in ("\\", q):
+                            k += 4
+                            continue
+                        if s[k + 1] not in ("\n", "\r"):
+                            k += 2
+                            continue
+                else:
+                    if s[k] == "\\" and k + 1 < n and s[k + 1] not in ("\n", "\r"):
+                        k += 2
+                        continue
+                    if s[k] == q:
+                        k, closed = k + 1, True
+                        break
                 k += 1
-            else:
-                if esc or k >= limit or s[k] != q:
-                    return False
-                k += 1
+            if not closed:
+                return False
             while k < n and s[k] in (" ", "\t"):
                 k += 1
             if k >= n:
                 return False
-            if s[k] == ":":
+            if not in_arr_chain and s[k] == ":":
                 return True
-            if allow_arr_elem and not esc and not in_container:
+            if (allow_arr_elem or in_arr_chain) and not esc and not in_container and not strict_ws:
                 if s[k] == "]":
-                    idx, allow_arr_elem = k, False
+                    idx, allow_arr_elem, in_arr_chain = k, False, False
                     continue
-                if s[k] == "," and k + 1 < n and s[k + 1] in ('"', "'", "[", "{", " ", "\t"):
-                    return True
+                if s[k] == "," and arr_steps < 16:
+                    idx, allow_arr_elem, in_arr_chain, arr_steps = k, True, True, arr_steps + 1
+                    continue
             return False
-        if not in_container and ((s[j].isascii() and s[j].isalpha()) or s[j] == "_"):
+        if not in_container and not strict_ws and not in_arr_chain and ((s[j].isascii() and s[j].isalpha()) or s[j] == "_"):
             k = j + 1
             while k < limit and ((s[k].isascii() and s[k].isalnum()) or s[k] in "_.-"):
                 k += 1
@@ -205,15 +245,49 @@ def _is_quoted_val_end(s, idx, val_q, in_dq, in_sq):
     return ((val_q != '"' and s[idx] == '"' and in_dq) or (val_q != "'" and s[idx] == "'" and in_sq)) and _is_clean_close_end(s, idx + 1, False if s[idx] == '"' else in_dq, False if s[idx] == "'" else in_sq, True)
 
 
-def _outer_quote_alt_end(s, orig_vs, orig_dq, orig_sq):
+def _outer_quote_alt_end(s, orig_vs, orig_dq, orig_sq, mode="cred", sep="", followup_fn=None):
     quoted, q_end = _scan_quoted_value(s, orig_vs, orig_dq, orig_sq)
     if q_end < 0 or quoted is None:
-        return -1
+        end = _scan_to_line_or_quote_end(s, orig_vs + 1, False, False)
+        raw_inner = s[orig_vs + 1:end].rstrip(" \t")
+        if mode == "auth":
+            return (orig_vs + 1 + len(raw_inner)) if not _is_clean_auth_redacted(raw_inner) else -1
+        inner = raw_inner.strip()
+        return end if (inner and inner != "[REDACTED]") else -1
     val_q = s[orig_vs]
-    if _is_quoted_val_end(s, q_end, val_q, orig_dq, orig_sq):
-        return -1
     c_dq, c_sq = orig_dq and val_q != '"', orig_sq and val_q != "'"
-    return _trim_val_end(s, q_end, _scan_compound_end(s, q_end, c_dq, c_sq, True), c_dq, c_sq)
+    if _is_quoted_val_end(s, q_end, val_q, orig_dq, orig_sq):
+        if mode == "cred":
+            return q_end if (quoted and quoted != "[REDACTED]") else -1
+        if mode == "auth":
+            if sep == "=":
+                qs = quoted.strip()
+                if _is_clean_auth_redacted(quoted) or (bool(_AUTH_SCHEME_RE.match(qs)) and qs.lower() not in _BENIGN_BARE_LITERALS):
+                    f_end, _ = _scan_auth_eq_followup(s, q_end, quoted, c_dq, c_sq)
+                    if f_end >= 0:
+                        return f_end
+            elif sep == ":" and not _is_auth_hdr_done(s, q_end, val_q, orig_dq, orig_sq):
+                end = _scan_to_line_or_quote_end(s, orig_vs + 1, False, False)
+                rest = s[orig_vs + 1:end].rstrip(" \t")
+                return (orig_vs + 1 + len(rest)) if not _is_clean_auth_redacted(rest) else -1
+            return q_end if not _is_clean_auth_redacted(quoted) else -1
+        qs = quoted.strip()
+        if qs and qs != "[REDACTED]":
+            return q_end
+        if followup_fn is not None:
+            hit, end_pos = followup_fn(s, q_end, c_dq, c_sq)
+            if hit:
+                return end_pos
+        return -1
+    if mode == "auth" and sep == ":":
+        end = _scan_to_line_or_quote_end(s, orig_vs + 1, False, False)
+        return orig_vs + 1 + len(s[orig_vs + 1:end].rstrip(" \t"))
+    comp_end = _trim_val_end(s, q_end, _scan_compound_end(s, q_end, c_dq, c_sq, True), c_dq, c_sq)
+    if mode == "auth" and sep == "=":
+        f_end, _ = _scan_auth_eq_followup(s, comp_end, quoted + s[q_end:comp_end], c_dq, c_sq)
+        if f_end >= 0:
+            return max(f_end, comp_end)
+    return comp_end
 
 
 def _scan_compound_end(s, start, in_dq, in_sq, from_quoted=False, split_kv=True, allow_metric_sep=False, untracked=None):
@@ -230,7 +304,7 @@ def _scan_compound_end(s, start, in_dq, in_sq, from_quoted=False, split_kv=True,
             if i > start and (i + 2 >= n or (s[i + 2] not in (" ", "\t", "\f") and _is_quoted_val_end(s, i + 2, "", in_dq, in_sq))):
                 break
             return _scan_to_line_or_quote_end(s, i, in_dq, in_sq)
-        if (in_dq or in_sq) and ch == "\\" and i + 1 < n and s[i + 1] in ("n", "r", "t"):
+        if (in_dq or in_sq) and ch == "\\" and i + 1 < n and s[i + 1] in ("n", "r"):
             break
         if ch == "\\" and i + 1 < n and s[i + 1] not in ("\n", "\r"):
             i += 2
@@ -239,7 +313,7 @@ def _scan_compound_end(s, start, in_dq, in_sq, from_quoted=False, split_kv=True,
             break
         if split_kv and not from_quoted and ch in (",", ";") and 0 < i - start <= 24:
             pref = s[start:i]
-            if (pref == "[REDACTED]" or pref.lower() in _BENIGN_BARE_LITERALS or (allow_metric_sep and _is_json_metric_number(pref))) and _is_field_sep(s, i, in_dq, in_sq):
+            if (pref == "[REDACTED]" or pref.lower() in _BENIGN_BARE_LITERALS or (allow_metric_sep and _is_json_metric_number(pref))) and _is_clean_close_end(s, i, in_dq, in_sq):
                 break
         if (ch == '"' and not in_dq) or (ch == "'" and not in_sq):
             _, qe = _scan_quoted_value(s, i, False, False)
@@ -285,9 +359,11 @@ def _scan_auth_eq_followup(s, q_end, quoted, in_dq, in_sq):
     allow_eq = qs_low in ("digest", "oauth", "aws4-hmac-sha256")
     if tok2.startswith("--") or (tok2.startswith("-") and len(tok2) <= 5 and tok2[1:].isalpha()) or not tok2_s or (not allow_eq and "=" in tok2_s):
         return -1, -1
+    if not (qs_low in _AUTH_SCHEMES or tok2.lower() in _AUTH_SCHEMES or len(tok2) >= 6 or tok2.startswith("[REDACTED]") or ":" in tok2):
+        return -1, -1
     eol = _scan_to_line_or_quote_end(s, ws, in_dq, in_sq)
     rest = s[ws:eol].rstrip(" \t")
-    if not _is_clean_auth_redacted(rest) and (qs_low in _AUTH_SCHEMES or tok2.lower() in _AUTH_SCHEMES or len(tok2) >= 6 or tok2.startswith("[REDACTED]") or ":" in tok2):
+    if not _is_clean_auth_redacted(rest):
         return ws + len(rest), eol
     return -1, -1
 
@@ -314,7 +390,76 @@ def _is_json_auth_val_end(s, pos, val_q, in_dq, in_sq):
     n = len(s)
     while pos < n and s[pos] in (" ", "\t"):
         pos += 1
-    return pos >= n or s[pos] in ("\n", "\r") or (s[pos] not in _WS_CHARS and _is_quoted_val_end(s, pos, val_q, in_dq, in_sq))
+    if pos >= n or s[pos] in ("\n", "\r"):
+        return True
+    if _is_clean_close_end(s, pos, in_dq, in_sq, False, True):
+        return True
+    if (val_q != '"' and s[pos] == '"' and in_dq) or (val_q != "'" and s[pos] == "'" and in_sq):
+        c_dq, c_sq = (False if s[pos] == '"' else in_dq), (False if s[pos] == "'" else in_sq)
+        return pos + 1 >= n or s[pos + 1] in _WS_CHARS or _is_clean_close_end(s, pos + 1, c_dq, c_sq, True, True)
+    return False
+
+
+def _find_cookie_spans(s):
+    if "cook" + "ie" not in s.lower():
+        return []
+    spans, off, n, qpos, in_dq, in_sq = [], 0, len(s), 0, False, False
+    while off < n and (m := _COOKIE_ASSIGN_RE.search(s, off)) is not None:
+        qpos, in_dq, in_sq = _advance_quote_state(s, qpos, m.end(), in_dq, in_sq)
+        qopen, qclose, val_start = m.group("qopen"), m.group("qclose"), m.end()
+        is_qkey = bool(qopen and qopen == qclose)
+        span_start = m.start("qopen") if is_qkey else m.start("key")
+        if val_start >= n or s[val_start] in ("\n", "\r"):
+            off = val_start + 1
+            continue
+        if (s[val_start] == '"' and in_dq) or (s[val_start] == "'" and in_sq):
+            c_dq, c_sq = False if s[val_start] == '"' else in_dq, False if s[val_start] == "'" else in_sq
+            if _is_clean_close_end(s, val_start + 1, c_dq, c_sq, True):
+                off = val_start + 1
+                continue
+        if is_qkey:
+            quoted, q_end = _scan_quoted_value(s, val_start, in_dq, in_sq)
+            if q_end >= 0 and quoted is not None:
+                val_q = s[val_start:val_start + 2] if s[val_start] == "\\" else s[val_start]
+                q_ok = (val_q == qopen) if qopen.startswith("\\") else (val_q in ('"', "'"))
+                if q_ok and _is_json_auth_val_end(s, q_end, val_q, in_dq, in_sq):
+                    if quoted not in ("", "[REDACTED]"):
+                        spans.append((span_start, q_end))
+                    off = q_end
+                    continue
+            else:
+                v_end = val_start + 10 if s.startswith("[REDACTED]", val_start) else (val_start + 4 if s[val_start:val_start + 4].lower() == "null" else -1)
+                if v_end > 0 and _is_json_auth_val_end(s, v_end, "", in_dq, in_sq):
+                    off = v_end
+                    continue
+            end = _scan_to_line_or_quote_end(s, val_start, in_dq, in_sq, True)
+            spans.append((span_start, end))
+            off = max(end, val_start + 1)
+            continue
+        v_end = -1
+        if s.startswith("[REDACTED]", val_start):
+            v_end = val_start + 10
+        elif s[val_start:val_start + 4].lower() == "null":
+            v_end = val_start + 4
+        elif s[val_start] in ('"', "'"):
+            quoted, q_end = _scan_quoted_value(s, val_start, False, False)
+            if q_end >= 0 and quoted in ("", "[REDACTED]"):
+                v_end = q_end
+        if v_end > 0:
+            k = v_end
+            while k < n and s[k] in (" ", "\t"):
+                k += 1
+            if k < n and s[k] == ";":
+                k += 1
+                while k < n and s[k] in (" ", "\t"):
+                    k += 1
+            if k >= n or s[k] in ("\n", "\r") or (((s[k] == '"' and in_dq) or (s[k] == "'" and in_sq)) and _is_clean_close_end(s, k + 1, False if s[k] == '"' else in_dq, False if s[k] == "'" else in_sq, True)):
+                off = k
+                continue
+        end = _scan_to_line_or_quote_end(s, val_start, in_dq, in_sq)
+        spans.append((span_start, end))
+        off = max(end, val_start + 1)
+    return spans
 
 
 def _find_auth_spans(s):
@@ -334,7 +479,7 @@ def _find_auth_spans(s):
             if _is_clean_close_end(s, val_start + 1, c_dq, c_sq, True):
                 off = val_start + 1
                 continue
-            alt_end = _outer_quote_alt_end(s, val_start, in_dq, in_sq)
+            alt_end = _outer_quote_alt_end(s, val_start, in_dq, in_sq, "auth", sep)
             val_start, in_dq, in_sq = val_start + 1, c_dq, c_sq
         is_qkey = bool(qopen and qopen == qclose)
         quoted, q_end = _scan_quoted_value(s, val_start, in_dq, in_sq)
@@ -354,14 +499,9 @@ def _find_auth_spans(s):
                         spans.append((span_start, end_pos))
                     off = end_pos
                     continue
-                if q_end < n and s[q_end] not in (" ", "\t"):
-                    c_dq, c_sq = in_dq and val_q != '"', in_sq and val_q != "'"
-                    off = max(_trim_val_end(s, q_end, _scan_compound_end(s, q_end, c_dq, c_sq, True), c_dq, c_sq), alt_end)
-                    spans.append((span_start, off))
-                    continue
             elif _is_quoted_val_end(s, q_end, val_q, in_dq, in_sq):
                 qs = quoted.strip()
-                if sep == "=" and not is_qkey and (_is_clean_auth_redacted(quoted) or (bool(_AUTH_SCHEME_RE.match(qs)) and qs.lower() not in _BENIGN_BARE_LITERALS)):
+                if sep == "=" and (_is_clean_auth_redacted(quoted) or (bool(_AUTH_SCHEME_RE.match(qs)) and qs.lower() not in _BENIGN_BARE_LITERALS)):
                     f_end, eol = _scan_auth_eq_followup(s, q_end, quoted, in_dq, in_sq)
                     if f_end >= 0:
                         end_pos = max(f_end, alt_end)
@@ -375,8 +515,11 @@ def _find_auth_spans(s):
                 continue
             else:
                 c_dq, c_sq = in_dq and val_q != '"', in_sq and val_q != "'"
-                off = max(_trim_val_end(s, q_end, _scan_compound_end(s, q_end, c_dq, c_sq, True), c_dq, c_sq), alt_end)
-                spans.append((span_start, off))
+                comp_end = _trim_val_end(s, q_end, _scan_compound_end(s, q_end, c_dq, c_sq, True), c_dq, c_sq)
+                f_end, eol = _scan_auth_eq_followup(s, comp_end, quoted + s[q_end:comp_end], c_dq, c_sq)
+                end_pos = max(f_end if f_end >= 0 else comp_end, alt_end)
+                spans.append((span_start, end_pos))
+                off = max(eol if f_end >= 0 else comp_end, end_pos)
                 continue
         if sep == ":":
             if alt_end <= 0 and is_qkey and s[val_start] not in ('"', "'") and s[val_start:val_start + 2] not in ('\\"', "\\'"):
@@ -385,7 +528,7 @@ def _find_auth_spans(s):
                 if (bv == "[REDACTED]" or bv.lower() in _BENIGN_BARE_LITERALS) and _is_json_auth_val_end(s, bare_end, "", in_dq, in_sq):
                     off = bare_end
                     continue
-            end = _scan_to_line_or_quote_end(s, val_start, in_dq, in_sq)
+            end = _scan_to_line_or_quote_end(s, val_start, in_dq, in_sq, is_qkey)
             v = s[val_start:end].rstrip(" \t")
             if alt_end > 0 or not _is_clean_auth_redacted(v):
                 end_pos = max(val_start + len(v), alt_end)
@@ -410,9 +553,16 @@ def _find_auth_spans(s):
             else:
                 off = eol
             continue
+        if ws > end and ws < n and s[ws] not in ("\n", "\r") and not closing_outer:
+            f_end, eol = _scan_auth_eq_followup(s, end, first_tok, in_dq, in_sq)
+            if f_end >= 0:
+                end_pos = max(f_end, alt_end)
+                spans.append((span_start, end_pos))
+                off = max(eol, end_pos)
+                continue
         bare_end = _trim_val_end(s, val_start, end, in_dq, in_sq)
         v = s[val_start:bare_end]
-        if (v and v != "[REDACTED]" and v.lower() not in _BENIGN_BARE_LITERALS) or alt_end > bare_end:
+        if (v and v != "[REDACTED]" and v.lower() not in _BENIGN_BARE_LITERALS) or alt_end > 0:
             span_end = max(bare_end, alt_end)
             spans.append((span_start, span_end))
             off = max(span_end, m.end())

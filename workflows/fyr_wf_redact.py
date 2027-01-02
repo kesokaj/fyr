@@ -25,13 +25,14 @@ _is_quoted_val_end = _unbound_dep("_is_quoted_val_end")
 _outer_quote_alt_end = _unbound_dep("_outer_quote_alt_end")
 _scan_compound_end = _unbound_dep("_scan_compound_end")
 _find_auth_spans = _unbound_dep("_find_auth_spans")
+_find_cookie_spans = _unbound_dep("_find_cookie_spans")
 _find_kv_auth_spans = _unbound_dep("_find_kv_auth_spans")
 
 
 def _bind_deps(pem_mod, scan_mod, kv_mod):
     global _find_pem_spans, _is_json_metric_number, _scan_quoted_value, _advance_quote_state
     global _advance_cred_state, _scan_to_line_or_quote_end, _trim_val_end, _is_clean_close_end
-    global _is_quoted_val_end, _outer_quote_alt_end, _scan_compound_end, _find_auth_spans, _find_kv_auth_spans
+    global _is_quoted_val_end, _outer_quote_alt_end, _scan_compound_end, _find_auth_spans, _find_cookie_spans, _find_kv_auth_spans
     _find_pem_spans = pem_mod._find_pem_spans
     _is_json_metric_number = scan_mod._is_json_metric_number
     _scan_quoted_value = scan_mod._scan_quoted_value
@@ -44,6 +45,7 @@ def _bind_deps(pem_mod, scan_mod, kv_mod):
     _outer_quote_alt_end = scan_mod._outer_quote_alt_end
     _scan_compound_end = scan_mod._scan_compound_end
     _find_auth_spans = scan_mod._find_auth_spans
+    _find_cookie_spans = scan_mod._find_cookie_spans
     _find_kv_auth_spans = kv_mod._find_kv_auth_spans
 
 
@@ -92,41 +94,10 @@ _TOK_PATS = (
     r"S" + r"G\.[A-Za-z0-9_\-]{16,}\.[A-Za-z0-9_\-]{16,}\b", r"hv" + r"[sbr]\.[A-Za-z0-9_\-]{20,}\b",
     r"[A-Za-z0-9]{6,}\.at" + r"lasv1\.[A-Za-z0-9_=\-]{13,}", r"ey" + r"J[A-Za-z0-9_\-]{8,}\.(?:[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]*|[A-Za-z0-9_\-]*\.[A-Za-z0-9_\-]{8,})",
 )
-_CK_RED = r"(?:,[ \t]*\[REDACTED\][ \t]*|[\]}]+[ \t]*,[ \t]*(?:\{[ \t]*\[REDACTED\]|\[(?:REDACTED\]|[ \t]*\[REDACTED\]))[ \t]*)*"
-_CK_ITEM = r"(?:(?:\"[^\"\r\n]+\"|'[^'\r\n]+')[ \t]*:)"
-_CK_JSON_PAT = (
-    r"(?:\"(?:set-)?cook" + r"ie\"|'(?:set-)?cook" + r"ie')[ \t]*:[ \t]*(?![ \t])(?!(?:\"(?:\[REDACTED\]|)\"|'(?:\[REDACTED\]|)'|null|\[REDACTED\])[ \t]*"
-    + _CK_RED
-    + r"(?:[\]}]+(?=$|\s|[\"'](?=$|\s|[,;)\]}])|,[ \t]*(?:$|[\r\n]|" + _CK_ITEM + r"|\{[ \t]*(?:\}|" + _CK_ITEM + r")|\[[ \t]*(?:\]|\{[ \t]*(?:\}|" + _CK_ITEM + r"))))"
-    + r"|,[ \t]*(?:$|[\r\n]|" + _CK_ITEM + r")|\r|\n|$))[^\r\n]+"
-)
-_CK_EDQ_END = r"(?:\"(?=$|\s|[,;)\]}])|\\[nrt])"
-_CK_EDQ_RED = _CK_RED
-_CK_EDQ_ITEM = r"(?:\\\"[^\"\\\r\n]+\\\"[ \t]*:)"
-_CK_EDQ_PAT = (
-    r"\\\"(?:set-)?cook" + r"ie\\\"[ \t]*:[ \t]*(?![ \t])(?!(?:\\\"(?:\[REDACTED\]|)\\\"|null|\[REDACTED\])[ \t]*"
-    + _CK_EDQ_RED
-    + r"(?:[\]}]+(?=$|\s|" + _CK_EDQ_END + r"|,[ \t]*(?:$|[\r\n]|" + _CK_EDQ_ITEM + r"|\{[ \t]*(?:\}|" + _CK_EDQ_ITEM + r")|\[[ \t]*(?:\]|\{[ \t]*(?:\}|" + _CK_EDQ_ITEM + r"))))"
-    + r"|,[ \t]*(?:$|[\r\n]|" + _CK_EDQ_ITEM + r")|" + _CK_EDQ_END + r"|\r|\n|$))(?:\\.|[^\"\\\r\n]|\"(?![\s,;)\]}]|$))+"
-)
-_CK_ESQ_END = r"(?:'(?=$|\s|[,;)\]}])|\\[nrt])"
-_CK_ESQ_RED = _CK_RED
-_CK_ESQ_ITEM = r"(?:\\'[^'\\\r\n]+\\'[ \t]*:)"
-_CK_ESQ_PAT = (
-    r"\\'(?:set-)?cook" + r"ie\\'[ \t]*:[ \t]*(?![ \t])(?!(?:\\'(?:\[REDACTED\]|)\\'|null|\[REDACTED\])[ \t]*"
-    + _CK_ESQ_RED
-    + r"(?:[\]}]+(?=$|\s|" + _CK_ESQ_END + r"|,[ \t]*(?:$|[\r\n]|" + _CK_ESQ_ITEM + r"|\{[ \t]*(?:\}|" + _CK_ESQ_ITEM + r")|\[[ \t]*(?:\]|\{[ \t]*(?:\}|" + _CK_ESQ_ITEM + r"))))"
-    + r"|,[ \t]*(?:$|[\r\n]|" + _CK_ESQ_ITEM + r")|" + _CK_ESQ_END + r"|\r|\n|$))(?:\\.|[^'\\\r\n]|'(?![\s,;)\]}]|$))+"
-)
-_COOKIE_RE = re.compile(
-    r"(?i)(?:" + _CK_JSON_PAT + r"|" + _CK_EDQ_PAT + r"|" + _CK_ESQ_PAT
-    + r"|(?:set-)?cook" + r"ie[ \t]*:[ \t]*(?![ \t])(?!(?:\"(?:\[REDACTED\]|)\"|'(?:\[REDACTED\]|)'|null|\[REDACTED\])[ \t]*;?[ \t]*(?:\r|\n|$))[^\r\n]+)"
-)
 _REDACT_PATTERNS = tuple(re.compile(_TOK_BOUNDARY + p) for p in _TOK_PATS) + (
     re.compile(r"(?i)(?:https?://)?disc" + r"ord(?:app)?\.com[:.]?[0-9]*/api(?:/v[0-9]+)?/web" + r"hooks/[^\s\"'<>]*"),
     re.compile(r"(?i)(?:https?://[^:\s\"'<>]*)?(?:web" + r"hook\.office\.com/|/web" + r"hookb2/)[^\s\"'<>]*"),
     re.compile(r"(?i)[?&]si" + r"g=[A-Za-z0-9%_\-]{16,}"),
-    _COOKIE_RE,
     re.compile(r"(?i)document\.cook" + r"ie[ \t]*=[ \t]*(?![ \t])(?!(?:\"(?:\[REDACTED\]|)\"|'(?:\[REDACTED\]|)'|`(?:\[REDACTED\]|)`|\[REDACTED\])[ \t]*(?:;|\r|\n|$))(?:\"(?:[^\"\\\r\n]|\\.)*(?:\"|\\?(?=[\r\n]|$))|'(?:[^'\\\r\n]|\\.)*(?:'|\\?(?=[\r\n]|$))|`(?:[^`\\\r\n]|\\.)*(?:`|\\?(?=[\r\n]|$))|[^\r\n;\"'`])+"),
     re.compile(_SCHEME_BOUNDARY + r"[A-Za-z][A-Za-z0-9+.\-]{0,31}:" + r"//[^/\s:@\"'<>]*:(?!\[REDACTED\]@)[^/\s@\"'<>]+@"),
     re.compile(_SCHEME_BOUNDARY + r"[A-Za-z][A-Za-z0-9+.\-]{0,31}:" + r"//(?!\[REDACTED\]@)[^/\s:@\"'<>]{16,}:?@"),
@@ -213,8 +184,9 @@ def _eval_cred_assign_match(s, m, in_dq=False, in_sq=False, p_depth=0, b_depth=0
     allow_metric = not flag and _is_numeric_token_metric_key(key)
     end = _scan_compound_end(s, val_start, in_dq, in_sq, False, True, allow_metric)
     bare_end = _trim_val_end(s, val_start, end, in_dq, in_sq)
-    if alt_end > bare_end:
-        return (span_start, alt_end), alt_end
+    if alt_end > 0:
+        end_pos = max(bare_end, alt_end)
+        return (span_start, end_pos), end_pos
     v = s[val_start:bare_end]
     if not v or v == "[REDACTED]" or v.lower() in _BENIGN_BARE_LITERALS or (flag and not sep and v.startswith("-") and not any(c in v for c in ('"', "'", " ", "\t"))):
         return None, sep_end
@@ -315,7 +287,7 @@ def _find_bearer_spans(s):
             if _is_clean_close_end(s, val_start + 1, c_dq, c_sq, True):
                 off = val_start + 1
                 continue
-            alt_end = _outer_quote_alt_end(s, val_start, in_dq, in_sq)
+            alt_end = _outer_quote_alt_end(s, val_start, in_dq, in_sq, "bearer", "", _scan_bearer_followup)
             val_start, in_dq, in_sq = val_start + 1, c_dq, c_sq
         if s[val_start] in ('"', "'") or s[val_start:val_start + 2] in ('\\"', "\\'"):
             quoted, q_end = _scan_quoted_value(s, val_start, in_dq, in_sq)
@@ -362,14 +334,15 @@ def _find_bearer_spans(s):
             continue
         end = _scan_compound_end(s, val_start, in_dq, in_sq, False)
         bare_end = _trim_val_end(s, val_start, end, in_dq, in_sq)
-        if alt_end > bare_end:
-            while alt_end - val_start >= 6 and s[alt_end - 6:alt_end].lower() == "bear" + "er":
-                hit, end_pos = _scan_bearer_followup(s, alt_end, in_dq, in_sq)
-                if not hit or end_pos <= alt_end:
+        if alt_end > 0:
+            end_pos = max(bare_end, alt_end)
+            while end_pos - val_start >= 6 and s[end_pos - 6:end_pos].lower() == "bear" + "er":
+                hit, nxt_end = _scan_bearer_followup(s, end_pos, in_dq, in_sq)
+                if not hit or nxt_end <= end_pos:
                     break
-                alt_end = end_pos
-            spans.append((span_start, alt_end))
-            off = alt_end
+                end_pos = nxt_end
+            spans.append((span_start, end_pos))
+            off = end_pos
             continue
         prose_end = bare_end - 1 if (bare_end > val_start and s[bare_end - 1] in ("`", ".", "!", "?") and (bare_end == end or s[bare_end] in (",", ";", ")", "]", "}", '"', "'"))) else bare_end
         v = s[val_start:prose_end]
@@ -500,7 +473,7 @@ def _is_sensitive_dict_entry(k, v):
 
 
 def _find_secret_spans(s, extra_patterns=(), include_pem=True):
-    spans = (_find_pem_spans(s) if include_pem else []) + _find_cred_assign_spans(s) + _find_auth_spans(s) + _find_kv_auth_spans(s) + _find_bearer_spans(s) + _find_cli_flag_secret_spans(s)
+    spans = (_find_pem_spans(s) if include_pem else []) + _find_cred_assign_spans(s) + _find_auth_spans(s) + _find_cookie_spans(s) + _find_kv_auth_spans(s) + _find_bearer_spans(s) + _find_cli_flag_secret_spans(s)
     for pat in (*_REDACT_PATTERNS, *extra_patterns):
         spans.extend((m.start(), m.end()) for m in pat.finditer(s) if m.start() < m.end())
     return spans

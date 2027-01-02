@@ -97,7 +97,7 @@ def _dequote_kv_forms(raw):
 def _starts_red_after_quotes(s, pos):
     n = len(s)
     while pos < n:
-        if s[pos] in (' ', '\t', '"', "'"):
+        if s[pos] in ('"', "'") or (s[pos].isspace() and s[pos] not in ("\n", "\r")):
             pos += 1
         elif s[pos:pos + 2] in ('\\"', "\\'"):
             pos += 2
@@ -120,9 +120,7 @@ def _kv_boundary_head(s, q_end, is_cred, kind):
             out.append(ch)
             k += 1
     head = "".join(out)
-    if kind == 2 and k < n and s[k] not in _WS_CHARS and any(c not in ",;)]}\"'\\" for c in s[k:min(n, k + 4)]):
-        return head + " x"
-    return head
+    return (head + " x") if kind == 2 else head
 
 
 def _kv_safe_end(s, scan_start, raw_end, kind):
@@ -136,23 +134,37 @@ def _kv_safe_end(s, scan_start, raw_end, kind):
             k -= 1
         else:
             break
+    found_sep = False
     while k >= scan_start:
+        if k > scan_start and s[k - 1] == "\\" and s[k] in ("n", "r", "t"):
+            k, found_sep = k - 2, True
+            break
         if s[k] in ('"', "'") or (s[k] == "\\" and k + 1 < raw_end and s[k + 1] in ('"', "'")):
             k -= 1
             continue
-        if _KV_SPLIT_RE.match(s[k]) or (k > scan_start and s[k - 1] == "\\" and s[k] in ("n", "r", "t")):
-            return k
+        if _KV_SPLIT_RE.match(s[k]):
+            k, found_sep = k - 1, True
+            break
         k -= 1
-    return scan_start
+    if not found_sep:
+        return scan_start
+    while k >= scan_start:
+        if k > scan_start and s[k - 1] == "\\" and s[k] in ("n", "r", "t"):
+            k -= 2
+        elif s[k] in ('"', "'") or (s[k] == "\\" and k + 1 < raw_end and s[k + 1] in ('"', "'")) or _KV_SPLIT_RE.match(s[k]):
+            k -= 1
+        else:
+            break
+    return k + 1
 
 
 def _kv_in_hole(holes, ptr, pos):
-    if ptr >= len(holes) or pos < holes[ptr][0]:
+    if ptr >= len(holes) or pos <= holes[ptr][0]:
         return False
     if pos < holes[ptr][1]:
         return True
-    idx = bisect.bisect_right(holes, (pos, sys.maxsize), lo=ptr) - 1
-    return idx >= ptr and holes[idx][0] <= pos < holes[idx][1]
+    idx = bisect.bisect_left(holes, (pos, 0), lo=ptr) - 1
+    return idx >= ptr and holes[idx][0] < pos < holes[idx][1]
 
 
 def _kv_cache_hit(bad_end, key, val_start, pos):
@@ -219,19 +231,27 @@ def _scan_kv_bare_prefix(s, val_start, is_cred):
 
 
 def _kv_outer_quote_alt_end(s, orig_vs, orig_dq, orig_sq, key, qopen, qclose, sep, is_cred, bad_end):
-    quoted, q_end = _scan_quoted_value(s, orig_vs, orig_dq, orig_sq)
-    if q_end < 0 or quoted is None:
-        return -1
     val_q = s[orig_vs]
     kind = 2 if (key == "au" + "th" and qopen in ('"', '\\"') and qclose == qopen and sep == ":" and val_q in ('"', '\\"')) else (1 if is_cred else 0)
+    quoted, q_end = _scan_quoted_value(s, orig_vs, orig_dq, orig_sq)
+    if q_end < 0 or quoted is None:
+        ckey = (kind, 1, False, False)
+        if not _starts_red_after_quotes(s, orig_vs + 1) and _kv_cache_hit(bad_end, ckey, orig_vs, orig_vs):
+            return -1
+        end = _scan_to_line_or_quote_end(s, orig_vs + 1, False, False)
+        d_strip, d_split = _dequote_kv_forms(s[orig_vs + 1:end])
+        if _is_kv_auth_secret(key, qopen, qclose, sep, val_q, d_strip, False) or _is_kv_auth_secret(key, qopen, qclose, sep, val_q, d_split, True):
+            return end
+        _kv_cache_put(bad_end, ckey, orig_vs, s, orig_vs + 1, end, kind)
+        return -1
     if _is_quoted_val_end(s, q_end, val_q, orig_dq, orig_sq):
         return q_end if _is_kv_auth_secret(key, qopen, qclose, sep, val_q, quoted) else -1
     q_strip, c_dq, c_sq = quoted.strip(), orig_dq and val_q != '"', orig_sq and val_q != "'"
     if q_strip.startswith("[REDACTED]") or s[q_end:q_end + 1] in ('"', "'") or (not q_strip and s[q_end:q_end + 1] != ">") or _is_kv_auth_secret(key, qopen, qclose, sep, val_q, quoted):
         return _trim_val_end(s, q_end, _scan_compound_end(s, q_end, c_dq, c_sq, True), c_dq, c_sq)
     ckey = (kind, 0, c_dq, c_sq)
-    red_gt = s[q_end:q_end + 1] == ">" and _starts_red_after_quotes(s, q_end + 1)
-    if not red_gt and _kv_cache_hit(bad_end, ckey, orig_vs, q_end):
+    red_suf = _starts_red_after_quotes(s, q_end + (1 if s[q_end:q_end + 1] == ">" else 0))
+    if not red_suf and _kv_cache_hit(bad_end, ckey, orig_vs, q_end):
         if quoted == q_strip or not q_strip or not _is_kv_auth_secret(key, qopen, qclose, sep, val_q, q_strip + _kv_boundary_head(s, q_end, is_cred, kind), False):
             return -1
     untracked = []
@@ -285,8 +305,8 @@ def _find_kv_auth_spans(s):
                 spans.append((span_start, off))
                 continue
             ckey = (kind, 0, c_dq, c_sq)
-            red_gt = s[q_end:q_end + 1] == ">" and _starts_red_after_quotes(s, q_end + 1)
-            if not red_gt and _kv_cache_hit(bad_end, ckey, val_start, q_end):
+            red_suf = _starts_red_after_quotes(s, q_end + (1 if s[q_end:q_end + 1] == ">" else 0))
+            if not red_suf and _kv_cache_hit(bad_end, ckey, val_start, q_end):
                 if quoted == q_strip or not q_strip or not _is_kv_auth_secret(key, qopen, qclose, sep, val_q, q_strip + _kv_boundary_head(s, q_end, is_cred, kind), False):
                     if alt_end > 0:
                         spans.append((span_start, alt_end))
@@ -334,7 +354,7 @@ def _find_kv_auth_spans(s):
             continue
         if s.startswith("[REDACTED]", val_start):
             bare_end = _trim_val_end(s, val_start, _scan_compound_end(s, val_start, in_dq, in_sq, False), in_dq, in_sq)
-            hit = alt_end > bare_end or _is_kv_auth_secret(key, qopen, qclose, sep, "", s[val_start:bare_end])
+            hit = alt_end > 0 or _is_kv_auth_secret(key, qopen, qclose, sep, "", s[val_start:bare_end])
             span_end = max(bare_end, alt_end) if hit else bare_end
             if hit:
                 spans.append((span_start, span_end))
@@ -367,7 +387,7 @@ def _find_kv_auth_spans(s):
                 continue
             while i < n and ((s[i].isascii() and s[i].isalnum()) or s[i] in "+/=_.:-"):
                 i += 1
-        if ch0 in "[(" or (i < n and s[i] in ('"', "'", "[", "(", "\\") and s[i:i + 2] not in ("\\n", "\\r", "\\t")):
+        if ch0 in "[(" or (i < n and s[i] in ('"', "'", "[", "(", "\\") and s[i:i + 2] not in ("\\n", "\\r")):
             ckey = (kind, 0, in_dq, in_sq)
             if _kv_cache_hit(bad_end, ckey, val_start, val_start):
                 if alt_end > 0:
