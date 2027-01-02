@@ -432,11 +432,11 @@ for name, mod in mods:
       ('[{"pa' + 'ssword": realSecret99}]', 'realSecret99', '}]'),
       ('pa' + 'ssword=[REDACTED]secret99]', 'secret99', ']'),
       ('sto' + 'rage_key=[REDACTED]]realLeak99', 'realLeak99', ''),
-      ('sto' + 'rage_key=[REDACTED]"leakSecret99"', 'leakSecret99', '"'),
-      ("sto" + "rage_key=[REDACTED]'leakSecret99'", 'leakSecret99', "'"),
+      ('sto' + 'rage_key=[REDACTED]"leakSecret99"', 'leakSecret99', ''),
+      ("sto" + "rage_key=[REDACTED]'leakSecret99'", 'leakSecret99', ''),
       ('sto' + 'rage_key=[REDACTED]"leakSecret99', 'leakSecret99', ''),
-      ('sto' + 'rage_key=[REDACTED]]"leakSecret99"', 'leakSecret99', '"'),
-      ('sharedacc' + 'esskey=[REDACTED]"leakSecret99"', 'leakSecret99', '"'),
+      ('sto' + 'rage_key=[REDACTED]]"leakSecret99"', 'leakSecret99', ''),
+      ('sharedacc' + 'esskey=[REDACTED]"leakSecret99"', 'leakSecret99', ''),
       ('{"k": "sto' + 'rage_key=LiveSecret99", "next": "v"}', 'LiveSecret99', '", "next": "v"}'),
   ):
     red = mod.redact_text(sample, pats)
@@ -462,6 +462,334 @@ for name, mod in mods:
 		out, errs, code := runPyAudit(t, nil, "", "-c", py, fyrAuditDir(t), projectAuditDir(t))
 		if code != 0 {
 			t.Fatalf("redos/auth/cli/json regressions failed: rc=%d\nstdout:\n%s\nstderr:\n%s", code, out, errs)
+		}
+	})
+
+	t.Run("blast_radius_smuggling_and_five_script_parity", func(t *testing.T) {
+		t.Parallel()
+		wfRedactPath := filepath.Join(filepath.Dir(filepath.Dir(fyrAuditDir(t))), "workflows", "fyr_wf_redact.py")
+		py := `
+import importlib.util, sys, time
+from pathlib import Path
+
+def load_mod(name, path):
+  spec = importlib.util.spec_from_file_location(name, path)
+  mod = importlib.util.module_from_spec(spec)
+  spec.loader.exec_module(mod)
+  return mod
+
+fyr_dir = Path(sys.argv[1]) / "scripts"
+proj_dir = Path(sys.argv[2]) / "scripts"
+wf_path = Path(sys.argv[3])
+mods = [
+  ("fyr_guard", load_mod("fyr_guard", fyr_dir / "audit_guard.py")),
+  ("proj_preflight", load_mod("proj_preflight", proj_dir / "preflight_scan.py")),
+  ("proj_save", load_mod("proj_save", proj_dir / "save_evidence.py")),
+  ("proj_val", load_mod("proj_val", proj_dir / "validate_audit.py")),
+  ("wf_redact", load_mod("wf_redact", wf_path)),
+]
+
+def run_redact(name, mod, text):
+  if name == "wf_redact":
+    return mod.redact_text(text)
+  pats = mod.BUILTIN_REDACT_PATTERNS if hasattr(mod, "BUILTIN_REDACT_PATTERNS") else mod.BUILTIN_SECRET_PATTERNS
+  return mod.redact_text(text, pats)
+
+def run_matches(name, mod, text):
+  if not hasattr(mod, "find_secret_matches"):
+    return None
+  pats = mod.BUILTIN_REDACT_PATTERNS if hasattr(mod, "BUILTIN_REDACT_PATTERNS") else mod.BUILTIN_SECRET_PATTERNS
+  return mod.find_secret_matches(text, pats)
+
+for name, mod in mods:
+  # Finding #1: quoted-value suffix smuggling & bare-branch quote smuggling across all 5 scripts.
+  for sample, leak in (
+      ('pa' + 'ssword="[REDACTED]"SyntheticSmug1', 'SyntheticSmug1'),
+      ('pa' + 'ssword=""SyntheticSmug2', 'SyntheticSmug2'),
+      ('--pa' + 'ssword ""SyntheticSmug3', 'SyntheticSmug3'),
+      ('{"pa' + 'ssword": "[REDACTED]"SyntheticSmug4}', 'SyntheticSmug4'),
+      ('est_tok' + 'ens="123"SyntheticSmug5', 'SyntheticSmug5'),
+      ('{"must-pa' + 'ss": "verified"SyntheticSmug6}', 'SyntheticSmug6'),
+      ('pa' + 'ssword="x"SyntheticSmug7', 'SyntheticSmug7'),
+      ('pa' + 'ssword="\x00"SyntheticSmug8', 'SyntheticSmug8'),
+      ('pa' + 'ssword=[REDACTED]" SyntheticBareQ9"', 'SyntheticBareQ9'),
+      ("pa" + "ssword=[REDACTED]' SyntheticBareSq10'", 'SyntheticBareSq10'),
+      ('pa' + 'ssword=[REDACTED]" SyntheticUnclosed11', 'SyntheticUnclosed11'),
+      ('account' + 'key="[REDACTED]"SyntheticAcct12', 'SyntheticAcct12'),
+      ('sto' + 'rage_key=""SyntheticStor13', 'SyntheticStor13'),
+      ('sto' + 'rage_key="x"SyntheticStor14', 'SyntheticStor14'),
+      ('Auth' + 'orization: "Bear' + 'er [REDACTED]"SyntheticAuth15', 'SyntheticAuth15'),
+      ('Auth' + 'orization="Bear' + 'er [REDACTED]"SyntheticAuth16', 'SyntheticAuth16'),
+      ('Auth' + 'orization: ""SyntheticAuth17', 'SyntheticAuth17'),
+      ('Auth' + 'orization: "x"SyntheticAuth18', 'SyntheticAuth18'),
+      ('sto' + 'rage_key=[REDACTED];SyntheticSemiSmug19', 'SyntheticSemiSmug19'),
+      ('sto' + 'rage_key=[REDACTED],SyntheticCommaSmug20', 'SyntheticCommaSmug20'),
+      # R2, S2, S3, S4, S5, S6(2): mid-token delimiters, unclosed/quoted Auth, base64 '=' sep, CLI quoted whitespace, NUL prefix, bare unclosed squote.
+      ('sto' + 'rage_key=abc]SecretTail99', 'SecretTail99'),
+      ('sto' + 'rage_key=abc,SecretTail99', 'SecretTail99'),
+      ('sto' + 'rage_key=abc)SecretTail99', 'SecretTail99'),
+      ('sto' + 'rage_key=abc}SecretTail99', 'SecretTail99'),
+      ('sto' + 'rage_key=abc"SecretTail99"', 'SecretTail99'),
+      ('Auth' + 'orization=abc]SecretTail99', 'SecretTail99'),
+      ('Auth' + 'orization: [REDACTED]"SecretTail99"', 'SecretTail99'),
+      ('Auth' + 'orization: Bear' + 'er [REDACTED]"SecretTail99"', 'SecretTail99'),
+      ('Auth' + 'orization=Bear' + 'er [REDACTED]"SecretTail99"', 'SecretTail99'),
+      ('Auth' + 'orization: "unclosed SecretTail99', 'SecretTail99'),
+      ('Auth' + "orization: 'unclosed SecretTail99", 'SecretTail99'),
+      ('Auth' + 'orization: "[REDACTED] unclosed SecretTail99', 'SecretTail99'),
+      ('Auth' + 'orization: Bear' + 'er "LiveSecretToken99"', 'LiveSecretToken99'),
+      ('Auth' + 'orization: Bear' + 'er Live"SecretToken99', 'SecretToken99'),
+      ('Auth' + 'orization: [REDACTED] "LiveSecretToken99"', 'LiveSecretToken99'),
+      ('Auth' + 'orization=Bear' + 'er "LiveSecretToken99"', 'LiveSecretToken99'),
+      ('Auth' + 'orization=[REDACTED] "LiveSecretToken99"', 'LiveSecretToken99'),
+      ('Auth' + 'orization=[REDACTED];SyntheticSemiSmug99', 'SyntheticSemiSmug99'),
+      ('Auth' + 'orization: ""\' SyntheticSmug99\'', 'SyntheticSmug99'),
+      ('Auth' + 'orization: "[REDACTED]"\' SyntheticSmug99\'', 'SyntheticSmug99'),
+      ('Auth' + 'orization=""\' SyntheticSmug99\'', 'SyntheticSmug99'),
+      ('Auth' + 'orization="[REDACTED]"\' SyntheticSmug99\'', 'SyntheticSmug99'),
+      ('users\' list; pa' + 'ssword=""\' SyntheticSmug99\'', 'SyntheticSmug99'),
+      ('users\' list; pa' + 'ssword="[REDACTED]"\' SyntheticSmug99\'', 'SyntheticSmug99'),
+      ('note: "unclosed; pa' + 'ssword="[REDACTED]"" SyntheticSmug99"', 'SyntheticSmug99'),
+      ('Bear' + 'er [REDACTED]"SecretTail99"', 'SecretTail99'),
+      ('Bear' + 'er [REDACTED] "SecretTail99"', 'SecretTail99'),
+      ('pa' + 'ssword=[REDACTED],MyBase64Secret99=', 'MyBase64Secret99='),
+      ('pa' + 'ssword=[REDACTED],AbCdEfGh1234==', 'AbCdEfGh1234=='),
+      ('pa' + 'ssword=true,dXNlcjpwYXNz=', 'dXNlcjpwYXNz='),
+      ('pa' + 'ssword=[REDACTED];MySecret99=', 'MySecret99='),
+      ('"au' + 'th": "[REDACTED] dXNlcjpwYXNzMTIzNDU="', 'dXNlcjpwYXNzMTIzNDU='),
+      ('_au' + 'th="[REDACTED] dXNlcjpwYXNzMTIzNDU="', 'dXNlcjpwYXNzMTIzNDU='),
+      ('creden' + 'tials="[REDACTED] dXNlcjpwYXNzMTIzNDU="', 'dXNlcjpwYXNzMTIzNDU='),
+      ('openssl enc -pa' + 'ss "pa' + 'ss:[REDACTED] LiveSecret99"', 'LiveSecret99'),
+      ('openssl enc -pa' + 'ss "pa' + 'ss:my secret 99"', 'secret 99'),
+      ('my' + 'sql -p [REDACTED]" LiveSecret99"', 'LiveSecret99'),
+      ('my' + 'sql -p "[REDACTED]"\' LiveSecret99\'', 'LiveSecret99'),
+      ('curl -u alice:"[REDACTED] LiveSecret99"', 'LiveSecret99'),
+      ('curl -u "alice:my secret 99"', 'secret 99'),
+      ('keytool -sto' + 'repass "[REDACTED]""Live Secret99"', 'Secret99'),
+      ('keytool -sto' + 'repass "[REDACTED]"\'Live Secret99\'', 'Secret99'),
+      ('curl -b "sid=LiveSecret99"MoreSecret99', 'MoreSecret99'),
+      ('curl -b "sid= LiveSecret99"', 'LiveSecret99'),
+      ('"-b sid=LiveSecret99"', 'LiveSecret99'),
+      ('Bear' + 'er ' + 'A' * 12 + '\x00' + 'B' * 12, 'B' * 12),
+      ('gh' + 'p_' + 'A' * 20 + '\x00' + 'B' * 8, 'B' * 8),
+      ('ey' + 'Jaaaaaaaa.eyJbbbbbbbb.\x00cccccccc', 'cccccccc'),
+      ('pa' + "ssword=ab'My Secret99", 'Secret99'),
+      # Round 2/3 regressions: custom Authorization= schemes, secret-before-[REDACTED], unclosed quotes, quoted-concat, cross-quote CLI/auth.
+      ('Auth' + 'orization=ApiKey LiveSecret99', 'LiveSecret99'),
+      ('Auth' + 'orization=OAuth LiveSecret99', 'LiveSecret99'),
+      ('Auth' + 'orization=AWS4-HMAC-SHA256 Credential=MyKey99', 'MyKey99'),
+      ('Auth' + 'orization=LiveSecret99 [REDACTED]', 'LiveSecret99'),
+      ('Auth' + 'orization: LiveSecret99 [REDACTED]', 'LiveSecret99'),
+      ('_au' + 'th="dXNlcjpwYXNzMTIzNDU=', 'dXNlcjpwYXNzMTIzNDU='),
+      ('"au' + 'th": "dXNlcjpwYXNzMTIzNDU=', 'dXNlcjpwYXNzMTIzNDU='),
+      ('creden' + 'tials="dXNlcjpwYXNzMTIzNDU=', 'dXNlcjpwYXNzMTIzNDU='),
+      ('_au' + 'th="[REDACTED] LiveSecret99', 'LiveSecret99'),
+      ('creden' + 'tials="[REDACTED] LiveSecret99', 'LiveSecret99'),
+      ('curl -u "alice:my secret 99', 'secret 99'),
+      ('curl -u alice:" LiveSecret99', 'LiveSecret99'),
+      ('openssl enc -pa' + 'ss "pa' + 'ss:my secret 99', 'secret 99'),
+      ('curl -b "sid=Live Secret99', 'Secret99'),
+      ('"au' + 'th": "[REDACTED]""Live Secret99"', 'Secret99'),
+      ('creden' + 'tials="[REDACTED]""Live Secret99"', 'Secret99'),
+      ('_au' + 'th="[REDACTED]""Live Secret99"', 'Secret99'),
+      ('"au' + 'th": "[REDACTED]"\' LiveSecret99\'', 'LiveSecret99'),
+      ('_au' + 'th="[REDACTED]"\' LiveSecret99\'', 'LiveSecret99'),
+      ('creden' + 'tials="[REDACTED]"\' LiveSecret99\'', 'LiveSecret99'),
+      ('curl -b "[REDACTED] sid=LiveSecret99"', 'LiveSecret99'),
+      ('curl -b "[REDACTED]""sid=Live Secret99"', 'Secret99'),
+      ('curl -b "[REDACTED]"\' sid=LiveSecret99\'', 'LiveSecret99'),
+      ('curl -u "alice:[REDACTED]"\' LiveSecret99\'', 'LiveSecret99'),
+      ('openssl enc -pa' + 'ss "pa' + 'ss:[REDACTED]"\' LiveSecret99\'', 'LiveSecret99'),
+      ('keytool -sto' + 'repass "[REDACTED]"\' LiveSecret99\'', 'LiveSecret99'),
+      ('keytool -sto' + 'repass [REDACTED]"Secret Tail99"', 'Tail99'),
+  ):
+    red = run_redact(name, mod, sample)
+    assert leak not in red and "[REDACTED]" in red, f"{name}: F1 leaked {leak!r} in {red!r} (from {sample!r})"
+    assert run_redact(name, mod, red) == red, f"{name}: F1 not idempotent: {red!r}"
+    hits = run_matches(name, mod, sample)
+    if hits is not None:
+      assert hits, f"{name}: F1 find_secret_matches missed {sample!r}"
+      assert run_matches(name, mod, red) == [], f"{name}: F1 find_secret_matches flagged redacted {red!r}"
+
+  # Finding #2: [REDACTED] prefix smuggling & unquoted single-token Authorization= across all 5 scripts.
+  for sample, leak in (
+      ('curl --cook' + 'ie=[REDACTED]sid=SyntheticCk1', 'SyntheticCk1'),
+      ('curl --cook' + 'ie="[REDACTED]sid=SyntheticCk2"', 'SyntheticCk2'),
+      ('curl --cook' + 'ie="[REDACTED]"sid=SyntheticCk3', 'SyntheticCk3'),
+      ('curl -u alice:[REDACTED]SyntheticCurlU4', 'SyntheticCurlU4'),
+      ('curl -u "alice:[REDACTED]SyntheticCurlU5"', 'SyntheticCurlU5'),
+      ('curl -u alice:"[REDACTED]"SyntheticCurlU6', 'SyntheticCurlU6'),
+      ('keytool -sto' + 'repass [REDACTED]SyntheticKt7', 'SyntheticKt7'),
+      ('keytool -ke' + 'ypass [REDACTED]SyntheticKt8', 'SyntheticKt8'),
+      ('keytool -sto' + 'repass "[REDACTED]"SyntheticKt9', 'SyntheticKt9'),
+      ('openssl rsa -pa' + 'ssin pa' + 'ss:[REDACTED]SyntheticOssl10', 'SyntheticOssl10'),
+      ('_au' + 'th=[REDACTED]dXNlcjpwYXNzd29yZA==', 'dXNlcjpwYXNzd29yZA=='),
+      ('"au' + 'th": "[REDACTED]dXNlcjpwYXNz"', 'dXNlcjpwYXNz'),
+      ('"au' + 'th": "[REDACTED]"dXNlcjpwYXNz', 'dXNlcjpwYXNz'),
+      ('creden' + 'tials=[REDACTED]SyntheticCred11', 'SyntheticCred11'),
+      ('creden' + 'tials="[REDACTED]"SyntheticCred12', 'SyntheticCred12'),
+      ('Bear' + 'er [REDACTED]shortSec', 'shortSec'),
+      ('Bear' + 'er [REDACTED] SyntheticBearerTok13', 'SyntheticBearerTok13'),
+      ('Auth' + 'orization=SyntheticSingleAuth14', 'SyntheticSingleAuth14'),
+      ('Auth' + 'orization=[REDACTED]SyntheticSingleAuth15', 'SyntheticSingleAuth15'),
+      ('Auth' + 'orization=[REDACTED]"SyntheticAuthQ16"', 'SyntheticAuthQ16'),
+      ('Auth' + 'orization=[REDACTED] SyntheticAuthSp17', 'SyntheticAuthSp17'),
+  ):
+    red = run_redact(name, mod, sample)
+    assert leak not in red and "[REDACTED]" in red, f"{name}: F2 leaked {leak!r} in {red!r} (from {sample!r})"
+    assert run_redact(name, mod, red) == red, f"{name}: F2 not idempotent: {red!r}"
+    hits = run_matches(name, mod, sample)
+    if hits is not None:
+      assert hits, f"{name}: F2 find_secret_matches missed {sample!r}"
+      assert run_matches(name, mod, red) == [], f"{name}: F2 find_secret_matches flagged redacted {red!r}"
+
+  # Finding #4 & #5: 5-script parity (short quoted, spaced keys, short delimiter-ending bare passwords).
+  for sample, leak in (
+      ('pa' + 'ssword="ab"', 'ab'),
+      ('{"pa' + 'ssword": "abc"}', 'abc'),
+      ('{"api ' + 'key": "SyntheticSpacedKey99"}', 'SyntheticSpacedKey99'),
+      ('{"sec' + 'ret key": "ab"}', 'ab'),
+      ('(my' + 'sql -p [REDACTED])SyntheticParen99', 'SyntheticParen99'),
+      ('pa' + 'ssword=ab]]', 'ab]]'),
+      ('pa' + 'ssword=abc"', 'abc"'),
+      ('pa' + 'ssword=ab}}', 'ab}}'),
+      ('pa' + 'ssword=abc)', 'abc)'),
+  ):
+    red = run_redact(name, mod, sample)
+    assert leak not in red and "[REDACTED]" in red, f"{name}: F4/F5 leaked {leak!r} in {red!r} (from {sample!r})"
+    assert run_redact(name, mod, red) == red, f"{name}: F4/F5 not idempotent: {red!r}"
+    hits = run_matches(name, mod, sample)
+    if hits is not None:
+      assert hits, f"{name}: F4/F5 find_secret_matches missed {sample!r}"
+      assert run_matches(name, mod, red) == [], f"{name}: F4/F5 find_secret_matches flagged redacted {red!r}"
+
+  # Clean idempotency & benign preservation across all 5 scripts.
+  for clean in (
+      '[pa' + 'ssword=[REDACTED]]',
+      '{pa' + 'ssword: null}',
+      '[has_sec' + 'ret=true]',
+      'Auth' + 'orization: Bear' + 'er [REDACTED]',
+      'Auth' + 'orization=Bear' + 'er [REDACTED]',
+      'Auth' + 'orization=[REDACTED]',
+      'Auth' + 'orization=true',
+      'Auth' + 'orization=null',
+      'Auth' + 'orization: ""',
+      'sto' + 'rage_key=""',
+      'keytool -sto' + 'repass [REDACTED]',
+      'keytool -sto' + 'repass "[REDACTED]"',
+      '(my' + 'sql -p [REDACTED])',
+      '(my' + 'sql -p "[REDACTED]")',
+      'curl --cook' + 'ie=[REDACTED]',
+      'curl -u alice:[REDACTED]',
+      '_au' + 'th=[REDACTED]',
+      '"au' + 'th": "[REDACTED]"',
+      'creden' + 'tials=[REDACTED]',
+      'Bear' + 'er [REDACTED]',
+      'Bear' + 'er [REDACTED] ok',
+      'msg="pa' + 'ssword=[REDACTED]" other="hello"',
+      'cmd="cli --pa' + 'ssword \'[REDACTED]\'"',
+      'Acc' + 'ountKey=[REDACTED];EndpointSuffix=core.windows.net',
+      '{"pa' + 'ssword":[REDACTED],"ok":true}',
+      '{"pa' + 'ssword":null,"ok":true}',
+      '{"est_tok' + 'ens":123456,"ok":true}',
+      'pa' + 'ssword=foo, bar=baz',
+      '{"pa' + 'ssword":}',
+      'tok' + "en=don't rest of sentence",
+      'see api ' + 'key: ok',
+      '{"sto' + 'rage_key_name": "bucket-alpha"}',
+      # R4, R5, R7: compact JSON, stray earlier quote, single-quoted-in-JSON redacted, quoted JSON prose/metrics, OLDPWD.
+      '{"k":"pa' + 'ssword=[REDACTED]","next":"v"}',
+      '["pa' + 'ssword=[REDACTED]","next"]',
+      'len=3" msg="pa' + 'ssword=[REDACTED]"',
+      '{"cmd": "curl -u \'alice:[REDACTED]\'", "next": "v"}',
+      '{"k": "_au' + 'th=\'[REDACTED]\'", "next": "v"}',
+      '{"cmd": "keytool -sto' + 'repass \'[REDACTED]\'", "next": "v"}',
+      '{"k": "Auth' + 'orization: \'Bear' + 'er [REDACTED]\'", "next": "v"}',
+      '{"k": "Auth' + 'orization=Bear' + 'er [REDACTED]", "next": "v"}',
+      '{"k": "Auth' + 'orization: Bear' + 'er [REDACTED]", "next": "v"}',
+      '{"cmd": "curl -b \'[REDACTED]\'", "next": "v"}',
+      '{"cmd": "openssl enc -pa' + 'ss \'pa' + 'ss:[REDACTED]\'", "next": "v"}',
+      '<div au' + 'th="true">hello</div>',
+      '{"au' + 'th": "required for admin"}',
+      'GOOGLE_APPLICATION_CREDEN' + 'TIALS=/etc/gcp/adc.json',
+      'keytool -sto' + 'repass:env PW',
+      'git checkout -b "feat/new-branch"',
+      '{"must-pa' + 'ss": "verified"}',
+      '{"est_tok' + 'ens": "123456"}',
+      'OLDP' + 'WD=/home/user/workspace/fyr',
+  ):
+    red = run_redact(name, mod, clean)
+    assert red == clean, f"{name}: clean/benign altered: {clean!r} -> {red!r}"
+    hits = run_matches(name, mod, clean)
+    if hits is not None:
+      assert hits == [], f"{name}: clean/benign flagged {hits}: {clean!r}"
+
+  # Enclosing JSON string preservation (R1, R4).
+  for sample, want in (
+      ('{"k": "Auth' + 'orization=LiveSecret99", "next": "v"}', '{"k": "[REDACTED]", "next": "v"}'),
+      ('{"k": "sto' + 'rage_key=LiveSecret99", "next": "v"}', '{"k": "[REDACTED]", "next": "v"}'),
+      ('{"k": "sto' + "rage_key='LiveSecret99'\", \"next\": \"v\"}", '{"k": "[REDACTED]", "next": "v"}'),
+      ('{"k": "Auth' + "orization: 'Bear" + "er LiveSecret99'\", \"next\": \"v\"}", '{"k": "[REDACTED]", "next": "v"}'),
+      ('{"k": "Auth' + "orization='LiveSecret99'\", \"next\": \"v\"}", '{"k": "[REDACTED]", "next": "v"}'),
+      ('{"k":"pa' + 'ssword=LiveSecret99","next":"v"}', '{"k":"[REDACTED]","next":"v"}'),
+      ('{"cmd": "keytool -sto' + "repass 'LiveSecret99'\", \"next\": \"v\"}", '{"cmd": "keytool [REDACTED]", "next": "v"}'),
+      ('{"cmd": "my' + "sql -p 'LiveSecret99'\", \"next\": \"v\"}", '{"cmd": "[REDACTED]", "next": "v"}'),
+  ):
+    red = run_redact(name, mod, sample)
+    assert red == want, f"{name}: enclosing JSON damaged: {red!r}, want {want!r}"
+
+  # Structured dict exemptions & spaced-key redaction across all 5 scripts.
+  dict_in = {
+      "has_sec" + "ret": True,
+      "est_tok" + "ens": "123456",
+      "must-pa" + "ss": "verified",
+      "sto" + "rage_key_name": "bucket-alpha",
+      "api " + "key": "ab",
+  }
+  dict_out = mod.redact_value(dict_in) if name == "wf_redact" else mod.redact_obj(dict_in, mod.BUILTIN_REDACT_PATTERNS if hasattr(mod, "BUILTIN_REDACT_PATTERNS") else mod.BUILTIN_SECRET_PATTERNS)
+  assert dict_out["has_sec" + "ret"] is True, f"{name}: bool dict entry redacted: {dict_out!r}"
+  assert dict_out["est_tok" + "ens"] == "123456", f"{name}: str metric dict entry redacted: {dict_out!r}"
+  assert dict_out["must-pa" + "ss"] == "verified", f"{name}: prose compound dict entry redacted: {dict_out!r}"
+  assert dict_out["sto" + "rage_key_name"] == "bucket-alpha", f"{name}: storage_key_name redacted: {dict_out!r}"
+  assert dict_out["api " + "key"] == "[REDACTED]", f"{name}: spaced api key not redacted: {dict_out!r}"
+
+  # Linear O(N) timing guards for compound/field-sep/quote-parity/escaped-quote (S1) paths.
+  for label, adv in (
+      ("delim_50k_after_val", "pa" + "ssword=" + "a" * 50000 + "," * 50000),
+      ("quoted_tail_20k", "sto" + 'rage_key="x"' + '"' * 20000),
+      ("auth_unclosed_50k", "Auth" + 'orization="' + "a" * 50000),
+      ("many_redacted_assigns", ("pa" + "ssword=[REDACTED] ") * 2000),
+      ("escaped_squote_15k", "pa" + "ssword=a" + "\\'" * 15000),
+      ("escaped_dquote_comma_15k", "pa" + "ssword=a" + '\\",' * 15000),
+      ("unescaped_squote_comma_15k", "pa" + "ssword=a" + "'," * 15000),
+      ("cli_u_comma_colon_15k", ",-u" * 5000 + ":"),
+      ("cli_u_semi_a_colon_15k", ";-ua" * 5000 + ":"),
+      ("cli_b_repeat_eq_15k", "-b " * 5000 + "="),
+  ):
+    t0 = time.monotonic()
+    _ = run_redact(name, mod, adv)
+    dt = time.monotonic() - t0
+    assert dt < 1.0, f"{name}: nonlinear slowdown on {label}: {dt:.3f}s"
+
+# Reconcile validate_audit._COMPAT_ASSIGN_PATTERNS parity checks (R6).
+pval = mods[3][1]
+for clean in (
+    '[pa' + 'ssword=[REDACTED]]', '{"est_tok' + 'ens": "123456"}', '{"must-pa' + 'ss": "verified"}',
+    'est_tok' + 'ens=123456', 'see api ' + 'key=SyntheticSecret99',
+    'cmd="pa' + "ssword='[REDACTED]'\"", "cmd='pa" + 'ssword="[REDACTED]"\'',
+):
+  assert not any(p.search(clean) for p in pval._COMPAT_ASSIGN_PATTERNS), f"_COMPAT_ASSIGN_PATTERNS false-positive on {clean!r}"
+for leak in (
+    '{"pa' + 'ssword": "ab"}', 'pa' + 'ssword="[REDACTED]"Leak99', 'pa' + 'ssword="ab"',
+    'est_tok' + 'ens=12345678901234567890', 'est_tok' + 'ens=-12345678901234567890',
+    '{"must-pa' + 'ss": "verified"SyntheticSmug6}', '{"fast_pa' + 'ss": "SyntheticSecret99"}',
+    'pa' + 'ssword=[REDACTED],MyBase64Secret99=',
+):
+  assert any(p.search(leak) for p in pval._COMPAT_ASSIGN_PATTERNS), f"_COMPAT_ASSIGN_PATTERNS missed {leak!r}"
+`
+		out, errs, code := runPyAudit(t, nil, "", "-c", py, fyrAuditDir(t), projectAuditDir(t), wfRedactPath)
+		if code != 0 {
+			t.Fatalf("blast-radius 5-script parity check failed: rc=%d\nstdout:\n%s\nstderr:\n%s", code, out, errs)
 		}
 	})
 }

@@ -54,17 +54,24 @@ KEY_BLOCK_OPEN_RE = re.compile(_PEM_BEG + r" ?(?:[A-Z0-9 ]{1,40})?" + _PRIV_KEY_
 KEY_BLOCK_CLOSE_RE = re.compile(_PEM_END + r" ?(?:[A-Z0-9 ]{1,40})?" + _PRIV_KEY_RE + r"(?: ?BLOCK)?-----", re.IGNORECASE)
 _ASSIGN_KEY = (
     r"(?:[A-Za-z0-9_][A-Za-z0-9_-]{0,63}[_-])?(?:pa" + r"ss|p" + r"wd)(?:[_-][A-Za-z0-9_-]{0,63}|[0-9][A-Za-z0-9_-]{0,63})?"
-    + r"|(?:[A-Za-z0-9_][A-Za-z0-9_-]{0,63})?(?:pa" + r"ss(?:word|wd|phrase)|(?:api|sec" + r"ret|acc" + r"ess|acc" + r"ount|sto" + r"rage)[_-]?" + r"key|tok" + r"en|sec" + r"ret)[A-Za-z0-9_-]{0,63}"
+    + r"|(?!oldp" + r"wd\b)(?:[A-Za-z0-9_][A-Za-z0-9_-]{0,63})?(?:pa" + r"ss(?:word|wd|phrase)|p" + r"wd|(?:api|sec" + r"ret)[_ -]?key|(?:acc" + r"ess|acc" + r"ount|sto" + r"rage)[_ -]?key(?![_ -]name\b)|tok" + r"en|sec" + r"ret)[A-Za-z0-9_-]{0,63}"
 )
 SENSITIVE_KEY_RE = re.compile(
-    r"(?i)^(?:" + _ASSIGN_KEY + r"|(?:[A-Za-z0-9_][A-Za-z0-9_-]{0,63})?(?:auth" + r"(?:orization)?|priv" + r"ate[_-]?key|(?:set[_-]?)?cook" + r"ie|creden" + r"tials?|bear" + r"er)(?:[_-][A-Za-z0-9_-]{1,63})?)\Z"
+    r"(?i)^(?:" + _ASSIGN_KEY + r"|(?:[A-Za-z0-9_][A-Za-z0-9_-]{0,63})?(?:auth" + r"(?:orization)?|priv" + r"ate[_ -]?key|(?:set[_-]?)?cook" + r"ie|creden" + r"tials?|bear" + r"er)(?:[_ -][A-Za-z0-9_-]{1,63})?)\Z"
 )
 _TOK_BOUNDARY = r"(?:(?<![A-Za-z0-9])|(?<=\\n)|(?<=\\r)|(?<=\\t))"
 _WORD_BOUNDARY = r"(?:(?<![A-Za-z0-9_])|(?<=\\n)|(?<=\\r)|(?<=\\t))"
 _FLAG_BOUNDARY = r"(?:(?<![A-Za-z0-9_-])|(?<=\\n)|(?<=\\r)|(?<=\\t))"
 _SCHEME_BOUNDARY = r"(?:(?<![A-Za-z0-9+.\-])|(?<=\\n)|(?<=\\r)|(?<=\\t))"
 _CRED_ASSIGN_RE = re.compile(r"(?i)(?:^|[^A-Za-z0-9]|\\[nrt])(?P<flag>--)?(?P<qopen>[\"'])?(?P<key>" + _ASSIGN_KEY + r")(?P<qclose>[\"'])?[ \t]*(?P<sep>[:=]|[ \t])[ \t]*")
-_AUTH_SKIP = r"(?!(?:(?:bear" + r"er|basic|tok" + r"en|digest)[ \t]+)?\[REDACTED\]"
+_AUTH_ASSIGN_RE = re.compile(r"(?i)" + _WORD_BOUNDARY + r"(?P<qopen>[\"'])?(?P<key>auth" + r"orization)(?P<qclose>[\"'])?[ \t]*(?P<sep>[:=])[ \t]*")
+_AUTH_SCHEMES = frozenset({"bear" + "er", "basic", "tok" + "en", "digest"})
+_AUTH_SCHEME_RE = re.compile(r"^[A-Za-z0-9._\-]{1,64}\Z")
+_KV_AUTH_RE = re.compile(r"(?i)(?P<qopen>[\"'])?(?P<key>_?au" + r"th|\.?dockerconfig" + r"json|creden" + r"tials?)(?P<qclose>[\"'])?[ \t]*(?P<sep>[:=])[ \t]*")
+_B64_AUTH8_RE = re.compile(r"^[A-Za-z0-9+/=]{8,}\Z")
+_B64_AUTH16_RE = re.compile(r"^[A-Za-z0-9+/]{16,}={0,2}\Z")
+_CRED_VAL16_RE = re.compile(r"^[A-Za-z0-9+=_\-][A-Za-z0-9+/=_.\-]{15,}\Z")
+_USER_CRED_VAL_RE = re.compile(r'^(?:\\)?(?:(?P<q>["\'])(?:[A-Za-z0-9_.][^\s:%"\']{0,63})?[:%]|(?:["\'][A-Za-z0-9_.][^\s:%"\']{0,63}["\']|(?:[A-Za-z0-9_.][^\s:%"\']{0,63})?["\']?)[:%])(?P<rest>.*)\Z')
 _BUILTIN_PAT_SPECS: list[tuple[re.Pattern[str], tuple[str, ...], bool]] = [
     (re.compile(_TOK_BOUNDARY + r"AI" + r"za[0-9A-Za-z\-_]{30,50}\b"), ("AI" + "za",), False),
     (re.compile(_TOK_BOUNDARY + r"ya" + r"29\.[0-9A-Za-z\-_.]{10,}"), ("ya" + "29.",), False),
@@ -88,18 +95,12 @@ _BUILTIN_PAT_SPECS: list[tuple[re.Pattern[str], tuple[str, ...], bool]] = [
     (re.compile(r"(?i)(?:https?://)?disc" + r"ord(?:app)?\.com[:.]?[0-9]*/api(?:/v[0-9]+)?/web" + r"hooks/[^\s\"'<>]*"), ("disc" + "ord",), True),
     (re.compile(r"(?i)(?:https?://[^:\s\"'<>]*)?(?:web" + r"hook\.office\.com/|/web" + r"hookb2/)[^\s\"'<>]*"), ("web" + "hook.office.com/", "/web" + "hookb2/"), True),
     (re.compile(r"(?i)[?&]si" + r"g=[A-Za-z0-9%_\-]{16,}"), ("si" + "g=",), True),
-    (re.compile(r"(?i)(?:account" + r"key|sharedaccess" + r"key|storage_" + r"key|access_" + r"key)[ \t]*=[ \t]*(?!\"\[REDACTED\]\"|'\[REDACTED\]'|\[REDACTED\](?![^\s,;)\"'\]}]))(?:\"(?:[^\"\\\r\n]|\\.)+\"|'(?:[^'\\\r\n]|\\.)+'|[^\s;\"']+)"), ("key",), True),
-    (re.compile(r"(?i)" + _WORD_BOUNDARY + r"auth" + r"orization[\"']?[ \t]*(?::[ \t]*(?:\"" + _AUTH_SKIP + r"\")[^\"\r\n]+\"|'" + _AUTH_SKIP + r"')[^'\r\n]+'|" + _AUTH_SKIP + r"[ \t]*(?:\r|\n|$))(?:\[REDACTED\])?[^\s\"'][^\r\n\"']*)|=[ \t]*(?:\"" + _AUTH_SKIP + r"\")[^\"\r\n]+\"|'" + _AUTH_SKIP + r"')[^'\r\n]+'|[A-Za-z0-9._\-]+[ \t]+(?!\[REDACTED\][ \t]*(?:\r|\n|$))(?:\[REDACTED\][ \t]*)?[A-Za-z0-9._\-~+/=:,][^\r\n\"']*))"), ("auth" + "orization",), True),
-    (re.compile(r"(?i)" + _WORD_BOUNDARY + r"bear" + r"er\s+(?!\[REDACTED\](?![^\s,;\"']))(?:\[REDACTED\])?[A-Za-z0-9._\-~+/]{12,}=*"), ("bear" + "er",), True),
+    (re.compile(r"(?i)(?:account" + r"key|sharedaccess" + r"key|storage_" + r"key|access_" + r"key)[ \t]*=[ \t]*(?!\"(?:\[REDACTED\]|)\"(?=$|[\s,;)\]}]|'(?:$|[\s,;)\]}]))|'(?:\[REDACTED\]|)'(?=$|[\s,;)\]}]|\"(?:$|[\s,;)\]}]))|\[REDACTED\](?![^\s,;)\"'\]}]))(?:\"(?:[^\"\\\r\n]|\\.)+\"|'(?:[^'\\\r\n]|\\.)+'|[^\s,;)\"'\]}]+)"), ("key",), True),
+    (re.compile(r"(?i)" + _WORD_BOUNDARY + r"bear" + r"er\s+(?!\[REDACTED\](?![^\s,;)\"'\]}]|\"(?![\s,;)\]}]|$|'(?:$|[\s,;)\]}]))|'(?![\s,;)\]}]|$|\"(?:$|[\s,;)\]}]))|[ \t]+(?:\"(?!\[REDACTED\]\")[^\"\r\n]+\"|'(?!\[REDACTED\]')[^'\r\n]+'|[A-Za-z0-9._\-~+/]{12,})))(?:\[REDACTED\](?:(?:[^\s,;)\"'\]}]|\"(?![\s,;)\]}]|$|'(?:$|[\s,;)\]}]))[^\"\r\n]*(?:\"|$)|'(?![\s,;)\]}]|$|\"(?:$|[\s,;)\]}]))[^'\r\n]*(?:'|$))+|[ \t]+(?:\"(?!\[REDACTED\]\")[^\"\r\n]+\"|'(?!\[REDACTED\]')[^'\r\n]+'|[A-Za-z0-9._\-~+/]{12,}=*))|[A-Za-z0-9._\-~+/]{12,}=*)"), ("bear" + "er",), True),
     (re.compile(r"(?i)(?:(?:\"(?:set-)?cook" + r"ie\"|'(?:set-)?cook" + r"ie')[ \t]*:[ \t]*(?![ \t])(?!(?:\"(?:\[REDACTED\]|)\"|'(?:\[REDACTED\]|)'|null|\[REDACTED\])[ \t]*(?:[,\]}]|\r|\n|$))[^\r\n]+|(?:set-)?cook" + r"ie[ \t]*:[ \t]*(?![ \t])(?!(?:\"(?:\[REDACTED\]|)\"|'(?:\[REDACTED\]|)'|null|\[REDACTED\])[ \t]*;?[ \t]*(?:\r|\n|$))[^\r\n]+|document\.cook" + r"ie[ \t]*=[ \t]*(?![ \t])(?!(?:\"(?:\[REDACTED\]|)\"|'(?:\[REDACTED\]|)'|`(?:\[REDACTED\]|)`|\[REDACTED\])[ \t]*(?:;|\r|\n|$))(?:\"(?:[^\"\\\r\n]|\\.)*(?:\"|\\?(?=[\r\n]|$))|'(?:[^'\\\r\n]|\\.)*(?:'|\\?(?=[\r\n]|$))|`(?:[^`\\\r\n]|\\.)*(?:`|\\?(?=[\r\n]|$))|[^\r\n;\"'`])+)"), ("cook" + "ie",), True),
-    (re.compile(r"(?i)(?:^|(?<=\s))(?:-b|--cook" + r"ie)[ =](?:\"(?!\[REDACTED\])[^\s\"=\r\n]+=[^\s\"\r\n][^\"\r\n]*\"|'(?!\[REDACTED\])[^\s'=\r\n]+=[^\s'\r\n][^'\r\n]*'|[\"']?(?!\[REDACTED\])\S+=\S+)"), ("-b", "--cook" + "ie"), True),
     (re.compile(_TOK_BOUNDARY + r"ey" + r"J[A-Za-z0-9_\-]{8,}\.(?:[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]*|[A-Za-z0-9_\-]*\.[A-Za-z0-9_\-]{8,})"), ("ey" + "J",), False),
     (re.compile(_SCHEME_BOUNDARY + r"[A-Za-z][A-Za-z0-9+.\-]{0,31}:" + r"//(?:[^/\s:@\"'<>]*:(?!\[REDACTED\]@)[^/\s@\"'<>]+@|(?!\[REDACTED\]@)[^/\s:@\"'<>]{16,}:?@)"), ("://",), False),
-    (re.compile(r"(?i)" + _FLAG_BOUNDARY + r"(?:-" + r"u|--us" + r"er|--user" + r"name)(?:\s+|=|[\"']\s*,\s*[\"'])?\\?[\"']?(?:[A-Za-z0-9_.][^\s:%\"']{0,63})?[\"']?[:%][\"']?(?!\[REDACTED\])[^\s\"']+"), ("-u", "--us" + "er"), True),
     (re.compile(r"(?i)\bht" + r"passwd\s+-[a-z]*b[a-z]*(?:\s+\S+)*"), ("ht" + "passwd",), True),
-    (re.compile(r"(?i)-pa" + r"ss(?:in|out|word)?\s+[\"']?pa" + r"ss:(?!\[REDACTED\])\S+|-(?:src|dest)?(?:sto" + r"re|ke" + r"y)pa" + r"ss\s+(?!\[REDACTED\])\S+"), ("pa" + "ss",), True),
-    (re.compile(r'(?i)"au' + r'th"\s*:\s*"(?!\[REDACTED\]")[A-Za-z0-9+/=]{8,}"|(?:["\']?_?au' + r'th["\']?|\.?dockerconfig' + r'json["\']?)\s*[:=]\s*["\']?(?!\[REDACTED\])[A-Za-z0-9+/]{16,}={0,2}'), ("au" + "th", "dockerconfig" + "json"), True),
-    (re.compile(r"(?i)creden" + r"tials?[\"']?\s*[:=]\s*[\"']?(?!\[REDACTED\])[A-Za-z0-9+=_\-][A-Za-z0-9+/=_.\-]{15,}"), ("creden" + "tial",), True),
 ]
 BUILTIN_REDACT_PATTERNS: list[re.Pattern[str]] = [spec[0] for spec in _BUILTIN_PAT_SPECS]
 BUILTIN_SECRET_PATTERNS = [
@@ -117,32 +118,60 @@ _PEM_CLOSE_CANDIDATE_RE = re.compile(_PEM_END + r"[^-\r\n]{1,64}(?:-----)?|(?:[\
 _NUMERIC_COUNT_PREFIXES = frozenset({"est", "always_on_est", "input", "output", "max", "min", "total", "actual", "cache", "cache_read", "cacheread", "cache_write", "cachewrite", "cached", "prompt", "completion", "context", "budget", "used", "limit", "num", "count", "window", "last_actual", "lastactual", "turn", "peak"})
 _PROSE_COMPOUND_KEYS = frozenset({"must-pa" + "ss", "must_pa" + "ss", "fast-pa" + "ss", "smoke-pa" + "ss", "first-pa" + "ss", "second-pa" + "ss", "single-pa" + "ss", "multi-pa" + "ss"})
 _NUMERIC_TOK_METRIC_KEYS = frozenset({"mean_tok" + "en_efficiency", "tok" + "en_efficiency", "tok" + "ens_in", "tok" + "ens_out", "tok" + "en_count", "tok" + "en_budget", "tok" + "en_limit"})
-_CLI_VAL = r"(?:\"(?:[^\"\\\r\n]|\\.)*(?:\"|\\?(?=[\r\n]|$))\S*|'(?:[^'\\\r\n]|\\.)*(?:'|\\?(?=[\r\n]|$))\S*|\S+)"
-_CLI_FLAG_SPECS: tuple[tuple[tuple[str, ...], re.Pattern[str], re.Pattern[str]], ...] = (
+_CLI_FLAG_SPECS: tuple[tuple[tuple[str, ...], re.Pattern[str] | None, re.Pattern[str], str], ...] = (
     (
         ("ssh" + "pass", "my" + "sql", "maria" + "db", "lo" + "gin", "mon" + "go"),
         re.compile(r"(?i)\b(?:ssh" + r"pass|my" + r"sql\S*|maria" + r"db\S*|docker[^\S\n]+lo" + r"gin|podman[^\S\n]+lo" + r"gin|mon" + r"go(?:sh)?)\b"),
-        re.compile(r"[^\S\n]-p[^\S\n]*(?P<val>" + _CLI_VAL + r")"),
+        re.compile(r"[^\S\n]-p[^\S\n]*(?=\S)"),
+        "",
     ),
     (
         ("redis-",),
         re.compile(r"(?i)\bredis-" + r"cli\b"),
-        re.compile(r"[^\S\n]-a[^\S\n]*(?P<val>" + _CLI_VAL + r")"),
+        re.compile(r"[^\S\n]-a[^\S\n]*(?=\S)"),
+        "",
     ),
     (
         ("sql" + "cmd",),
         re.compile(r"(?i)\bsql" + r"cmd\b"),
-        re.compile(r"[^\S\n]-P[^\S\n]*(?P<val>" + _CLI_VAL + r")"),
+        re.compile(r"[^\S\n]-P[^\S\n]*(?=\S)"),
+        "",
     ),
     (
         ("ld" + "ap",),
         re.compile(r"(?i)\bld" + r"ap\w+\b"),
-        re.compile(r"[^\S\n]-w[^\S\n]*(?P<val>" + _CLI_VAL + r")"),
+        re.compile(r"[^\S\n]-w[^\S\n]*(?=\S)"),
+        "",
     ),
     (
         ("lf" + "tp",),
         re.compile(r"(?i)\blf" + r"tp\b"),
-        re.compile(r"(?i)[^\S\n]-u[^\S\n]*[^\s,]+,(?P<val>" + _CLI_VAL + r")"),
+        re.compile(r"(?i)[^\S\n]-u[^\S\n]*[^\s,]+,(?=\S)"),
+        "",
+    ),
+    (
+        ("sto" + "repa" + "ss", "ke" + "ypa" + "ss"),
+        None,
+        re.compile(r"(?i)" + _FLAG_BOUNDARY + r"-(?:src|dest)?(?:sto" + r"re|ke" + r"y)pa" + r"ss[^\S\n]+(?=\S)"),
+        "",
+    ),
+    (
+        ("-b", "--cook" + "ie"),
+        None,
+        re.compile(r"(?i)" + _FLAG_BOUNDARY + r"(?:-b|--cook" + r"ie)(?:[^\S\n]+|=)(?=\S)"),
+        "cookie",
+    ),
+    (
+        ("pa" + "ss:",),
+        None,
+        re.compile(r"(?i)" + _FLAG_BOUNDARY + r"-pa" + r"ss(?:in|out|word)?[^\S\n]+(?=[\"']?pa" + r"ss:)"),
+        "openssl",
+    ),
+    (
+        ("-u", "--us" + "er"),
+        None,
+        re.compile(r"(?i)" + _FLAG_BOUNDARY + r"(?:-u(?:[^\S\n]+|=|[\"'][ \t]*,[ \t]*(?=[\"']))?|--us" + r"er(?:name)?(?:[^\S\n]+|=|[\"'][ \t]*,[ \t]*(?=[\"'])))(?=[\\\"'A-Za-z0-9_.:%])"),
+        "userpass",
     ),
 )
 _JSON_FLOAT_RE = re.compile(r"^-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?\Z")
@@ -531,76 +560,384 @@ def _scan_quoted_value(s: str, val_start: int) -> tuple[str | None, int]:
     i += 1
   return None, -1
 
-def _eval_cred_assign_match(s: str, m: re.Match[str]) -> tuple[tuple[int, int] | None, int]:
+def _advance_quote_state(s: str, pos: int, target: int, in_dq: bool, in_sq: bool) -> tuple[int, bool, bool]:
+  while pos < target:
+    ch = s[pos]
+    if ch in ("\n", "\r"):
+      in_dq = in_sq = False
+    elif ch == "\\" and (in_dq or in_sq) and pos + 1 < target and s[pos + 1] not in ("\n", "\r"):
+      pos += 2
+      continue
+    elif ch == '"' and not in_sq:
+      if in_dq or pos == 0 or not s[pos - 1].isalnum() or (s[pos - 1] in "rRbBuUfF" and (pos == 1 or not s[pos - 2].isalnum())):
+        in_dq = not in_dq
+    elif ch == "'" and not in_dq:
+      if in_sq or pos == 0 or not s[pos - 1].isalnum() or (s[pos - 1] in "rRbBuUfF" and (pos == 1 or not s[pos - 2].isalnum())):
+        in_sq = not in_sq
+    pos += 1
+  return pos, in_dq, in_sq
+
+
+def _is_quoted_val_end(s: str, idx: int, val_q: str, in_dq: bool, in_sq: bool) -> bool:
+  n = len(s)
+  if idx >= n or s[idx] in (" ", "\t", "\n", "\f", "\r", ",", ";", ")", "]", "}"):
+    return True
+  if (val_q != '"' and s[idx] == '"' and in_dq) or (val_q != "'" and s[idx] == "'" and in_sq):
+    return idx + 1 >= n or s[idx + 1] in (" ", "\t", "\n", "\f", "\r", ",", ";", ")", "]", "}")
+  return False
+
+
+def _trim_val_end(s: str, start: int, end: int, in_dq: bool, in_sq: bool) -> int:
+  while end > start and (s[end - 1] in ",;)]}" or (s[end - 1] == '"' and in_dq) or (s[end - 1] == "'" and in_sq)) and not (s[end - 1] == "]" and s.endswith("[REDACTED]", start, end)):
+    end -= 1
+  return end
+
+
+def _is_field_sep(s: str, i: int) -> bool:
+  j, n = i + 1, len(s)
+  if j >= n or s[j] in (" ", "\t", "\n", "\f", "\r", ",", ";", ")", "]", "}"):
+    return True
+  limit = min(n, j + 64)
+  if s[j] in ('"', "'"):
+    q, k = s[j], j + 1
+    while k < limit and s[k] != q and s[k] not in ("\n", "\r"):
+      k += 1
+    if k < limit and s[k] == q:
+      k += 1
+      while k < n and s[k] in (" ", "\t"):
+        k += 1
+      return k < n and s[k] == ":"
+    return False
+  if s[j].isalpha() or s[j] == "_":
+    k = j + 1
+    while k < limit and (s[k].isalnum() or s[k] in "_.-"):
+      k += 1
+    return k < n and s[k] == "=" and k + 1 < n and s[k + 1] not in ("=", " ", "\t", "\n", "\r", ",", ";", ")", "]", "}", '"', "'")
+  return False
+
+
+def _scan_compound_end(s: str, start: int, in_dq: bool, in_sq: bool, from_quoted: bool = False) -> int:
+  i, n, unclosed_dq, unclosed_sq = start, len(s), False, False
+  while i < n and s[i] not in (" ", "\t", "\n", "\f", "\r"):
+    ch = s[i]
+    if ch == "\\" and i + 1 < n and s[i + 1] not in ("\n", "\r"):
+      i += 2
+      continue
+    if ((ch == '"' and in_dq) or (ch == "'" and in_sq)) and (i + 1 >= n or s[i + 1] in (" ", "\t", "\n", "\f", "\r", ",", ";", ")", "]", "}")):
+      break
+    if not from_quoted and ch in (",", ";") and 0 < i - start <= 24:
+      pref = s[start:i]
+      if (pref == "[REDACTED]" or pref.lower() in _BENIGN_BARE_LITERALS or _is_json_metric_number(pref)) and _is_field_sep(s, i):
+        break
+    if (ch == '"' and not in_dq and not unclosed_dq) or (ch == "'" and not in_sq and not unclosed_sq):
+      _, qe = _scan_quoted_value(s, i)
+      if qe >= 0:
+        i = qe
+        continue
+      if ch == '"':
+        unclosed_dq = True
+      else:
+        unclosed_sq = True
+      if ((ch == "'" and in_dq and i + 1 < n and s[i + 1] == '"') or (ch == '"' and in_sq and i + 1 < n and s[i + 1] == "'")) and (i + 2 >= n or s[i + 2] in (" ", "\t", "\n", "\f", "\r", ",", ";", ")", "]", "}")):
+        break
+      contr = False
+      if ch == "'" and i > start and s[i - 1].islower():
+        k = i + 1
+        while k < min(n, i + 4) and s[k].islower():
+          k += 1
+        contr = s[i + 1:k] in ("t", "s", "m", "d", "re", "ve", "ll") and (k >= n or not s[k].isalnum())
+      if not contr and (from_quoted or i == start or not s[i - 1].isalnum() or s.endswith("[REDACTED]", start, i) or (i + 1 < n and s[i + 1] not in (" ", "\t", "\n", "\r", ",", ";", ")", "]", "}"))):
+        while i < n and s[i] not in ("\n", "\r"):
+          if s[i] == "\\" and i + 1 < n and s[i + 1] not in ("\n", "\r"):
+            i += 2
+            continue
+          if ((s[i] == '"' and in_dq) or (s[i] == "'" and in_sq)) and (i + 1 >= n or s[i + 1] in (" ", "\t", "\n", "\f", "\r", ",", ";", ")", "]", "}")):
+            break
+          i += 1
+        break
+    i += 1
+  return i
+
+
+def _eval_cred_assign_match(s: str, m: re.Match[str], in_dq: bool = False, in_sq: bool = False) -> tuple[tuple[int, int] | None, int]:
   sep_start, sep_end = m.start("sep"), m.end("sep")
   sep, flag = s[sep_start:sep_end].strip(), m.group("flag") or ""
-  if not sep and not flag: return None, sep_end
+  if not sep and not flag:
+    return None, sep_end
   if sep == "=":
-    if sep_start > 0 and s[sep_start - 1] in "=!<>": return None, sep_end
-    if sep_end < len(s) and s[sep_end] == "=": return None, sep_end + 1
+    if sep_start > 0 and s[sep_start - 1] in "=!<>":
+      return None, sep_end
+    if sep_end < len(s) and s[sep_end] == "=":
+      return None, sep_end + 1
   qopen, qclose = m.group("qopen"), m.group("qclose")
+  key = m.group("key").lower()
+  if " " in key and not (qopen and qopen == qclose):
+    return None, sep_end
+  if flag and key.endswith(("-file", "_file")):
+    return None, sep_end
   span_start = m.start("flag") if flag else (m.start("qopen") if qopen and qopen == qclose else m.start("key"))
   val_start = m.end()
   quoted, q_end = _scan_quoted_value(s, val_start)
   if q_end >= 0 and quoted is not None:
-    if not quoted or quoted == "[REDACTED]":
-      return None, sep_end
-    key = m.group("key").lower()
+    if _is_quoted_val_end(s, q_end, s[val_start], in_dq, in_sq):
+      if not quoted or quoted == "[REDACTED]":
+        return None, sep_end
+      if sep == ":" and not flag and key in _PROSE_COMPOUND_KEYS:
+        return None, sep_end
+      if not flag and "api" not in key and _is_numeric_token_metric_key(key) and _is_json_metric_number(quoted):
+        return None, sep_end
+      return (span_start, q_end), q_end
+    c_dq, c_sq = in_dq and s[val_start] != '"', in_sq and s[val_start] != "'"
+    trim_end = _trim_val_end(s, q_end, _scan_compound_end(s, q_end, c_dq, c_sq, True), c_dq, c_sq)
+    return (span_start, trim_end), trim_end
+  end = _scan_compound_end(s, val_start, in_dq, in_sq, False)
+  bare_end = _trim_val_end(s, val_start, end, in_dq, in_sq)
+  v = s[val_start:bare_end]
+  if not v or v == "[REDACTED]" or v.lower() in _BENIGN_BARE_LITERALS or (flag and not sep and v.startswith("-")):
+    return None, sep_end
+  if key.endswith(("account" + "key", "sharedaccess" + "key", "storage_" + "key", "access_" + "key")):
+    return (span_start, bare_end), bare_end
+  if ("pa" + "ss") in key or ("p" + "wd") in key or ("sec" + "ret") in key:
     if sep == ":" and not flag and key in _PROSE_COMPOUND_KEYS:
       return None, sep_end
-    if not flag and "api" not in key and _is_numeric_token_metric_key(key) and _is_json_metric_number(quoted):
-      return None, sep_end
-    return (span_start, q_end), q_end
-  end = val_start
-  while end < len(s) and s[end] not in (" ", "\t", "\n", "\f", "\r"): end += 1
-  bare_end = end
-  while bare_end > val_start and s[bare_end - 1] in ",;)\"']}" and not (s[bare_end - 1] == "]" and s.endswith("[REDACTED]", val_start, bare_end)):
-    bare_end -= 1
-  v = s[val_start:bare_end]
-  if not v or v == "[REDACTED]" or v.lower() in _BENIGN_BARE_LITERALS: return None, sep_end
-  key = m.group("key").lower()
-  if ("pa" + "ss") in key or ("p" + "wd") in key or ("sec" + "ret") in key:
-    if sep == ":" and not flag and key in _PROSE_COMPOUND_KEYS: return None, sep_end
-    return ((span_start, bare_end), bare_end) if len(v) >= 4 else (None, sep_end)
-  if not flag and "api" not in key and _is_numeric_token_metric_key(key) and _is_json_metric_number(v): return None, sep_end
-  if len(v) >= 8 or (len(v) >= 6 and any("0" <= c <= "9" for c in v)): return (span_start, bare_end), bare_end
+    if len(v) >= 4:
+      return (span_start, bare_end), bare_end
+    raw_end = end
+    while raw_end > val_start and (s[raw_end - 1] in ",;" or (s[raw_end - 1] == '"' and in_dq) or (s[raw_end - 1] == "'" and in_sq)):
+      raw_end -= 1
+    return ((span_start, raw_end), raw_end) if (raw_end - val_start) >= 4 else (None, sep_end)
+  if not flag and "api" not in key and _is_numeric_token_metric_key(key) and _is_json_metric_number(v):
+    return None, sep_end
+  if len(v) >= 8 or (len(v) >= 6 and any("0" <= c <= "9" for c in v)):
+    return (span_start, bare_end), bare_end
   return None, sep_end
 
+
 def _find_cred_assign_spans(s: str) -> list[tuple[int, int]]:
-  if ":" not in s and "=" not in s and "--" not in s: return []
+  if ":" not in s and "=" not in s and "--" not in s:
+    return []
   spans: list[tuple[int, int]] = []
-  off, n = 0, len(s)
+  off, n, qpos, in_dq, in_sq = 0, len(s), 0, False, False
   while off < n:
     m = _CRED_ASSIGN_RE.search(s, off)
-    if m is None: break
-    span, next_off = _eval_cred_assign_match(s, m)
-    if span is not None: spans.append(span)
+    if m is None:
+      break
+    qpos, in_dq, in_sq = _advance_quote_state(s, qpos, m.end(), in_dq, in_sq)
+    span, next_off = _eval_cred_assign_match(s, m, in_dq, in_sq)
+    if span is not None:
+      spans.append(span)
     off = next_off if next_off > off else max(m.end(), off + 1)
   return spans
 
+
+def _is_clean_auth_redacted(val: str) -> bool:
+  v = val.strip()
+  if not v or v == "[REDACTED]":
+    return True
+  parts = v.split(None, 1)
+  return len(parts) == 2 and parts[0].lower() in _AUTH_SCHEMES and parts[1].strip() == "[REDACTED]"
+
+
+def _find_auth_spans(s: str) -> list[tuple[int, int]]:
+  if "auth" not in s.lower():
+    return []
+  spans: list[tuple[int, int]] = []
+  off, n, qpos, in_dq, in_sq = 0, len(s), 0, False, False
+  while off < n:
+    m = _AUTH_ASSIGN_RE.search(s, off)
+    if m is None:
+      break
+    qpos, in_dq, in_sq = _advance_quote_state(s, qpos, m.end(), in_dq, in_sq)
+    sep, val_start = m.group("sep"), m.end()
+    qopen, qclose = m.group("qopen"), m.group("qclose")
+    span_start = m.start("qopen") if qopen and qopen == qclose else m.start("key")
+    if val_start >= n or s[val_start] in ("\n", "\r"):
+      off = val_start + 1
+      continue
+    quoted, q_end = _scan_quoted_value(s, val_start)
+    if q_end >= 0 and quoted is not None:
+      if _is_quoted_val_end(s, q_end, s[val_start], in_dq, in_sq):
+        if not _is_clean_auth_redacted(quoted):
+          spans.append((span_start, q_end))
+        off = q_end
+        continue
+      c_dq, c_sq = in_dq and s[val_start] != '"', in_sq and s[val_start] != "'"
+      trim_end = _trim_val_end(s, q_end, _scan_compound_end(s, q_end, c_dq, c_sq, True), c_dq, c_sq)
+      spans.append((span_start, trim_end))
+      off = trim_end
+      continue
+    if sep == ":":
+      end = val_start
+      while end < n and s[end] not in ("\n", "\r"):
+        if s[end] == "\\" and end + 1 < n and s[end + 1] not in ("\n", "\r"):
+          end += 2
+          continue
+        if ((s[end] == '"' and in_dq) or (s[end] == "'" and in_sq)) and (end + 1 >= n or s[end + 1] in (" ", "\t", "\n", "\f", "\r", ",", ";", ")", "]", "}")):
+          break
+        end += 1
+      v = s[val_start:end].rstrip(" \t")
+      if not _is_clean_auth_redacted(v):
+        spans.append((span_start, val_start + len(v)))
+      off = end
+      continue
+    end = _scan_compound_end(s, val_start, in_dq, in_sq, False)
+    first_tok = s[val_start:end]
+    ws = end
+    while ws < n and s[ws] in (" ", "\t"):
+      ws += 1
+    is_scheme = bool(_AUTH_SCHEME_RE.match(first_tok)) and first_tok.lower() not in _BENIGN_BARE_LITERALS
+    if ws > end and ws < n and s[ws] not in ("\n", "\r") and (first_tok == "[REDACTED]" or is_scheme) and not ((s[ws] == '"' and in_dq) or (s[ws] == "'" and in_sq)):
+      eol = ws
+      while eol < n and s[eol] not in ("\n", "\r"):
+        if s[eol] == "\\" and eol + 1 < n and s[eol + 1] not in ("\n", "\r"):
+          eol += 2
+          continue
+        if ((s[eol] == '"' and in_dq) or (s[eol] == "'" and in_sq)) and (eol + 1 >= n or s[eol + 1] in (" ", "\t", "\n", "\f", "\r", ",", ";", ")", "]", "}")):
+          break
+        eol += 1
+      rest = s[ws:eol].rstrip(" \t")
+      if not (first_tok.lower() in _AUTH_SCHEMES and rest == "[REDACTED]"):
+        spans.append((span_start, ws + len(rest)))
+      off = eol
+      continue
+    bare_end = _trim_val_end(s, val_start, end, in_dq, in_sq)
+    v = s[val_start:bare_end]
+    if v and v != "[REDACTED]" and v.lower() not in _BENIGN_BARE_LITERALS:
+      spans.append((span_start, bare_end))
+    off = max(bare_end, m.end())
+  return spans
+
+
+def _is_kv_auth_secret(key: str, qopen: str | None, qclose: str | None, sep: str, val_q: str, val: str, unclosed: bool = False) -> bool:
+  if not val or val == "[REDACTED]":
+    return False
+  if val.startswith("[REDACTED]"):
+    return True
+  tok = val.split(None, 1)[0] if unclosed else val
+  if key == "au" + "th" and qopen == '"' and qclose == '"' and sep == ":" and val_q == '"':
+    return bool(_B64_AUTH8_RE.match(tok))
+  if key.startswith("creden"):
+    return bool(_CRED_VAL16_RE.match(tok))
+  return bool(_B64_AUTH16_RE.match(tok))
+
+
+def _find_kv_auth_spans(s: str) -> list[tuple[int, int]]:
+  low = s.lower()
+  if "au" + "th" not in low and "dockerconfig" + "json" not in low and "creden" + "tial" not in low:
+    return []
+  spans: list[tuple[int, int]] = []
+  off, n, qpos, in_dq, in_sq = 0, len(s), 0, False, False
+  while off < n:
+    m = _KV_AUTH_RE.search(s, off)
+    if m is None:
+      break
+    qpos, in_dq, in_sq = _advance_quote_state(s, qpos, m.end(), in_dq, in_sq)
+    qopen, qclose, key, sep, val_start = m.group("qopen"), m.group("qclose"), m.group("key").lower(), m.group("sep"), m.end()
+    span_start = m.start("qopen") if qopen and qopen == qclose else m.start("key")
+    if val_start >= n or s[val_start] in ("\n", "\r"):
+      off = val_start + 1
+      continue
+    quoted, q_end = _scan_quoted_value(s, val_start)
+    if q_end >= 0 and quoted is not None:
+      if _is_quoted_val_end(s, q_end, s[val_start], in_dq, in_sq):
+        if _is_kv_auth_secret(key, qopen, qclose, sep, s[val_start], quoted, False):
+          spans.append((span_start, q_end))
+        off = q_end
+        continue
+      c_dq, c_sq = in_dq and s[val_start] != '"', in_sq and s[val_start] != "'"
+      trim_end = _trim_val_end(s, q_end, _scan_compound_end(s, q_end, c_dq, c_sq, True), c_dq, c_sq)
+      if quoted.startswith("[REDACTED]") or s[q_end:q_end + 1] in ('"', "'") or _is_kv_auth_secret(key, qopen, qclose, sep, s[val_start], quoted, False) or (not quoted and s[q_end:q_end + 1] != ">"):
+        spans.append((span_start, trim_end))
+      off = trim_end
+      continue
+    if s[val_start] in ('"', "'"):
+      end = val_start + 1
+      while end < n and s[end] not in ("\n", "\r"):
+        end += 1
+      inner = s[val_start + 1:end].rstrip(" \t")
+      if _is_kv_auth_secret(key, qopen, qclose, sep, s[val_start], inner, True):
+        spans.append((span_start, end))
+      off = end
+      continue
+    end = _scan_compound_end(s, val_start, in_dq, in_sq, False)
+    bare_end = _trim_val_end(s, val_start, end, in_dq, in_sq)
+    v = s[val_start:bare_end]
+    if _is_kv_auth_secret(key, qopen, qclose, sep, "", v, False):
+      spans.append((span_start, bare_end))
+    off = max(bare_end, m.end())
+  return spans
+
+
+def _is_cli_flag_secret(line: str, val_start: int, val_end: int, in_dq: bool, in_sq: bool, mode: str) -> bool:
+  val = line[val_start:_trim_val_end(line, val_start, val_end, in_dq, in_sq)]
+  if not val or val in ("[REDACTED]", '"[REDACTED]"', "'[REDACTED]'"):
+    return False
+  if not mode:
+    return True
+  if mode == "cookie":
+    if "[REDACTED]" in val:
+      return True
+    parts = val.split("=")
+    return len(parts) > 1 and any(parts[i].strip("\"' \t") and parts[i + 1].strip("\"' \t") for i in range(len(parts) - 1))
+  if mode == "openssl":
+    if len(val) >= 2 and val[0] == val[-1] and val[0] in ('"', "'") and val[1:6].lower() == "pa" + "ss:":
+      return val[6:-1] != "[REDACTED]"
+    if val[:5].lower() == "pa" + "ss:":
+      return val[5:] != "[REDACTED]"
+    return val[:6].lower() in ('"pa' + "ss:", "'pa" + "ss:")
+  m = _USER_CRED_VAL_RE.match(val)
+  if m is None:
+    return False
+  q, rest = m.group("q"), m.group("rest")
+  if not rest:
+    return False
+  if q:
+    return rest not in (q, "[REDACTED]" + q, "[REDACTED]\\" + q)
+  return rest not in ("[REDACTED]", '"[REDACTED]"', "'[REDACTED]'")
+
+
 def _find_cli_flag_secret_spans(s: str) -> list[tuple[int, int]]:
-  red_re = re.compile(r'(?:\[REDACTED\]|"\[REDACTED\]"|\'\[REDACTED\]\')[,;\]}]*|(?:\[REDACTED\]["\']|"\[REDACTED\]"\'|\'\[REDACTED\]\'")[,\]}]*')
   spans: list[tuple[int, int]] = []
   off = 0
   for line in s.split("\n"):
     low = line.lower()
-    for needles, tool_re, flag_re in _CLI_FLAG_SPECS:
+    for needles, tool_re, flag_re, mode in _CLI_FLAG_SPECS:
       if not any(nd in low for nd in needles):
         continue
-      pos = 0
+      if mode == "cookie" and "=" not in line and "[REDACTED]" not in line:
+        continue
+      if mode == "userpass" and ":" not in line and "%" not in line:
+        continue
+      pos, qpos, in_dq, in_sq = 0, 0, False, False
+      if tool_re is None:
+        while pos < len(line):
+          cand = flag_re.search(line, pos)
+          if cand is None:
+            break
+          qpos, in_dq, in_sq = _advance_quote_state(line, qpos, cand.end(), in_dq, in_sq)
+          v_end = _scan_compound_end(line, cand.end(), in_dq, in_sq, False)
+          if _is_cli_flag_secret(line, cand.end(), v_end, in_dq, in_sq, mode):
+            end = _trim_val_end(line, cand.end(), v_end, in_dq, in_sq) if mode else v_end
+            spans.append((off + cand.start(), off + end))
+            pos = max(end, cand.end() + 1)
+          else:
+            pos = cand.end() if (mode == "cookie" and cand.end() < len(line) and line[cand.end()] == "-" and "=" not in line[cand.end():v_end]) else max(v_end, cand.end() + 1)
+        continue
       while pos < len(line):
         tm = tool_re.search(line, pos)
         if tm is None:
           break
-        fpos, fm = tm.end(), None
+        fpos, fm, fm_end = tm.end(), None, -1
         while fpos < len(line):
           cand = flag_re.search(line, fpos)
           if cand is None:
             break
-          if red_re.fullmatch(cand.group("val")):
-            fpos = cand.end()
+          qpos, in_dq, in_sq = _advance_quote_state(line, qpos, cand.end(), in_dq, in_sq)
+          v_end = _scan_compound_end(line, cand.end(), in_dq, in_sq, False)
+          if not _is_cli_flag_secret(line, cand.end(), v_end, in_dq, in_sq, mode):
+            fpos = max(v_end, cand.end() + 1)
             continue
-          fm = cand
+          fm, fm_end = cand, v_end
           break
         if fm is None:
           break
@@ -610,14 +947,16 @@ def _find_cli_flag_secret_spans(s: str) -> list[tuple[int, int]]:
           if ntm is None:
             break
           cur_tm = ntm
-        span_start, span_end, fpos = cur_tm.start(), fm.end(), fm.end()
+        span_start, span_end, fpos = cur_tm.start(), fm_end, fm_end
         while fpos < len(line):
           nfm = flag_re.search(line, fpos)
           if nfm is None or tool_re.search(line, fpos, nfm.start()) is not None:
             break
-          if not red_re.fullmatch(nfm.group("val")):
-            span_end = nfm.end()
-          fpos = nfm.end()
+          qpos, in_dq, in_sq = _advance_quote_state(line, qpos, nfm.end(), in_dq, in_sq)
+          nv_end = _scan_compound_end(line, nfm.end(), in_dq, in_sq, False)
+          if _is_cli_flag_secret(line, nfm.end(), nv_end, in_dq, in_sq, mode):
+            span_end = nv_end
+          fpos = max(nv_end, nfm.end() + 1)
         spans.append((off + span_start, off + span_end))
         pos = span_end
     off += len(line) + 1
@@ -828,10 +1167,11 @@ def _pat_may_match(pat: re.Pattern[str], text: str, low_cache: list[str | None])
   return any(n in low_cache[0] for n in needles)
 
 def _find_secret_spans(s: str, patterns: list[re.Pattern[str]]) -> list[tuple[int, int]]:
-  spans = _find_pem_spans(s) + _find_cred_assign_spans(s) + _find_cli_flag_secret_spans(s)
+  spans = _find_pem_spans(s) + _find_cred_assign_spans(s) + _find_auth_spans(s) + _find_kv_auth_spans(s) + _find_cli_flag_secret_spans(s)
   low_cache: list[str | None] = [None]
   for pat in patterns:
-    if _pat_may_match(pat, s, low_cache): spans.extend((m.start(), m.end()) for m in pat.finditer(s) if m.start() < m.end())
+    if _pat_may_match(pat, s, low_cache):
+      spans.extend((m.start(), m.end()) for m in pat.finditer(s) if m.start() < m.end())
   return spans
 
 def redact_key_blocks(text: str) -> str:
@@ -948,20 +1288,17 @@ def load_patterns(redact_file: str | None) -> tuple[list[re.Pattern[str]], str |
 
 def redact_text(text: str, patterns: list[re.Pattern[str]]) -> str:
   out = redact_key_blocks(text)
+  spans = _find_cred_assign_spans(out) + _find_auth_spans(out) + _find_kv_auth_spans(out) + _find_cli_flag_secret_spans(out)
   low_cache: list[str | None] = [None]
   for pat in patterns:
     if _pat_may_match(pat, out, low_cache):
-      new_out = pat.sub("[REDACTED]", out)
-      if new_out != out: out, low_cache[0] = new_out, None
-  extra_spans = _find_cred_assign_spans(out) + _find_cli_flag_secret_spans(out)
-  if extra_spans: out = _apply_redaction_spans(out, extra_spans)
+      spans.extend((m.start(), m.end()) for m in pat.finditer(out) if m.start() < m.end())
   if "\x00" in out:
     idx_map = [i for i, ch in enumerate(out) if ch != "\x00"]
     nul_stripped = "".join(out[i] for i in idx_map)
-    spans = [(idx_map[s], idx_map[e - 1] + 1) for s, e in _find_secret_spans(nul_stripped, patterns) if s < e <= len(idx_map)]
+    spans.extend((idx_map[s], idx_map[e - 1] + 1) for s, e in _find_secret_spans(nul_stripped, patterns) if s < e <= len(idx_map))
     spans.extend(_find_secret_spans(out.replace("\x00", " "), patterns))
-    if spans: out = _apply_redaction_spans(out, spans)
-  return out
+  return _apply_redaction_spans(out, spans) if spans else out
 
 def is_sensitive_unredacted_pair(key: Any, val: Any) -> bool:
   if not isinstance(key, str) or val is None or isinstance(val, bool) or val in ("", "[REDACTED]", [], (), {}):
@@ -974,7 +1311,7 @@ def is_sensitive_unredacted_pair(key: Any, val: Any) -> bool:
     return not ("api" not in low and _is_numeric_token_metric_key(low) and _is_json_metric_number(val))
   if isinstance(val, (int, float)):
     return not ("api" not in low and _is_numeric_token_metric_key(low) and _is_json_metric_number(str(val)))
-  return isinstance(val, (list, tuple, dict))
+  return True
 
 def redact_obj(obj: Any, patterns: list[re.Pattern[str]]) -> Any:
   if isinstance(obj, str):

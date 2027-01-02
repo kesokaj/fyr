@@ -226,15 +226,88 @@ func isBenignTokensBacktick(s string, keyStart, keyEnd int, sep, flag string, se
 	return isValidJSONSequence(body)
 }
 
+func isQuotedValueTerminator(b byte) bool {
+	switch b {
+	case ' ', '\t', '\n', '\f', '\r', ',', ';', ')', ']', '}':
+		return true
+	}
+	return false
+}
+
+func isQuoteToggle(s string, lineStart, i int, open bool) bool {
+	if open || i == lineStart || !isPEMAlnum(s[i-1]) {
+		return true
+	}
+	switch s[i-1] {
+	case 'r', 'R', 'b', 'B', 'u', 'U', 'f', 'F':
+		return i == lineStart+1 || !isPEMAlnum(s[i-2])
+	}
+	return false
+}
+
+func hasOpenQuoteBefore(s string, pos int, q byte) bool {
+	lineStart := strings.LastIndexAny(s[:pos], "\n\r") + 1
+	inDQ, inSQ := false, false
+	for i := lineStart; i < pos; i++ {
+		ch := s[i]
+		if ch == '\\' && (inDQ || inSQ) && i+1 < pos {
+			i++
+			continue
+		}
+		if ch == '"' && !inSQ && isQuoteToggle(s, lineStart, i, inDQ) {
+			inDQ = !inDQ
+		} else if ch == '\'' && !inDQ && isQuoteToggle(s, lineStart, i, inSQ) {
+			inSQ = !inSQ
+		}
+	}
+	if q == '"' {
+		return inDQ
+	}
+	return inSQ
+}
+
+func hasUnclosedParenBefore(s string, pos int) bool {
+	lineStart := strings.LastIndexAny(s[:pos], "\n\r") + 1
+	depth := 0
+	for i := lineStart; i < pos; i++ {
+		if s[i] == '(' {
+			depth++
+		} else if s[i] == ')' && depth > 0 {
+			depth--
+		}
+	}
+	return depth > 0
+}
+
+func isQuotedValueClosedCleanly(s string, valStart, closeEnd int, q byte) bool {
+	if closeEnd >= len(s) || isQuotedValueTerminator(s[closeEnd]) {
+		return true
+	}
+	otherQ := byte('\'')
+	if q == '\'' {
+		otherQ = '"'
+	}
+	return s[closeEnd] == otherQ && hasOpenQuoteBefore(s, valStart, otherQ) && (closeEnd+1 >= len(s) || isQuotedValueTerminator(s[closeEnd+1]))
+}
+
 func matchQuotedSecretValue(s string, valStart int) (accepted, handled bool) {
 	if valStart >= len(s) || (s[valStart] != '"' && s[valStart] != '\'') {
 		return false, false
 	}
-	end := strings.IndexByte(s[valStart+1:], s[valStart])
-	if end < 0 {
-		return false, false
+	q := s[valStart]
+	i := valStart + 1
+	for i < len(s) && s[i] != '\n' && s[i] != '\r' {
+		if s[i] == '\\' && i+1 < len(s) && s[i+1] != '\n' && s[i+1] != '\r' {
+			i += 2
+			continue
+		}
+		if s[i] == q {
+			return i > valStart+1 || !isQuotedValueClosedCleanly(s, valStart, i+1, q), true
+		}
+		i++
 	}
-	return end > 0, true
+	unclosed := i > valStart+1 && !hasOpenQuoteBefore(s, valStart, q)
+	return unclosed, unclosed
 }
 
 func scanBareSecretToken(s string, start int) string {
@@ -273,7 +346,13 @@ func evalSecretMatch(s string, loc []int, off int) (bool, int) {
 		if isBenignPassProse(key, sep, flag) {
 			return false, sepEnd
 		}
-		return len(trimSecretBare(scanBareSecretToken(s, valStart))) >= 4, sepEnd
+		bare := scanBareSecretToken(s, valStart)
+		trimmed := trimSecretBare(bare)
+		if len(trimmed) >= 4 {
+			return true, sepEnd
+		}
+		raw := strings.TrimRight(bare, ",;")
+		return trimmed != "" && len(raw) >= 4 && !hasUnclosedParenBefore(s, keyStart), sepEnd
 	}
 	if isBenignTokensBacktick(s, keyStart, keyEnd, sep, flag, sepEnd, valStart) {
 		return false, sepEnd

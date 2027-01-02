@@ -648,9 +648,11 @@ func assertPreflightHelperASTParityNegativeControls(t *testing.T, fyrScript, pro
 var (
 	sharedGuardRedactionFuncs = []string{
 		"_is_json_metric_number", "_is_numeric_token_metric_key", "_scan_quoted_value",
-		"_eval_cred_assign_match", "_find_cred_assign_spans", "_find_cli_flag_secret_spans", "_is_orphan_pem_close_match",
-		"_find_orphan_close_matches", "_is_pgp_checksum", "_is_valid_b64", "_scan_b64_flags",
-		"_is_strong_pem_b64", "_classify_pem_line", "_scan_orphan_pem_tail_idx",
+		"_advance_quote_state", "_is_quoted_val_end", "_trim_val_end", "_is_field_sep", "_scan_compound_end",
+		"_eval_cred_assign_match", "_find_cred_assign_spans", "_is_clean_auth_redacted", "_find_auth_spans",
+		"_is_kv_auth_secret", "_find_kv_auth_spans", "_is_cli_flag_secret", "_find_cli_flag_secret_spans",
+		"_is_orphan_pem_close_match", "_find_orphan_close_matches", "_is_pgp_checksum", "_is_valid_b64",
+		"_scan_b64_flags", "_is_strong_pem_b64", "_classify_pem_line", "_scan_orphan_pem_tail_idx",
 		"_has_matching_non_private_pem_open", "_prefixed_pem_line_start",
 		"_orphan_pem_escaped_nl_start", "_orphan_pem_span_start", "_find_pem_spans",
 		"_apply_redaction_spans", "_pat_may_match", "_find_secret_spans",
@@ -659,7 +661,9 @@ var (
 	}
 	sharedGuardRedactionConsts = []string{
 		"KEY_BLOCK_OPEN_RE", "KEY_BLOCK_CLOSE_RE", "SENSITIVE_KEY_RE",
-		"_CRED_ASSIGN_RE", "_BUILTIN_PAT_SPECS", "_CLI_FLAG_SPECS", "_PEM_CLOSE_CANDIDATE_RE",
+		"_CRED_ASSIGN_RE", "_AUTH_ASSIGN_RE", "_AUTH_SCHEMES", "_AUTH_SCHEME_RE",
+		"_KV_AUTH_RE", "_B64_AUTH8_RE", "_B64_AUTH16_RE", "_CRED_VAL16_RE", "_USER_CRED_VAL_RE",
+		"_BUILTIN_PAT_SPECS", "_CLI_FLAG_SPECS", "_PEM_CLOSE_CANDIDATE_RE",
 	}
 	sharedGuardPathFuncs = []string{
 		"_has_control_chars", "_valid_env_home", "_expand_tilde",
