@@ -13,8 +13,8 @@ func TestWorkflowRedactPhase4Hardening(t *testing.T) {
 		t.Skip("python3 not found")
 	}
 	pyCheck := `
-import importlib.util, sys, time
-spec = importlib.util.spec_from_file_location("fyr_wf_redact", sys.argv[1])
+import importlib.util, os, sys, time
+spec = importlib.util.spec_from_file_location("fyr_workflow_lib", os.path.abspath(sys.argv[1]))
 mod = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mod)
 
@@ -225,7 +225,32 @@ for sample, leaks in (
         assert leak not in out and "[REDACTED]" in out, f"CLI quoted leaked {leak!r} in {out!r}"
     assert mod.redact_text(out) == out, f"CLI quoted not idempotent: {out!r}"
 `
-	if out, err := exec.Command(pyBin, "-B", "-c", pyCheck, filepath.Join("workflows", "fyr_wf_redact.py")).CombinedOutput(); err != nil {
+	if out, err := exec.Command(pyBin, "-B", "-c", pyCheck, filepath.Join("workflows", "fyr_workflow_lib.py")).CombinedOutput(); err != nil {
 		t.Fatalf("fyr_wf_redact Phase 4 hardening check failed: %v\n%s", err, out)
+	}
+}
+
+func TestWorkflowRedactSplitUnboundFailClosed(t *testing.T) {
+	t.Parallel()
+	pyBin, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 not in PATH")
+	}
+	const pyCheck = `
+import importlib.util, os, sys
+mod_path = os.path.abspath(sys.argv[1])
+spec = importlib.util.spec_from_file_location("fyr_wf_redact_unbound", mod_path)
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+for fn_name in ("redact_text", "_redact_key_blocks"):
+    try:
+        getattr(mod, fn_name)("secret")
+    except RuntimeError as exc:
+        assert "_bind_deps" in str(exc), f"unexpected error: {exc!r}"
+    else:
+        raise AssertionError(f"{fn_name} did not fail closed before _bind_deps()")
+`
+	if out, err := exec.Command(pyBin, "-B", "-c", pyCheck, filepath.Join("workflows", "fyr_wf_redact.py")).CombinedOutput(); err != nil {
+		t.Fatalf("fyr_wf_redact unbound fail-closed check failed: %v\n%s", err, out)
 	}
 }

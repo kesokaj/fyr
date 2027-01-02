@@ -467,7 +467,10 @@ for name, mod in mods:
 
 	t.Run("blast_radius_smuggling_and_five_script_parity", func(t *testing.T) {
 		t.Parallel()
-		wfRedactPath := filepath.Join(filepath.Dir(filepath.Dir(fyrAuditDir(t))), "workflows", "fyr_wf_redact.py")
+		wfRedactPath, err := filepath.Abs(filepath.Join(filepath.Dir(filepath.Dir(fyrAuditDir(t))), "workflows", "fyr_workflow_lib.py"))
+		if err != nil {
+			t.Fatal(err)
+		}
 		py := `
 import importlib.util, sys, time
 from pathlib import Path

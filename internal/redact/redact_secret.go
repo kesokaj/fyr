@@ -12,7 +12,7 @@ import (
 // to sepEnd (never past bare tokens) and scanning stays strictly linear O(N)
 // with O(1) stack depth.
 var (
-	credAssignRe = regexp.MustCompile(`(?i)(?:^|[^a-z0-9]|\\[nrt])(?P<flag>--)?(?P<key>(?:[a-z0-9_][a-z0-9_-]*[_-])?(?:pass|pwd)[a-z0-9_-]*|(?:[a-z0-9_][a-z0-9_-]*)?(?:pass(?:word|wd|phrase)|secret|token|api[_-]?key)[a-z0-9_-]*)["']?\s*(?P<sep>[:=]|\s)\s*`)
+	credAssignRe = regexp.MustCompile(`(?i)(?:^|[^a-z0-9]|\\[nrt])(?P<flag>--)?(?P<key>(?:[a-z0-9_][a-z0-9_-]*[_-])?(?:pass|pwd)[a-z0-9_-]*|(?:[a-z0-9_][a-z0-9_-]*)?(?:pass(?:word|wd|phrase)|secret|token|api[_-]?key)[a-z0-9_-]*)(?:\\?["'])?\s*(?P<sep>[:=]|\s)\s*`)
 	credFlagIdx  = credAssignRe.SubexpIndex("flag")
 	credKeyIdx   = credAssignRe.SubexpIndex("key")
 	credSepIdx   = credAssignRe.SubexpIndex("sep")
@@ -226,107 +226,26 @@ func isBenignTokensBacktick(s string, keyStart, keyEnd int, sep, flag string, se
 	return isValidJSONSequence(body)
 }
 
-func isQuotedValueTerminator(b byte) bool {
-	switch b {
-	case ' ', '\t', '\n', '\f', '\r', ',', ';', ')', ']', '}':
-		return true
-	}
-	return false
-}
-
-func isQuoteToggle(s string, lineStart, i int, open bool) bool {
-	if open || i == lineStart || !isPEMAlnum(s[i-1]) {
-		return true
-	}
-	switch s[i-1] {
-	case 'r', 'R', 'b', 'B', 'u', 'U', 'f', 'F':
-		return i == lineStart+1 || !isPEMAlnum(s[i-2])
-	}
-	return false
-}
-
-func hasOpenQuoteBefore(s string, pos int, q byte) bool {
-	lineStart := strings.LastIndexAny(s[:pos], "\n\r") + 1
-	inDQ, inSQ := false, false
-	for i := lineStart; i < pos; i++ {
-		ch := s[i]
-		if ch == '\\' && (inDQ || inSQ) && i+1 < pos {
-			i++
-			continue
-		}
-		if ch == '"' && !inSQ && isQuoteToggle(s, lineStart, i, inDQ) {
-			inDQ = !inDQ
-		} else if ch == '\'' && !inDQ && isQuoteToggle(s, lineStart, i, inSQ) {
-			inSQ = !inSQ
-		}
-	}
-	if q == '"' {
-		return inDQ
-	}
-	return inSQ
-}
-
-func hasUnclosedParenBefore(s string, pos int) bool {
-	lineStart := strings.LastIndexAny(s[:pos], "\n\r") + 1
-	depth := 0
-	for i := lineStart; i < pos; i++ {
-		if s[i] == '(' {
-			depth++
-		} else if s[i] == ')' && depth > 0 {
-			depth--
-		}
-	}
-	return depth > 0
-}
-
-func isQuotedValueClosedCleanly(s string, valStart, closeEnd int, q byte) bool {
-	if closeEnd >= len(s) || isQuotedValueTerminator(s[closeEnd]) {
-		return true
-	}
-	otherQ := byte('\'')
-	if q == '\'' {
-		otherQ = '"'
-	}
-	return s[closeEnd] == otherQ && hasOpenQuoteBefore(s, valStart, otherQ) && (closeEnd+1 >= len(s) || isQuotedValueTerminator(s[closeEnd+1]))
-}
-
-func matchQuotedSecretValue(s string, valStart int) (accepted, handled bool) {
-	if valStart >= len(s) || (s[valStart] != '"' && s[valStart] != '\'') {
-		return false, false
-	}
-	q := s[valStart]
-	i := valStart + 1
-	for i < len(s) && s[i] != '\n' && s[i] != '\r' {
-		if s[i] == '\\' && i+1 < len(s) && s[i+1] != '\n' && s[i+1] != '\r' {
-			i += 2
-			continue
-		}
-		if s[i] == q {
-			return i > valStart+1 || !isQuotedValueClosedCleanly(s, valStart, i+1, q), true
-		}
-		i++
-	}
-	unclosed := i > valStart+1 && !hasOpenQuoteBefore(s, valStart, q)
-	return unclosed, unclosed
-}
-
-func scanBareSecretToken(s string, start int) string {
-	end := start
-	for end < len(s) {
-		switch s[end] {
-		case ' ', '\t', '\n', '\f', '\r':
-			return s[start:end]
-		}
-		end++
-	}
-	return s[start:end]
-}
-
 func trimSecretBare(bare string) string {
 	return strings.TrimRight(bare, `,;)`)
 }
 
-func evalSecretMatch(s string, loc []int, off int) (bool, int) {
+func isShortPassSecret(bare string, parenDepth int) bool {
+	trimmed := trimSecretBare(bare)
+	if len(trimmed) >= 4 {
+		return true
+	}
+	if trimmed == "" {
+		return false
+	}
+	raw := strings.TrimRight(bare, ",;")
+	for rem := parenDepth; rem > 0 && len(raw) > 0 && raw[len(raw)-1] == ')'; rem-- {
+		raw = raw[:len(raw)-1]
+	}
+	return len(raw) >= 4
+}
+
+func evalSecretMatch(s string, loc []int, off int, cur *secretScanCursor) (bool, int) {
 	sepStart, sepEnd := off+loc[2*credSepIdx], off+loc[2*credSepIdx+1]
 	valStart := off + loc[1]
 	sep := strings.TrimSpace(s[sepStart:sepEnd])
@@ -337,27 +256,24 @@ func evalSecretMatch(s string, loc []int, off int) (bool, int) {
 	if sep == "" && flag == "" {
 		return false, sepEnd // a word, not an assignment or a flag
 	}
-	if accepted, handled := matchQuotedSecretValue(s, valStart); handled {
+	keyStart, keyEnd := off+loc[2*credKeyIdx], off+loc[2*credKeyIdx+1]
+	cur.advanceTo(s, keyStart)
+	parenDepth := cur.parenDepth
+	cur.advanceTo(s, valStart)
+	if accepted, handled := matchQuotedSecretValue(s, valStart, cur.inDQ, cur.inSQ); handled {
 		return accepted, sepEnd
 	}
-	keyStart, keyEnd := off+loc[2*credKeyIdx], off+loc[2*credKeyIdx+1]
 	key := strings.ToLower(s[keyStart:keyEnd])
 	if isPassLikeKey(key) {
 		if isBenignPassProse(key, sep, flag) {
 			return false, sepEnd
 		}
-		bare := scanBareSecretToken(s, valStart)
-		trimmed := trimSecretBare(bare)
-		if len(trimmed) >= 4 {
-			return true, sepEnd
-		}
-		raw := strings.TrimRight(bare, ",;")
-		return trimmed != "" && len(raw) >= 4 && !hasUnclosedParenBefore(s, keyStart), sepEnd
+		return isShortPassSecret(scanBareSecretToken(s, valStart, cur.inDQ, cur.inSQ), parenDepth), sepEnd
 	}
 	if isBenignTokensBacktick(s, keyStart, keyEnd, sep, flag, sepEnd, valStart) {
 		return false, sepEnd
 	}
-	v := trimSecretBare(scanBareSecretToken(s, valStart))
+	v := trimSecretBare(scanBareSecretToken(s, valStart, cur.inDQ, cur.inSQ))
 	if isBenignNumericTokenCount(key, flag, v) {
 		return false, sepEnd
 	}
@@ -368,12 +284,13 @@ func evalSecretMatch(s string, loc []int, off int) (bool, int) {
 // sepEnd when a match is rejected so inner secret assignments after benign
 // prefixes or inside backtick JSON payloads are always examined.
 func hasSecretAssignment(s string) bool {
+	var cur secretScanCursor
 	for off := 0; off < len(s); {
 		loc := credAssignRe.FindStringSubmatchIndex(s[off:])
 		if loc == nil {
 			return false
 		}
-		accepted, nextOff := evalSecretMatch(s, loc, off)
+		accepted, nextOff := evalSecretMatch(s, loc, off, &cur)
 		if accepted {
 			return true
 		}

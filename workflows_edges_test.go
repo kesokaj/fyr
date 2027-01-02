@@ -6554,7 +6554,7 @@ func TestWorkflowRedactOrphanPEMEdgeCases(t *testing.T) {
 	if err != nil {
 		t.Skip("python3 not installed")
 	}
-	absRedact, err := filepath.Abs("workflows/fyr_wf_redact.py")
+	absRedact, err := filepath.Abs("workflows/fyr_workflow_lib.py")
 	if err != nil {
 		t.Fatal(err)
 	}

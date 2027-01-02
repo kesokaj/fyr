@@ -619,7 +619,7 @@ func assertPreflightHelperASTParityNegativeControls(t *testing.T, fyrScript, pro
 		wantHelper string
 		wantDetail string
 	}{
-		{"mutated_verbatim_helper", false, "depth += 1", "depth += 2", "extract_inline_md_targets", "AST drift"},
+		{"mutated_verbatim_helper", false, "      if ch == \"(\":\n        depth += 1", "      if ch == \"(\":\n        depth += 2", "extract_inline_md_targets", "AST drift"},
 		{"mutated_confinement_seam", false, "if not _is_within(candidate, root_resolved):", "if not _is_within(candidate, root):", "check_markdown_links", "AST drift"},
 		{"mutated_fingerprint_git_top_seam", true, `["status", "--porcelain", "-uall", "--ignored", "-z"], root, git_top=git_top`, `["status", "--porcelain", "-uall", "--ignored", "-z"], root, git_top=None`, "compute_workspace_fingerprint", "AST drift"},
 		{"missing_helper_definition", false, "def load_vendored_fork_skills(", "def renamed_vendored_fork_skills(", "load_vendored_fork_skills", "missing in project-audit"},
@@ -648,9 +648,11 @@ func assertPreflightHelperASTParityNegativeControls(t *testing.T, fyrScript, pro
 var (
 	sharedGuardRedactionFuncs = []string{
 		"_is_json_metric_number", "_is_numeric_token_metric_key", "_scan_quoted_value",
-		"_advance_quote_state", "_is_quoted_val_end", "_trim_val_end", "_is_field_sep", "_scan_compound_end",
+		"_advance_quote_state", "_advance_cred_state", "_scan_to_line_or_quote_end",
+		"_trim_val_end", "_is_field_sep", "_is_clean_close_end", "_is_quoted_val_end", "_scan_compound_end",
 		"_eval_cred_assign_match", "_find_cred_assign_spans", "_is_clean_auth_redacted", "_find_auth_spans",
-		"_is_kv_auth_secret", "_find_kv_auth_spans", "_is_cli_flag_secret", "_find_cli_flag_secret_spans",
+		"_is_kv_auth_secret", "_find_kv_auth_spans", "_scan_bearer_followup", "_find_bearer_spans",
+		"_is_cli_flag_secret", "_find_cli_flag_secret_spans",
 		"_is_orphan_pem_close_match", "_find_orphan_close_matches", "_is_pgp_checksum", "_is_valid_b64",
 		"_scan_b64_flags", "_is_strong_pem_b64", "_classify_pem_line", "_scan_orphan_pem_tail_idx",
 		"_has_matching_non_private_pem_open", "_prefixed_pem_line_start",
@@ -662,7 +664,8 @@ var (
 	sharedGuardRedactionConsts = []string{
 		"KEY_BLOCK_OPEN_RE", "KEY_BLOCK_CLOSE_RE", "SENSITIVE_KEY_RE",
 		"_CRED_ASSIGN_RE", "_AUTH_ASSIGN_RE", "_AUTH_SCHEMES", "_AUTH_SCHEME_RE",
-		"_KV_AUTH_RE", "_B64_AUTH8_RE", "_B64_AUTH16_RE", "_CRED_VAL16_RE", "_USER_CRED_VAL_RE",
+		"_KV_AUTH_RE", "_KV_SPLIT_RE", "_KV_EQ_SEG_RE", "_B64_AUTH8_RE", "_B64_AUTH16_RE", "_CRED_VAL16_RE",
+		"_BEARER_RE", "_BEARER_TOK_RE", "_USER_CRED_VAL_RE",
 		"_BUILTIN_PAT_SPECS", "_CLI_FLAG_SPECS", "_PEM_CLOSE_CANDIDATE_RE",
 	}
 	sharedGuardPathFuncs = []string{

@@ -3,6 +3,7 @@ package redact
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestRedactEmptyQuoteSuffixSmuggling(t *testing.T) {
@@ -37,9 +38,31 @@ func TestRedactEmptyQuoteSuffixSmuggling(t *testing.T) {
 		{"cross_quote_inner_dquote_in_squote", j(`note='quote " here' pa`, `ssword=''" MySecret99"`), "MySecret99"},
 		{"cross_quote_inner_squote_in_dquote", j(`msg="a 'b" pa`, `ssword=""' MySecret99'`), "MySecret99"},
 		{"cross_quote_escaped_dquote_in_dquote", j(`note="esc \" here" pa`, `ssword=""' MySecret99'`), "MySecret99"},
-		// S6(1): unbalanced ')' in short bare passwords.
+		// S6(1) & Round 3 #10: unbalanced ')' in short bare passwords & paren depth.
 		{"short_bare_double_paren", j("pa", "ssword=ab))"), "ab))"},
 		{"short_bare_single_paren", j("pa", "ssword=abc)"), "abc)"},
+		{"paren_excess_close_paren", j("(pa", "ssword=abc))"), "abc))"},
+		{"double_paren_excess_close", j("((pa", "ssword=abc)))"), "abc)))"},
+		{"quoted_open_paren_before_bare", j(`msg="(" pa`, "ssword=abc)"), "abc)"},
+		// Round 3 #4: escaped quotes outside quotes must not desynchronize quote state.
+		{"escaped_json_outside_quotes_cross_quote", j(`{\"k\":\"v\"} pa`, `ssword=''" SyntheticSecret99"`), "SyntheticSecret99"},
+		{"escaped_json_outside_quotes_unclosed", j(`{\"k\":\"v\"} pa`, `ssword="unclosed SyntheticSecret99`), "SyntheticSecret99"},
+		{"escaped_squote_outside_quotes", j(`echo \' pa`, `ssword=""' SyntheticSecret99'`), "SyntheticSecret99"},
+		{"escaped_dquote_echo_outside_quotes", j(`echo \"hi\" pa`, `ssword=''" SyntheticSecret99"`), "SyntheticSecret99"},
+		// R3-fix Go/Python parity: delimiter suffix smuggling after empty quotes, mid-token quotes, JSON-escaped values/keys.
+		{"empty_quote_comma_smug", j("pa", `ssword="",SyntheticSecret99`), "SyntheticSecret99"},
+		{"empty_quote_double_comma_smug", j("pa", `ssword="",,SyntheticSecret99`), "SyntheticSecret99"},
+		{"empty_quote_bracket_smug", j("pa", `ssword=""]SyntheticSecret99`), "SyntheticSecret99"},
+		{"empty_quote_semi_smug", j("pa", `ssword="";SyntheticSecret99`), "SyntheticSecret99"},
+		{"flag_empty_quote_comma_smug", j("--pa", `ssword "",SyntheticSecret99`), "SyntheticSecret99"},
+		{"mid_token_dquote_smug", j("pa", `ssword=ab" SyntheticSecret99`), "SyntheticSecret99"},
+		{"mid_token_squote_smug", j("pa", `ssword=ab' SyntheticSecret99`), "SyntheticSecret99"},
+		{"json_escaped_dquote_pass", j(`{"msg": "pa`, `ssword=\"a SyntheticSecret99\""}`), "SyntheticSecret99"},
+		{"json_escaped_dquote_token", j(`{"msg": "tok`, `en=\"ab SyntheticSecret99\""}`), "SyntheticSecret99"},
+		{"json_escaped_object_pass_key", j(`{"msg": "{\"pa`, `ssword\":\"SyntheticLiveSecret99\"}"}`), "SyntheticLiveSecret99"},
+		{"mid_token_escaped_dquote_pass", j(`{"msg": "pa`, `ssword=a\" SyntheticSecret99\""}`), "SyntheticSecret99"},
+		{"mid_token_escaped_dquote_token", j(`{"msg": "tok`, `en=ab\" SyntheticSecret99\""}`), "SyntheticSecret99"},
+		{"flag_dash_quote_smug", j("--tok", `en -" SyntheticLiveSecret99"`), "SyntheticLiveSecret99"},
 	}
 	for _, tc := range leaks {
 		t.Run(tc.name, func(t *testing.T) {
@@ -66,8 +89,15 @@ func TestRedactEmptyQuoteSuffixSmuggling(t *testing.T) {
 		{"empty_dquote_then_space", j("pa", `ssword="" other=hello`)},
 		{"empty_dquote_semicolon", j("pa", `ssword=""; user=bob`)},
 		{"parenthesized_short_pass", j("(pa", "ssword=abc)")},
+		{"double_parenthesized_short_pass", j("((pa", "ssword=abc))")},
+		{"double_backslash_before_open_dquote", j(`echo \\"cli --pa`, `ssword ''"`)},
 		{"source_concat_closing_dquote", j(`Drifts: []string{"drift tok`, `en=" + tok},`)},
 		{"source_concat_closing_squote", j(`msg := 'pa`, `ssword=' + pw`)},
+		{"json_compact_empty_quote_next_key", j(`{"pa`, `ssword":"","next":1}`)},
+		{"json_array_empty_quote_next_obj", j(`[{"pa`, `ssword":""},{"a":1}]`)},
+		{"json_escaped_empty_quote_value", j(`{"msg": "pa`, `ssword=\"\""}`)},
+		{"json_escaped_object_empty_pass", j(`{"msg": "{\"pa`, `ssword\":\"\"}"}`)},
+		{"contraction_bare_token", j("tok", `en=don't fail`)},
 	}
 	for _, tc := range benign {
 		t.Run(tc.name, func(t *testing.T) {
@@ -76,5 +106,27 @@ func TestRedactEmptyQuoteSuffixSmuggling(t *testing.T) {
 				t.Errorf("Redact(%q) = %q; want unchanged", tc.input, got)
 			}
 		})
+	}
+}
+
+func TestRedactSecretScanCursorLinearTime(t *testing.T) {
+	t.Parallel()
+	j := func(parts ...string) string { return strings.Join(parts, "") }
+	cases := []struct {
+		name  string
+		input string
+	}{
+		{"repeated_parenthesized_short_pass", strings.Repeat(j("(pa", "ssword=abc) "), longLineRepeatCount)},
+		{"repeated_enclosed_empty_quotes", strings.Repeat(j(`cmd="cli --pa`, `ssword ''" `), longLineRepeatCount)},
+		{"repeated_escaped_json_and_empty_quotes", strings.Repeat(j(`{\"k\":\"v\"} pa`, `ssword="" `), longLineRepeatCount)},
+	}
+	start := time.Now()
+	for _, tc := range cases {
+		if got := Redact(tc.input); got != tc.input {
+			t.Errorf("%s: benign line unexpectedly redacted", tc.name)
+		}
+	}
+	if elapsed := time.Since(start); elapsed > longLineLinearBudget {
+		t.Errorf("cursor linear-time cases (n=%d) took %v, want < %v", longLineRepeatCount, elapsed, longLineLinearBudget)
 	}
 }

@@ -3978,7 +3978,7 @@ for label, adv in (
     dt = time.monotonic() - t0
     assert dt < 0.5, f"assign regex backtracking too slow on {label}: {dt:.3f}s"
 `
-	if out, err := exec.Command(pyBin, "-B", "-c", pyCheck, filepath.Join("workflows", "fyr_wf_redact.py")).CombinedOutput(); err != nil {
+	if out, err := exec.Command(pyBin, "-B", "-c", pyCheck, filepath.Join("workflows", "fyr_workflow_lib.py")).CombinedOutput(); err != nil {
 		t.Fatalf("fyr_wf_redact review hardening check failed: %v\n%s", err, out)
 	}
 }

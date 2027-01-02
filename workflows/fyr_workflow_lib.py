@@ -66,7 +66,10 @@ def _load_sibling_module(mod_name, file_name):
     return mod
 
 
+_mod_redact_pem = _load_sibling_module("fyr_wf_redact_pem", "fyr_wf_redact_pem.py")
+_mod_redact_scan = _load_sibling_module("fyr_wf_redact_scan", "fyr_wf_redact_scan.py")
 _mod_redact = _load_sibling_module("fyr_wf_redact", "fyr_wf_redact.py")
+_mod_redact._bind_deps(_mod_redact_pem, _mod_redact_scan)
 _mod_env = _load_sibling_module("fyr_wf_env", "fyr_wf_env.py")
 _mod_env._bind_deps(_mod_redact)
 _mod_routing = _load_sibling_module("fyr_wf_routing", "fyr_wf_routing.py")
@@ -91,7 +94,7 @@ def _reexport_from(mod):
         ns[name] = val
 
 
-for _m in (_mod_redact, _mod_env, _mod_routing, _mod_artifacts, _mod_headless, _mod_shards):
+for _m in (_mod_redact_pem, _mod_redact_scan, _mod_redact, _mod_env, _mod_routing, _mod_artifacts, _mod_headless, _mod_shards):
     _reexport_from(_m)
 
 
