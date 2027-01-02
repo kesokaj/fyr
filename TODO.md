@@ -10,6 +10,6 @@
 
 ## Backlog
 
-- 2027-01-01 · [operator] Cut minor release /fyr-release v12.3.0 & optional scratch GC (`PLAN-2027-01-01-1842-plan-audit-fix-2027-01-01`)
 - 2027-01-01 · [plan] Add brain.db v8 created timestamp column on next schema bump (`PLAN-2027-01-01-1842-plan-audit-fix-2027-01-01`)
 - 2027-01-01 · [plan] Consolidate cmd/fyr verbs to split verb_auto.go & verb_gc.go (`PLAN-2027-01-01-1842-plan-audit-fix-2027-01-01`)
+- 2027-01-02 · [backlog] Extend Python `_AUTH_ASSIGN_RE` Branch 2 / camelCase to cover unquoted `HTTP_AUTHORIZATION` and `proxyAuthorization` (`REVIEW-2027-01-02-1636-release-v12-3-0`)
