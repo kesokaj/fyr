@@ -32,11 +32,12 @@ func skipHSpaceHasColon(s string, k int) bool {
 	return k < len(s) && s[k] == ':'
 }
 
-func isFieldSepQuotedKey(s string, j int, inDQ bool) bool {
+func isFieldSepQuotedKey(s string, j int, inDQ, inSQ bool) bool {
 	n, limit := len(s), min(len(s), j+64)
-	if inDQ && j+1 < n && s[j] == '\\' && s[j+1] == '"' {
-		for k := j + 2; k < limit && s[k] != '\n' && s[k] != '\r' && s[k] != '"'; k++ {
-			if s[k] == '\\' && k+1 < n && s[k+1] == '"' {
+	if j+1 < n && s[j] == '\\' && ((inDQ && s[j+1] == '"') || (inSQ && s[j+1] == '\'')) {
+		eq := s[j+1]
+		for k := j + 2; k < limit && s[k] != '\n' && s[k] != '\r' && s[k] != eq; k++ {
+			if s[k] == '\\' && k+1 < n && s[k+1] == eq {
 				return skipHSpaceHasColon(s, k+2)
 			}
 		}
@@ -62,7 +63,39 @@ func isFieldSepBareKey(s string, j int) bool {
 	return nxt != '=' && nxt != '"' && nxt != '\'' && !isQuotedValueTerminator(nxt)
 }
 
-func isFieldSep(s string, i int, inDQ, inSQ bool) bool {
+func isFieldSepRedactedClose(s string, end int, inDQ, inSQ bool) bool {
+	k := skipClosingDelims(s, end)
+	if isOuterQuoteAt(s, k, inDQ, inSQ) {
+		return isCleanCloseEnd(s, k+1, inDQ && s[k] != '"', inSQ && s[k] != '\'')
+	}
+	return k >= len(s) || isASCIIWhite(s[k])
+}
+
+func isFieldSepRedacted(s string, j int, inDQ, inSQ bool) bool {
+	if !strings.HasPrefix(s[j:], "[REDACTED]") {
+		return false
+	}
+	end, n := j+len("[REDACTED]"), len(s)
+	if end >= n || isASCIIWhite(s[end]) {
+		return true
+	}
+	if isClosingDelim(s[end]) {
+		return isFieldSepRedactedClose(s, end, inDQ, inSQ)
+	}
+	if s[end] == ',' || s[end] == ';' {
+		if end+1 >= n || s[end+1] == ',' || s[end+1] == ';' {
+			return false
+		}
+		return strings.HasPrefix(s[end+1:], "[REDACTED]") || isFieldSepNonRedacted(s, end, inDQ, inSQ)
+	}
+	return isOuterQuoteAt(s, end, inDQ, inSQ) && isCleanCloseEnd(s, end+1, inDQ && s[end] != '"', inSQ && s[end] != '\'')
+}
+
+func isEscapedFieldQuoteAt(s string, j int, inDQ, inSQ bool) bool {
+	return j+1 < len(s) && s[j] == '\\' && ((inDQ && s[j+1] == '"') || (inSQ && s[j+1] == '\''))
+}
+
+func isFieldSepNonRedacted(s string, i int, inDQ, inSQ bool) bool {
 	j, n := i+1, len(s)
 	if j >= n || isASCIIWhite(s[j]) {
 		return true
@@ -75,13 +108,21 @@ func isFieldSep(s string, i int, inDQ, inSQ bool) bool {
 		}
 		return k >= n || isASCIIWhite(s[k])
 	}
-	if ch == '"' || ch == '\'' || (inDQ && j+1 < n && ch == '\\' && s[j+1] == '"') {
-		return isFieldSepQuotedKey(s, j, inDQ)
+	if ch == '"' || ch == '\'' || isEscapedFieldQuoteAt(s, j, inDQ, inSQ) {
+		return isFieldSepQuotedKey(s, j, inDQ, inSQ)
 	}
 	if (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || ch == '_' {
 		return isFieldSepBareKey(s, j)
 	}
 	return false
+}
+
+func isFieldSep(s string, i int, inDQ, inSQ bool) bool {
+	j := i + 1
+	if j < len(s) && s[j] == '[' && isFieldSepRedacted(s, j, inDQ, inSQ) {
+		return true
+	}
+	return isFieldSepNonRedacted(s, i, inDQ, inSQ)
 }
 
 func isContainerFollowSep(s string, k int, inDQ, inSQ bool) bool {
@@ -203,15 +244,15 @@ func isQuotedValueClosedCleanly(s string, closeEnd int, q byte, inDQ, inSQ bool)
 	return hasOther && isCleanCloseEnd(s, closeEnd+1, inDQ && s[closeEnd] != '"', inSQ && s[closeEnd] != '\'')
 }
 
-func stepEscapedQuoteEscape(s string, i int) (next int, closed bool) {
+func stepEscapedQuoteEscape(s string, i int, q byte) (next int, closed bool) {
 	n := len(s)
 	if i+1 >= n {
 		return i + 1, false
 	}
-	if s[i+1] == '"' {
+	if s[i+1] == q {
 		return i + 2, true
 	}
-	if i+3 < n && s[i:i+4] == `\\\"` {
+	if i+3 < n && s[i+1] == '\\' && s[i+2] == '\\' && (s[i+3] == '\\' || s[i+3] == q) {
 		return i + 4, false
 	}
 	if s[i+1] != '\n' && s[i+1] != '\r' {
@@ -220,14 +261,15 @@ func stepEscapedQuoteEscape(s string, i int) (next int, closed bool) {
 	return i + 1, false
 }
 
-func matchEscapedQuotedSecretValue(s string, valStart int, inDQ, inSQ bool) (accepted, handled bool) {
+func matchEscapedQuotedSecretValue(s string, valStart int, q byte, inDQ, inSQ bool) (accepted, handled bool) {
 	n, i := len(s), valStart+2
-	for i < n && s[i] != '\n' && s[i] != '\r' && (!inDQ || s[i] != '"') {
+	stopOuter := (q == '"' && inDQ) || (q == '\'' && inSQ)
+	for i < n && s[i] != '\n' && s[i] != '\r' && (!stopOuter || s[i] != q) {
 		if s[i] != '\\' {
 			i++
 			continue
 		}
-		next, closed := stepEscapedQuoteEscape(s, i)
+		next, closed := stepEscapedQuoteEscape(s, i, q)
 		if closed {
 			return i > valStart+2 || !isQuotedValueClosedCleanly(s, next, 0, inDQ, inSQ), true
 		}
@@ -253,8 +295,8 @@ func scanQuotedEnd(s string, valStart int, q byte) (closeIdx int, closed bool) {
 }
 
 func matchQuotedSecretValue(s string, valStart int, inDQ, inSQ bool) (accepted, handled bool) {
-	if valStart+1 < len(s) && s[valStart] == '\\' && s[valStart+1] == '"' {
-		return matchEscapedQuotedSecretValue(s, valStart, inDQ, inSQ)
+	if valStart+1 < len(s) && s[valStart] == '\\' && (s[valStart+1] == '"' || s[valStart+1] == '\'') {
+		return matchEscapedQuotedSecretValue(s, valStart, s[valStart+1], inDQ, inSQ)
 	}
 	if valStart >= len(s) || (s[valStart] != '"' && s[valStart] != '\'') {
 		return false, false
@@ -299,22 +341,26 @@ func scanToLineOrOuterQuoteEnd(s string, start int, inDQ, inSQ bool) int {
 	return end
 }
 
-func scanMidTokenQuote(s string, i int, q byte, inDQ, inSQ bool) int {
+func scanMidTokenQuote(s string, start, i int, q byte, inDQ, inSQ bool) int {
 	endIdx, closed := scanQuotedEnd(s, i, q)
 	if closed {
 		return endIdx + 1
 	}
+	if q == '\'' && isContractionApostrophe(s, start, i) {
+		return i + 1
+	}
 	return scanToLineOrOuterQuoteEnd(s, i, inDQ, inSQ)
 }
 
-func scanMidTokenEscapedQuote(s string, i int) int {
+func scanMidTokenEscapedQuote(s string, i int, q byte, inDQ, inSQ bool) int {
 	n, j := len(s), i+2
-	for j < n && s[j] != '\n' && s[j] != '\r' && s[j] != '"' {
+	stopOuter := (q == '"' && inDQ) || (q == '\'' && inSQ)
+	for j < n && s[j] != '\n' && s[j] != '\r' && (!stopOuter || s[j] != q) {
 		if s[j] != '\\' {
 			j++
 			continue
 		}
-		next, closed := stepEscapedQuoteEscape(s, j)
+		next, closed := stepEscapedQuoteEscape(s, j, q)
 		if closed {
 			return next
 		}
@@ -327,16 +373,16 @@ func scanBareSecretToken(s string, start int, inDQ, inSQ bool) string {
 	end, n := start, len(s)
 	for end < n && !isASCIIWhite(s[end]) {
 		ch := s[end]
-		if inDQ && ch == '\\' && end+1 < n && s[end+1] == '"' {
-			end = scanMidTokenEscapedQuote(s, end)
+		if ch == '\\' && end+1 < n && (s[end+1] == '"' || s[end+1] == '\'') {
+			end = scanMidTokenEscapedQuote(s, end, s[end+1], inDQ, inSQ)
 			continue
 		}
 		if ch == '\\' && end+1 < n && s[end+1] != '\n' && s[end+1] != '\r' {
 			end += 2
 			continue
 		}
-		if (ch == '"' && !inDQ) || (ch == '\'' && !inSQ && !isContractionApostrophe(s, start, end)) {
-			end = scanMidTokenQuote(s, end, ch, inDQ, inSQ)
+		if (ch == '"' && !inDQ) || (ch == '\'' && !inSQ) {
+			end = scanMidTokenQuote(s, start, end, ch, inDQ, inSQ)
 			continue
 		}
 		end++

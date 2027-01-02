@@ -63,6 +63,15 @@ func TestRedactEmptyQuoteSuffixSmuggling(t *testing.T) {
 		{"mid_token_escaped_dquote_pass", j(`{"msg": "pa`, `ssword=a\" SyntheticSecret99\""}`), "SyntheticSecret99"},
 		{"mid_token_escaped_dquote_token", j(`{"msg": "tok`, `en=ab\" SyntheticSecret99\""}`), "SyntheticSecret99"},
 		{"flag_dash_quote_smug", j("--tok", `en -" SyntheticLiveSecret99"`), "SyntheticLiveSecret99"},
+		// Round 4 #9, #11, #7: closed single-quoted contraction prefixes, unquoted \"/\' values, chained flags.
+		{"closed_squote_contraction_s_pass", j("pa", `ssword=a's SyntheticSecret99'`), "SyntheticSecret99"},
+		{"closed_squote_contraction_t_token", j("tok", `en=don't SyntheticSecret99'`), "SyntheticSecret99"},
+		{"closed_squote_contraction_ll_pass", j("pa", `ssword=a'll SyntheticSecret99'`), "SyntheticSecret99"},
+		{"escaped_dquote_outside_dq_pass", j("pa", `ssword=\"a SyntheticSecret99\"`), "SyntheticSecret99"},
+		{"escaped_squote_inside_sq_pass", j(`msg='{\'pa`, `ssword\': \'a SyntheticSecret99\'}'`), "SyntheticSecret99"},
+		{"escaped_squote_outside_sq_pass", j("pa", `ssword=\'a SyntheticSecret99\'`), "SyntheticSecret99"},
+		{"chained_flag_password_token", j("cmd --pa", "ssword --tok", "en SyntheticLiveSecret99"), "SyntheticLiveSecret99"},
+		{"post_rejected_prose_assign", j("must-pa", "ss:pa", "ssword=SyntheticLiveSecret99"), "SyntheticLiveSecret99"},
 	}
 	for _, tc := range leaks {
 		t.Run(tc.name, func(t *testing.T) {
@@ -98,6 +107,10 @@ func TestRedactEmptyQuoteSuffixSmuggling(t *testing.T) {
 		{"json_escaped_empty_quote_value", j(`{"msg": "pa`, `ssword=\"\""}`)},
 		{"json_escaped_object_empty_pass", j(`{"msg": "{\"pa`, `ssword\":\"\"}"}`)},
 		{"contraction_bare_token", j("tok", `en=don't fail`)},
+		// Round 4 #3, #11: compact [REDACTED] field sep, escaped empty single quotes, 5-backslash JSON-in-JSON.
+		{"json_compact_empty_quote_redacted_sibling", j(`{"pa`, `ssword":"",[REDACTED]}`)},
+		{"escaped_squote_empty_pass", j(`msg='{\'pa`, `ssword\': \'\', \'ok\': 1}'`)},
+		{"json_in_json_five_backslash_then_empty_pass", j(`{"msg": "{\"note\":\"C:\\\\\",\"pa`, `ssword\":\"\"}"}`)},
 	}
 	for _, tc := range benign {
 		t.Run(tc.name, func(t *testing.T) {
@@ -128,5 +141,39 @@ func TestRedactSecretScanCursorLinearTime(t *testing.T) {
 	}
 	if elapsed := time.Since(start); elapsed > longLineLinearBudget {
 		t.Errorf("cursor linear-time cases (n=%d) took %v, want < %v", longLineRepeatCount, elapsed, longLineLinearBudget)
+	}
+}
+
+func TestStepEscapedQuoteEscapeMod4Parity(t *testing.T) {
+	t.Parallel()
+	// 5 backslashes + quote (\\\\\"): first 4 backslashes advance by 4, leaving \" to close cleanly.
+	five := `\\\\\"`
+	next, closed := stepEscapedQuoteEscape(five, 0, '"')
+	if next != 4 || closed {
+		t.Fatalf("stepEscapedQuoteEscape(5bs, 0) = (%d, %v), want (4, false)", next, closed)
+	}
+	next, closed = stepEscapedQuoteEscape(five, 4, '"')
+	if next != 6 || !closed {
+		t.Fatalf("stepEscapedQuoteEscape(5bs, 4) = (%d, %v), want (6, true)", next, closed)
+	}
+	// 7 backslashes + quote (\\\\\\\"): stays open across 4 + 4.
+	seven := `\\\\\\\"`
+	next, closed = stepEscapedQuoteEscape(seven, 0, '"')
+	if next != 4 || closed {
+		t.Fatalf("stepEscapedQuoteEscape(7bs, 0) = (%d, %v), want (4, false)", next, closed)
+	}
+	next, closed = stepEscapedQuoteEscape(seven, 4, '"')
+	if next != 8 || closed {
+		t.Fatalf("stepEscapedQuoteEscape(7bs, 4) = (%d, %v), want (8, false)", next, closed)
+	}
+	// Same parity for escaped single quotes.
+	fiveSq := `\\\\\'`
+	next, closed = stepEscapedQuoteEscape(fiveSq, 0, '\'')
+	if next != 4 || closed {
+		t.Fatalf("stepEscapedQuoteEscape(5bs sq, 0) = (%d, %v), want (4, false)", next, closed)
+	}
+	next, closed = stepEscapedQuoteEscape(fiveSq, 4, '\'')
+	if next != 6 || !closed {
+		t.Fatalf("stepEscapedQuoteEscape(5bs sq, 4) = (%d, %v), want (6, true)", next, closed)
 	}
 }

@@ -196,6 +196,25 @@ def _prefixed_pem_line_start(seg):
     return -1, _PEM_NONE
 
 
+def _orphan_pem_prev_start(prev_lines, m_start):
+    n, tail_idx = len(prev_lines), _scan_orphan_pem_tail_idx(prev_lines)
+    start_off = prev_lines[tail_idx][0] if tail_idx < n else m_start
+    if tail_idx > 0:
+        b_off, b_seg = prev_lines[tail_idx - 1]
+        p_idx, p_kind = _prefixed_pem_line_start(b_seg)
+        if p_kind in (_PEM_BASE64, _PEM_HEADER):
+            return b_off + p_idx
+        if tail_idx > 1:
+            b_kind = _classify_pem_line(b_seg)
+            at_tail = tail_idx - 1 == n - 1 or (tail_idx - 1 == n - 2 and _is_pgp_checksum(prev_lines[n - 1][1].replace("\x00", "").strip()))
+            if (b_kind == _PEM_SHORT_TAIL and at_tail) or (b_kind == _PEM_BLANK and tail_idx < n):
+                p_off, p_seg = prev_lines[tail_idx - 2]
+                p_idx, p_kind = _prefixed_pem_line_start(p_seg)
+                if p_kind == _PEM_HEADER or (b_kind == _PEM_SHORT_TAIL and p_kind == _PEM_BASE64):
+                    return p_off + p_idx
+    return start_off
+
+
 def _orphan_pem_escaped_nl_start(s, m_start, min_offset):
     parts = s[min_offset:m_start].split("\\n")
     if len(parts) <= 1:
@@ -205,21 +224,7 @@ def _orphan_pem_escaped_nl_start(s, m_start, min_offset):
         prev_lines.append((off, seg[:-2] if seg.endswith("\\r") else seg))
         off += len(seg) + 2
     prev_lines = prev_lines[-_MAX_ORPHAN_PEM_LOOKBACK_LINES:]
-    n, tail_idx = len(prev_lines), _scan_orphan_pem_tail_idx(prev_lines)
-    start_off = prev_lines[tail_idx][0] if tail_idx < n else m_start
-    if tail_idx > 0:
-        b_off, b_seg = prev_lines[tail_idx - 1]
-        p_idx, p_kind = _prefixed_pem_line_start(b_seg)
-        if p_kind in (_PEM_BASE64, _PEM_HEADER):
-            start_off = b_off + p_idx
-        elif tail_idx > 1:
-            b_kind = _classify_pem_line(b_seg)
-            at_tail = tail_idx - 1 == n - 1 or (tail_idx - 1 == n - 2 and _is_pgp_checksum(prev_lines[n - 1][1].replace("\x00", "").strip()))
-            if (b_kind == _PEM_SHORT_TAIL and at_tail) or (b_kind == _PEM_BLANK and tail_idx < n):
-                p_off, p_seg = prev_lines[tail_idx - 2]
-                p_idx, p_kind = _prefixed_pem_line_start(p_seg)
-                if p_kind == _PEM_HEADER or (b_kind == _PEM_SHORT_TAIL and p_kind == _PEM_BASE64):
-                    start_off = p_off + p_idx
+    start_off = _orphan_pem_prev_start(prev_lines, m_start)
     if start_off < m_start:
         return start_off
     last_raw = parts[-1]
@@ -242,9 +247,9 @@ def _orphan_pem_span_start(s, m_start, min_offset):
         prev_lines.append((start, raw[:-1] if raw.endswith("\r") else raw))
         end = start
     prev_lines.reverse()
-    tail_idx = _scan_orphan_pem_tail_idx(prev_lines)
-    if tail_idx < len(prev_lines):
-        return prev_lines[tail_idx][0]
+    start_off = _orphan_pem_prev_start(prev_lines, m_start)
+    if start_off < m_start:
+        return start_off
     esc_start = _orphan_pem_escaped_nl_start(s, m_start, line_start)
     if esc_start < m_start:
         return esc_start
@@ -252,7 +257,8 @@ def _orphan_pem_span_start(s, m_start, min_offset):
     if _classify_pem_line(prefix) == _PEM_BASE64:
         stripped = prefix.lstrip(" \t\r\x00")
         return m_start - len(stripped) if stripped else line_start
-    return m_start
+    p_idx, p_kind = _prefixed_pem_line_start(prefix)
+    return line_start + p_idx if p_kind == _PEM_BASE64 else m_start
 
 
 def _find_pem_spans(s):
