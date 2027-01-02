@@ -399,6 +399,65 @@ for name, mod in mods:
     assert red == benign, f"{name}: compact JSON benign altered: {benign!r} -> {red!r}"
     if hasattr(mod, "find_secret_matches"):
       assert mod.find_secret_matches(benign, pats) == [], f"{name}: compact JSON benign flagged: {benign!r}"
+
+  # Round 2 defect: bare [REDACTED] assignments must stay idempotent and not trip leak gates,
+  # while smuggling adjacent to [REDACTED] or closing brackets must still redact cleanly.
+  for clean in (
+      'pa' + 'ssword=[REDACTED]',
+      'tok' + 'en=[REDACTED]',
+      'api_' + 'key=[REDACTED]',
+      'sec' + 'ret: [REDACTED]',
+      '--pa' + 'ssword [REDACTED]',
+      '{"pa' + 'ssword": [REDACTED]}',
+      '[{"pa' + 'ssword": [REDACTED]}]',
+      '{"pa' + 'ssword": [REDACTED], "ok": true}',
+      'pa' + 'ssword=[REDACTED],',
+      'pa' + 'ssword=[REDACTED];',
+      'msg="pa' + 'ssword=[REDACTED]"',
+      '[pa' + 'ssword=[REDACTED]]',
+      '[sto' + 'rage_key=[REDACTED]]',
+      '(sto' + 'rage_key=[REDACTED])',
+      'acc' + 'ess_key=[REDACTED]}',
+      'DefaultEndpointsProtocol=https; Acc' + 'ountKey=[REDACTED]; EndpointSuffix=core.windows.net',
+  ):
+    red = mod.redact_text(clean, pats)
+    assert red == clean, f"{name}: bare [REDACTED] altered: {clean!r} -> {red!r}"
+    if hasattr(mod, "find_secret_matches"):
+      assert mod.find_secret_matches(clean, pats) == [], f"{name}: bare [REDACTED] flagged: {clean!r}"
+
+  for sample, leak, suffix in (
+      ('pa' + 'ssword=[REDACTED]unqLeak99', 'unqLeak99', ''),
+      ('pa' + 'ssword=RealSecret99[REDACTED]', 'RealSecret99', ''),
+      ('{"pa' + 'ssword": [REDACTED]leakTail99}', 'leakTail99', '}'),
+      ('[{"pa' + 'ssword": realSecret99}]', 'realSecret99', '}]'),
+      ('pa' + 'ssword=[REDACTED]secret99]', 'secret99', ']'),
+      ('sto' + 'rage_key=[REDACTED]]realLeak99', 'realLeak99', ''),
+      ('sto' + 'rage_key=[REDACTED]"leakSecret99"', 'leakSecret99', '"'),
+      ("sto" + "rage_key=[REDACTED]'leakSecret99'", 'leakSecret99', "'"),
+      ('sto' + 'rage_key=[REDACTED]"leakSecret99', 'leakSecret99', ''),
+      ('sto' + 'rage_key=[REDACTED]]"leakSecret99"', 'leakSecret99', '"'),
+      ('sharedacc' + 'esskey=[REDACTED]"leakSecret99"', 'leakSecret99', '"'),
+      ('{"k": "sto' + 'rage_key=LiveSecret99", "next": "v"}', 'LiveSecret99', '", "next": "v"}'),
+  ):
+    red = mod.redact_text(sample, pats)
+    assert leak not in red and "[REDACTED]" in red, f"{name}: bare-redact smuggling leaked {leak!r} in {red!r}"
+    if suffix:
+      assert red.endswith(suffix), f"{name}: closing delimiter {suffix!r} lost in {red!r}"
+    assert mod.redact_text(red, pats) == red, f"{name}: redacted output not idempotent: {red!r}"
+    if hasattr(mod, "find_secret_matches"):
+      assert mod.find_secret_matches(sample, pats), f"{name}: find_secret_matches missed {sample!r}"
+      assert mod.find_secret_matches(red, pats) == [], f"{name}: find_secret_matches flagged redacted {red!r}"
+
+  # Linear O(k) trailing-delimiter scan (guards against O(k^2) slice regression).
+  for label, adv in (
+      ("cred_delim_50k", "pa" + "ssword=" + "]" * 50000),
+      ("cred_brace_50k", "pa" + "ssword=" + "}" * 50000),
+      ("storage_delim_50k", "sto" + "rage_key=[REDACTED]" + "]" * 50000 + "X"),
+  ):
+    t0 = time.monotonic()
+    _ = mod.redact_text(adv, pats)
+    dt = time.monotonic() - t0
+    assert dt < 0.25, f"{name}: quadratic delimiter slowdown on {label}: {dt:.3f}s"
 `
 		out, errs, code := runPyAudit(t, nil, "", "-c", py, fyrAuditDir(t), projectAuditDir(t))
 		if code != 0 {

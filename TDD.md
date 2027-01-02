@@ -1,7 +1,7 @@
 # TDD — fyr
 
 Maps each component in [SDD.md](SDD.md) to its technical contract, data stores, and verification tests.
-Status: current · Last updated: 2026-12-31 · Requirements: [PRD.md](PRD.md) · Design: [SDD.md](SDD.md) · CLI: [docs/cli-reference.md](docs/cli-reference.md) · Terms: [docs/glossary.md](docs/glossary.md)
+Status: current · Last updated: 2027-01-02 · Requirements: [PRD.md](PRD.md) · Design: [SDD.md](SDD.md) · CLI: [docs/cli-reference.md](docs/cli-reference.md) · Terms: [docs/glossary.md](docs/glossary.md)
 
 ```mermaid
 flowchart LR
@@ -276,6 +276,7 @@ Maps every persistent store, cache, report artifact, and transfer bundle to its 
 Verification uses `go test -race`, size and lint pins, and root-package contract tests:
 
 - `TestFunctionLength` caps non-test functions at `50` lines (`rules/code-modularity.md`), excluding explicit `longFuncs` exceptions.
+- `TestFileLOCCeilingRatchet` and `TestTestFileLOCCeilingRatchet` (`arch_fitness_test.go`) cap non-test `.go`/`workflows/*.py` at `600` LOC and `*_test.go` at `1000` LOC (grandfathered tables exempt).
 - `TestGitTestPackagesDropGitVariables` ensures every test package calling `git` strips `GIT_*` in `TestMain`.
 - `TestAreasRunPatternsExist` verifies every `-run` pattern in `skills/fyr-audit/references/harness-pack.md` matches a real test.
 - `TestGoModNoToolchainDirective` pins `go 1.24.4` with zero `toolchain` directive (`ADR-029`; `GO-2026-5024` wontfix).
