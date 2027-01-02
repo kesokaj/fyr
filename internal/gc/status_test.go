@@ -15,6 +15,7 @@ import (
 
 func TestGCStatusAndFormatting(t *testing.T) {
 	t.Setenv(EnvNoAutoGC, "")
+	t.Setenv("TMPDIR", t.TempDir())
 	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
 
 	t.Run("accurate labeled, reclaimable, pinned, unlabeled, and DB bytes across scopes", func(t *testing.T) {
@@ -284,6 +285,7 @@ func TestGCStateOmitZeroJSON(t *testing.T) {
 
 func TestGCStatusSandboxAndLegacyDevEvalAdoptHint(t *testing.T) {
 	t.Setenv(EnvNoAutoGC, "")
+	t.Setenv("TMPDIR", t.TempDir())
 	now := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
 	oldTS := now.Add(-10 * 24 * time.Hour)
 
