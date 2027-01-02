@@ -122,6 +122,26 @@ for name, mod in mods:
       # #10: quoted-next-key escape parsing in _is_clean_close_end.
       ('msg="pa' + 'ssword=[REDACTED],\\"LiveSec999\\\\":1', 'LiveSec999'),
       ('pa' + 'ssword=[REDACTED],"LiveSec999\\":1', 'LiveSec999'),
+      # Round 7 #1: outer-quote cookie smuggling fails closed to EOL.
+      ('echo "Cook' + 'ie: "" sid=' + live_99 + '" ok"', live_99),
+      ('echo "Cook' + 'ie: "[REDACTED]" sid=' + live_99 + '"', live_99),
+      ('curl -H "Cook' + 'ie: "a=1" session=' + live_99 + '" https://example.com', live_99),
+      ("echo 'Cook" + "ie: '' sid=" + live_99 + "'", live_99),
+      ('note: "unclosed; Cook' + 'ie: "[REDACTED]" sid=' + live_99, live_99),
+      # Round 7 #2 sibling: prefixed x-Authorization unredacted JSON secret still redacted.
+      ('{"x-Auth' + 'orization": "Basic ' + b64_20 + '", "ok": 1}', b64_20),
+      # Round 7 #3: form-feed (\f) rejected as JSON line terminator under strict_ws=True.
+      ('{"cook' + 'ie": "[REDACTED]"\fsid=' + live_99 + '}', live_99),
+      ('{"cook' + 'ie": "[REDACTED]", \fsid=' + live_99 + '}', live_99),
+      ('{"cook' + 'ie": "[REDACTED]"}\fsid=' + live_99, live_99),
+      ('{"Auth' + 'orization": null\f' + live_99 + '}', live_99),
+      # Round 7 #4: quoted benign/multi-word Authorization= follow-up redacts trailing creds.
+      ('Auth' + 'orization="null" Basic ' + b64_20, b64_20),
+      ('Auth' + 'orization="foo bar" Basic ' + b64_20, b64_20),
+      ('msg="Auth' + 'orization="null" Basic ' + b64_20 + '"', b64_20),
+      # Round 7 #7 smuggling: trailing bare [REDACTED] in array followed by secret.
+      ('["pa' + 'ssword=[REDACTED]","a",[REDACTED]]' + live_tok, live_tok),
+      ('["pa' + 'ssword=[REDACTED]","a",[REDACTED],' + live_tok + ']', live_tok),
   )
   for sample, leak in leaks:
     red = run_redact(name, mod, sample)
@@ -152,6 +172,19 @@ for name, mod in mods:
       '["pa' + 'ssword=[REDACTED]","a","b"]',
       '["pa' + 'ssword=[REDACTED]","a", "b"]',
       '{"log": "{\\"cook' + 'ie\\": \\"[REDACTED]\\"}", "ok": 1}',
+      # Round 7 #2: prefixed *_cookie and x-Authorization JSON redact_obj idempotency.
+      '{"session_cook' + 'ie": "[REDACTED]", "ok": 1}',
+      '{"auth_cook' + 'ie": "[REDACTED]"}',
+      '{"x-cook' + 'ie": "[REDACTED]", "ok": 1}',
+      '{"log": "{\\"session_cook' + 'ie\\": \\"[REDACTED]\\"}"}',
+      '{"x-Auth' + 'orization": "[REDACTED]", "ok": 1}',
+      # Round 7 #6: raw escaped JSON next-keys without same-line outer quote.
+      '{\\"cook' + 'ie\\":\\"[REDACTED]\\",\\"ok\\":1}',
+      "{\\'cook" + "ie\\':\\'[REDACTED]\\',\\'ok\\':1}",
+      '{\\"Auth' + 'orization\\":\\"[REDACTED]\\",\\"ok\\":1}',
+      # Round 7 #7: compact array with trailing bare [REDACTED] element.
+      '["pa' + 'ssword=[REDACTED]","a",[REDACTED]]',
+      '["pa' + 'ssword=[REDACTED]","a",[REDACTED],"b"]',
   ):
     red = run_redact(name, mod, clean)
     assert red == clean, f"{name}: clean/idempotent altered: {clean!r} -> {red!r}"
@@ -160,9 +193,21 @@ for name, mod in mods:
     if hits is not None:
       assert hits == [], f"{name}: clean/idempotent flagged {hits}: {clean!r}"
 
-  # #6c: glued Authorization= redacts glued value while preserving benign following kv/flag args.
+  # #6c & Round 7 #4: glued/quoted Authorization= redacts value while preserving benign following kv/flag args.
   assert run_redact(name, mod, 'Auth' + 'orization="Basic"x Accept=application/json') == '[REDACTED] Accept=application/json'
   assert run_redact(name, mod, 'Auth' + 'orization="Basic"x -H "Accept: text/plain"') == '[REDACTED] -H "Accept: text/plain"'
+  assert run_redact(name, mod, 'Auth' + 'orization="null" Accept=application/json') == '[REDACTED] Accept=application/json'
+  assert run_redact(name, mod, 'Auth' + 'orization="foo bar" -H "Accept: text/plain"') == '[REDACTED] -H "Accept: text/plain"'
+
+  # Round 7 #2: redact_obj -> json.dumps -> redact_text / find_secret_matches roundtrip on prefixed *_cookie keys.
+  import json as _json
+  for k_pref in ("session_cook" + "ie", "auth_cook" + "ie", "x-Auth" + "orization"):
+    obj = {k_pref: "sid=" + live_99, "ok": 1}
+    red_obj = mod.redact_value(obj) if name == "wf_redact" else mod.redact_obj(obj, mod.BUILTIN_REDACT_PATTERNS if hasattr(mod, "BUILTIN_REDACT_PATTERNS") else mod.BUILTIN_SECRET_PATTERNS)
+    dumped = _json.dumps(red_obj)
+    assert run_redact(name, mod, dumped) == dumped, f"{name}: redact_obj roundtrip altered {dumped!r}"
+    if run_matches(name, mod, dumped) is not None:
+      assert run_matches(name, mod, dumped) == [], f"{name}: redact_obj roundtrip flagged {dumped!r}"
 
   # #12: _is_field_sep wrapper folded away.
   assert not hasattr(mod, "_is_field_sep"), f"{name}: _is_field_sep wrapper should be removed"
@@ -174,6 +219,8 @@ for name, mod in mods:
       ("r6_2b_boundary_4commas_2000", ('"au' + 'th":"abcd "efgh,,,,') * 2000),
       ("r6_2c_auth_eq_followup_2000", ('Auth' + 'orization="[REDACTED]" bar ') * 2000),
       ("r6_7_arr_elem_chain_2000", "[" + ",".join(['"pa' + 'ssword=[REDACTED]"'] * 2000) + "]"),
+      ("r7_7_arr_red_chain_2000", '["pa' + 'ssword=[REDACTED]","a"' + ",[REDACTED]" * 2000 + "]"),
+      ("r7_4_auth_multiword_2000", ('Auth' + 'orization="foo bar" bar ') * 2000),
   )
   for label, adv in linear_probes:
     t0 = time.monotonic()

@@ -38,7 +38,7 @@ _FLAG_BOUNDARY = r"(?:(?<![A-Za-z0-9_-])|(?<=\\n)|(?<=\\r)|(?<=\\t))"
 _SCHEME_BOUNDARY = r"(?:(?<![A-Za-z0-9+.\-])|(?<=\\n)|(?<=\\r)|(?<=\\t))"
 _CRED_ASSIGN_RE = re.compile(r"(?i)" + _TOK_BOUNDARY + r"(?P<flag>--)?(?P<qopen>\\?[\"'])?(?P<key>" + _ASSIGN_KEY + r")(?P<qclose>\\?[\"'])?[ \t]*(?P<sep>[:=]|[ \t])[ \t]*")
 _AUTH_ASSIGN_RE = re.compile(r"(?i)" + _WORD_BOUNDARY + r"(?P<qopen>\\?[\"'])?(?P<key>auth" + r"orization)(?P<qclose>\\?[\"'])?[ \t]*(?P<sep>[:=])[ \t]*")
-_COOKIE_ASSIGN_RE = re.compile(r"(?i)(?P<qopen>\\?[\"'])?(?P<key>(?:set-)?cook" + r"ie)(?P<qclose>\\?[\"'])?[ \t]*:[ \t]*")
+_COOKIE_ASSIGN_RE = re.compile(r"(?i)(?:(?P<qopen>\\?[\"'])(?P<qkey>(?:set-)?cook" + r"ie)(?P=qopen)|(?P<key>(?:set-)?cook" + r"ie)(?!\\?[\"']))[ \t]*:[ \t]*")
 _AUTH_SCHEMES = frozenset({"bear" + "er", "basic", "tok" + "en", "digest", "ntlm", "oauth", "aws4-hmac-sha256"})
 _AUTH_SCHEME_RE = re.compile(r"^[A-Za-z0-9._\-]{1,64}\Z")
 _KV_AUTH_RE = re.compile(r"(?i)(?P<qopen>\\?[\"'])?(?P<key>_?au" + r"th|\.?dockerconfig" + r"json|creden" + r"tials?)(?P<qclose>\\?[\"'])?[ \t]*(?P<sep>[:=])[ \t]*")
@@ -310,7 +310,9 @@ def _is_clean_close_end(s: str, idx: int, in_dq: bool, in_sq: bool, allow_arr_el
     if strict_ws or in_arr_chain:
       while idx < n and s[idx] in (" ", "\t"):
         idx += 1
-      if not in_arr_chain and (idx >= n or s[idx] in ("\n", "\r", "\f")):
+      if in_arr_chain and idx < n and s[idx] == "]":
+        in_arr_chain, allow_arr_elem = False, False
+      elif not in_arr_chain and (idx >= n or s[idx] in ("\n", "\r")):
         return True
     elif idx >= n or s[idx] in _WS_CHARS:
       return True
@@ -319,11 +321,11 @@ def _is_clean_close_end(s: str, idx: int, in_dq: bool, in_sq: bool, allow_arr_el
     after_closer = False
     if not in_arr_chain and idx < n and s[idx] in (")", "]", "}"):
       idx, after_closer, allow_arr_elem, carry_closer = _skip_closers(s, idx), True, False, False
-      if idx >= n or s[idx] in _WS_CHARS or ((in_dq or in_sq) and s[idx:idx + 2] in ("\\n", "\\r", "\\t")):
+      if idx >= n or (s[idx] in (" ", "\t", "\n", "\r") if strict_ws else s[idx] in _WS_CHARS) or ((in_dq or in_sq) and s[idx:idx + 2] in ("\\n", "\\r", "\\t")):
         return True
       if (s[idx] == '"' and in_dq) or (s[idx] == "'" and in_sq):
         in_dq, in_sq, idx, allow_arr_elem = in_dq and s[idx] != '"', in_sq and s[idx] != "'", idx + 1, not strict_ws
-        if idx >= n or s[idx] in _WS_CHARS:
+        if idx >= n or (s[idx] in (" ", "\t", "\n", "\r") if strict_ws else s[idx] in _WS_CHARS):
           return True
         continue
     if not after_closer:
@@ -335,7 +337,7 @@ def _is_clean_close_end(s: str, idx: int, in_dq: bool, in_sq: bool, allow_arr_el
     if strict_ws or in_arr_chain:
       while j < n and s[j] in (" ", "\t"):
         j += 1
-      if not in_arr_chain and (j >= n or s[j] in ("\n", "\r", "\f") or ((in_dq or in_sq) and s[j:j + 2] in ("\\n", "\\r"))):
+      if not in_arr_chain and (j >= n or s[j] in ("\n", "\r") or ((in_dq or in_sq) and s[j:j + 2] in ("\\n", "\\r"))):
         return True
       if j >= n:
         return False
@@ -357,9 +359,13 @@ def _is_clean_close_end(s: str, idx: int, in_dq: bool, in_sq: bool, allow_arr_el
       if stepped:
         in_dq, in_sq, idx = in_dq and s[idx] != '"', in_sq and s[idx] != "'", idx + 1
         allow_arr_elem, carry_closer, in_arr_chain = not strict_ws, False, False
-        if idx >= n or s[idx] in _WS_CHARS:
+        if idx >= n or (s[idx] in (" ", "\t", "\n", "\r") if strict_ws else s[idx] in _WS_CHARS):
           return True
       else:
+        if in_arr_chain:
+          if arr_steps >= 16:
+            return False
+          arr_steps += 1
         carry_closer = after_closer and not in_container
         if not in_arr_chain:
           allow_arr_elem = allow_arr_elem and not after_closer and not in_container
@@ -368,7 +374,7 @@ def _is_clean_close_end(s: str, idx: int, in_dq: bool, in_sq: bool, allow_arr_el
       idx, allow_arr_elem, carry_closer = j, False, False
       continue
     limit = min(n, j + 64)
-    if s[j] in ('"', "'") or (not in_arr_chain and ((in_dq and s[j:j + 2] == '\\"') or (in_sq and s[j:j + 2] == "\\'"))):
+    if s[j] in ('"', "'") or (not in_arr_chain and ((strict_ws and s[j:j + 2] in ('\\"', "\\'")) or (in_dq and s[j:j + 2] == '\\"') or (in_sq and s[j:j + 2] == "\\'"))):
       esc = s[j] == "\\"
       q, k, closed = (s[j + 1], j + 2, False) if esc else (s[j], j + 1, False)
       while k < limit and s[k] not in ("\n", "\r"):
@@ -439,11 +445,9 @@ def _outer_quote_alt_end(s: str, orig_vs: int, orig_dq: bool, orig_sq: bool, mod
       return q_end if (quoted and quoted != "[REDACTED]") else -1
     if mode == "auth":
       if sep == "=":
-        qs = quoted.strip()
-        if _is_clean_auth_redacted(quoted) or (bool(_AUTH_SCHEME_RE.match(qs)) and qs.lower() not in _BENIGN_BARE_LITERALS):
-          f_end, _ = _scan_auth_eq_followup(s, q_end, quoted, c_dq, c_sq)
-          if f_end >= 0:
-            return f_end
+        f_end, _ = _scan_auth_eq_followup(s, q_end, quoted, c_dq, c_sq)
+        if f_end >= 0:
+          return f_end
       elif sep == ":" and not _is_auth_hdr_done(s, q_end, val_q, orig_dq, orig_sq):
         end = _scan_to_line_or_quote_end(s, orig_vs + 1, False, False)
         rest = s[orig_vs + 1:end].rstrip(" \t")
@@ -694,8 +698,8 @@ def _find_cookie_spans(s: str) -> list[tuple[int, int]]:
     if m is None:
       break
     qpos, in_dq, in_sq = _advance_quote_state(s, qpos, m.end(), in_dq, in_sq)
-    qopen, qclose, val_start = m.group("qopen"), m.group("qclose"), m.end()
-    is_qkey = bool(qopen and qopen == qclose)
+    qopen, val_start = m.group("qopen"), m.end()
+    is_qkey = bool(qopen)
     span_start = m.start("qopen") if is_qkey else m.start("key")
     if val_start >= n or s[val_start] in ("\n", "\r"):
       off = val_start + 1
@@ -705,6 +709,10 @@ def _find_cookie_spans(s: str) -> list[tuple[int, int]]:
       if _is_clean_close_end(s, val_start + 1, c_dq, c_sq, True):
         off = val_start + 1
         continue
+      end = _scan_to_line_or_quote_end(s, val_start + 1, False, False)
+      spans.append((span_start, end))
+      off = max(end, val_start + 1)
+      continue
     if is_qkey:
       quoted, q_end = _scan_quoted_value(s, val_start, in_dq, in_sq)
       if q_end >= 0 and quoted is not None:
@@ -774,7 +782,7 @@ def _find_auth_spans(s: str) -> list[tuple[int, int]]:
         continue
       alt_end = _outer_quote_alt_end(s, val_start, in_dq, in_sq, "auth", sep)
       val_start, in_dq, in_sq = val_start + 1, c_dq, c_sq
-    is_qkey = bool(qopen and qopen == qclose)
+    is_qkey = bool(qclose and (not qopen or qopen == qclose))
     quoted, q_end = _scan_quoted_value(s, val_start, in_dq, in_sq)
     if q_end >= 0 and quoted is not None:
       val_q = s[val_start:val_start + 2] if s[val_start] == "\\" else s[val_start]
@@ -793,8 +801,7 @@ def _find_auth_spans(s: str) -> list[tuple[int, int]]:
           off = end_pos
           continue
       elif _is_quoted_val_end(s, q_end, val_q, in_dq, in_sq):
-        qs = quoted.strip()
-        if sep == "=" and (_is_clean_auth_redacted(quoted) or (bool(_AUTH_SCHEME_RE.match(qs)) and qs.lower() not in _BENIGN_BARE_LITERALS)):
+        if sep == "=":
           f_end, eol = _scan_auth_eq_followup(s, q_end, quoted, in_dq, in_sq)
           if f_end >= 0:
             end_pos = max(f_end, alt_end)
