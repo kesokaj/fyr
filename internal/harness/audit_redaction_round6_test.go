@@ -142,6 +142,22 @@ for name, mod in mods:
       # Round 7 #7 smuggling: trailing bare [REDACTED] in array followed by secret.
       ('["pa' + 'ssword=[REDACTED]","a",[REDACTED]]' + live_tok, live_tok),
       ('["pa' + 'ssword=[REDACTED]","a",[REDACTED],' + live_tok + ']', live_tok),
+      # Round 8 #1: prefixed quoted JSON cookie keys (and nested stringified JSON + unmatched-qclose fallback).
+      ('{"session_cook' + 'ie": "sid=' + live_99 + '", "ok": 1}', live_99),
+      ('{"auth_cook' + 'ie": "sid=' + live_99 + '"}', live_99),
+      ('{"x-cook' + 'ie": "sid=' + live_99 + '", "ok": 1}', live_99),
+      ('{"log": "{\\"session_cook' + 'ie\\": \\"sid=' + live_99 + '\\"}"}', live_99),
+      ('{"foo/cook' + 'ie": "sid=' + live_99 + '"} curl -H "Cook' + 'ie: sid=' + live_99 + '"', live_99),
+      # Round 8 #2: prefixed & unmatched-qclose JSON Authorization followed by quoted header (idempotency + leak gate).
+      ('{"x-Auth' + 'orization": "Basic ' + b64_20 + '"} curl -H "Cook' + 'ie: [REDACTED]"', b64_20),
+      ('{"a-": "[REDACTED]", "x-Auth' + 'orization": "Basic ' + b64_20 + '"}', b64_20),
+      ('{"foo/Auth' + 'orization": "Basic ' + b64_20 + '"} curl -H "Cook' + 'ie: [REDACTED]"', b64_20),
+      # Round 8 #3: form-feed (\f) rejected after outer closing quote in _is_json_auth_val_end.
+      ('msg="{\\"Auth' + 'orization\\": \\"[REDACTED]\\""\f' + live_99, live_99),
+      ('msg="{\\"cook' + 'ie\\": \\"[REDACTED]\\""\fsid=' + live_99, live_99),
+      # Round 8 #4: underscore-prefixed JSON authorization keys (plain + nested escaped JSON).
+      ('{"x_auth' + 'orization": "Basic ' + b64_20 + '", "ok": 1}', b64_20),
+      ('{"log": "{\\"x_auth' + 'orization\\": \\"Basic ' + b64_20 + '\\"}"}', b64_20),
   )
   for sample, leak in leaks:
     red = run_redact(name, mod, sample)
@@ -183,8 +199,12 @@ for name, mod in mods:
       "{\\'cook" + "ie\\':\\'[REDACTED]\\',\\'ok\\':1}",
       '{\\"Auth' + 'orization\\":\\"[REDACTED]\\",\\"ok\\":1}',
       # Round 7 #7: compact array with trailing bare [REDACTED] element.
-      '["pa' + 'ssword=[REDACTED]","a",[REDACTED]]',
-      '["pa' + 'ssword=[REDACTED]","a",[REDACTED],"b"]',
+      ('["pa' + 'ssword=[REDACTED]","a",[REDACTED]]'),
+      ('["pa' + 'ssword=[REDACTED]","a",[REDACTED],"b"]'),
+      # Round 8 #1/#2/#4: underscore-prefixed & fallback-prefixed redacted JSON keys stay clean.
+      '{"x_auth' + 'orization": "[REDACTED]", "ok": 1}',
+      '{"foo/Auth' + 'orization": "[REDACTED]", "ok": 1}',
+      '{"foo/cook' + 'ie": "[REDACTED]", "ok": 1}',
   ):
     red = run_redact(name, mod, clean)
     assert red == clean, f"{name}: clean/idempotent altered: {clean!r} -> {red!r}"
@@ -201,7 +221,7 @@ for name, mod in mods:
 
   # Round 7 #2: redact_obj -> json.dumps -> redact_text / find_secret_matches roundtrip on prefixed *_cookie keys.
   import json as _json
-  for k_pref in ("session_cook" + "ie", "auth_cook" + "ie", "x-Auth" + "orization"):
+  for k_pref in ("session_cook" + "ie", "auth_cook" + "ie", "x-Auth" + "orization", "x_auth" + "orization"):
     obj = {k_pref: "sid=" + live_99, "ok": 1}
     red_obj = mod.redact_value(obj) if name == "wf_redact" else mod.redact_obj(obj, mod.BUILTIN_REDACT_PATTERNS if hasattr(mod, "BUILTIN_REDACT_PATTERNS") else mod.BUILTIN_SECRET_PATTERNS)
     dumped = _json.dumps(red_obj)
@@ -221,6 +241,8 @@ for name, mod in mods:
       ("r6_7_arr_elem_chain_2000", "[" + ",".join(['"pa' + 'ssword=[REDACTED]"'] * 2000) + "]"),
       ("r7_7_arr_red_chain_2000", '["pa' + 'ssword=[REDACTED]","a"' + ",[REDACTED]" * 2000 + "]"),
       ("r7_4_auth_multiword_2000", ('Auth' + 'orization="foo bar" bar ') * 2000),
+      ("r8_prefix_cookie_2000", ('"' + 'a_' * 10 + 'cook' + 'ie": "x" ') * 1000),
+      ("r8_prefix_auth_2000", ('"' + 'a_' * 10 + 'auth' + 'orization": "x" ') * 1000),
   )
   for label, adv in linear_probes:
     t0 = time.monotonic()

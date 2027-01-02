@@ -88,8 +88,8 @@ _WORD_BOUNDARY = r"(?:(?<![A-Za-z0-9_])|(?<=\\n)|(?<=\\r)|(?<=\\t))"
 _FLAG_BOUNDARY = r"(?:(?<![A-Za-z0-9_-])|(?<=\\n)|(?<=\\r)|(?<=\\t))"
 _SCHEME_BOUNDARY = r"(?:(?<![A-Za-z0-9+.\-])|(?<=\\n)|(?<=\\r)|(?<=\\t))"
 _CRED_ASSIGN_RE = re.compile(r"(?i)" + _TOK_BOUNDARY + r"(?P<flag>--)?(?P<qopen>\\?[\"'])?(?P<key>" + _ASSIGN_KEY + r")(?P<qclose>\\?[\"'])?[ \t]*(?P<sep>[:=]|[ \t])[ \t]*")
-_AUTH_ASSIGN_RE = re.compile(r"(?i)" + _WORD_BOUNDARY + r"(?P<qopen>\\?[\"'])?(?P<key>auth" + r"orization)(?P<qclose>\\?[\"'])?[ \t]*(?P<sep>[:=])[ \t]*")
-_COOKIE_ASSIGN_RE = re.compile(r"(?i)(?:(?P<qopen>\\?[\"'])(?P<qkey>(?:set-)?cook" + r"ie)(?P=qopen)|(?P<key>(?:set-)?cook" + r"ie)(?!\\?[\"']))[ \t]*:[ \t]*")
+_AUTH_ASSIGN_RE = re.compile(r"(?i)(?:(?P<qopen>\\?[\"'])(?P<qkey>(?:[A-Za-z0-9_.-]{0,63}[_.-])?auth" + r"orization)(?P=qopen)|" + _WORD_BOUNDARY + r"(?P<key>auth" + r"orization)(?P<qclose>\\?[\"'])?)[ \t]*(?P<sep>[:=])[ \t]*")
+_COOKIE_ASSIGN_RE = re.compile(r"(?i)(?:(?P<qopen>\\?[\"'])(?P<qkey>(?:[A-Za-z0-9_.-]{0,63}[_.-])?(?:set[_-]?)?cook" + r"ie)(?P=qopen)|(?P<key>(?:set-)?cook" + r"ie)(?P<qclose>\\?[\"'])?)[ \t]*:[ \t]*")
 _AUTH_SCHEMES = frozenset({"bear" + "er", "basic", "tok" + "en", "digest", "ntlm", "oauth", "aws4-hmac-sha256"})
 _AUTH_SCHEME_RE = re.compile(r"^[A-Za-z0-9._\-]{1,64}\Z")
 _KV_AUTH_RE = re.compile(r"(?i)(?P<qopen>\\?[\"'])?(?P<key>_?au" + r"th|\.?dockerconfig" + r"json|creden" + r"tials?)(?P<qclose>\\?[\"'])?[ \t]*(?P<sep>[:=])[ \t]*")
@@ -781,7 +781,7 @@ def _is_json_auth_val_end(s: str, pos: int, val_q: str, in_dq: bool, in_sq: bool
     return True
   if (val_q != '"' and s[pos] == '"' and in_dq) or (val_q != "'" and s[pos] == "'" and in_sq):
     c_dq, c_sq = (False if s[pos] == '"' else in_dq), (False if s[pos] == "'" else in_sq)
-    return pos + 1 >= n or s[pos + 1] in _WS_CHARS or _is_clean_close_end(s, pos + 1, c_dq, c_sq, True, True)
+    return pos + 1 >= n or s[pos + 1] in (" ", "\t", "\n", "\r") or _is_clean_close_end(s, pos + 1, c_dq, c_sq, True, True)
   return False
 
 
@@ -795,9 +795,9 @@ def _find_cookie_spans(s: str) -> list[tuple[int, int]]:
     if m is None:
       break
     qpos, in_dq, in_sq = _advance_quote_state(s, qpos, m.end(), in_dq, in_sq)
-    qopen, val_start = m.group("qopen"), m.end()
-    is_qkey = bool(qopen)
-    span_start = m.start("qopen") if is_qkey else m.start("key")
+    qopen, qclose, val_start = m.group("qopen"), m.group("qclose"), m.end()
+    is_qkey = bool(qopen or qclose)
+    span_start = m.start("qopen") if qopen else (m.end() if qclose else m.start("key"))
     if val_start >= n or s[val_start] in ("\n", "\r"):
       off = val_start + 1
       continue
@@ -814,7 +814,8 @@ def _find_cookie_spans(s: str) -> list[tuple[int, int]]:
       quoted, q_end = _scan_quoted_value(s, val_start, in_dq, in_sq)
       if q_end >= 0 and quoted is not None:
         val_q = s[val_start:val_start + 2] if s[val_start] == "\\" else s[val_start]
-        q_ok = (val_q == qopen) if qopen.startswith("\\") else (val_q in ('"', "'"))
+        key_q = qopen or qclose
+        q_ok = (val_q == key_q) if key_q.startswith("\\") else (val_q in ('"', "'"))
         if q_ok and _is_json_auth_val_end(s, q_end, val_q, in_dq, in_sq):
           if quoted not in ("", "[REDACTED]"):
             spans.append((span_start, q_end))
@@ -867,7 +868,7 @@ def _find_auth_spans(s: str) -> list[tuple[int, int]]:
     qpos, in_dq, in_sq = _advance_quote_state(s, qpos, m.end(), in_dq, in_sq)
     sep, val_start = m.group("sep"), m.end()
     qopen, qclose = m.group("qopen"), m.group("qclose")
-    span_start = m.start("qopen") if qopen and qopen == qclose else m.start("key")
+    span_start = m.start("qopen") if qopen else (m.end() if qclose else m.start("key"))
     if val_start >= n or s[val_start] in ("\n", "\r"):
       off = val_start + 1
       continue
@@ -879,7 +880,7 @@ def _find_auth_spans(s: str) -> list[tuple[int, int]]:
         continue
       alt_end = _outer_quote_alt_end(s, val_start, in_dq, in_sq, "auth", sep)
       val_start, in_dq, in_sq = val_start + 1, c_dq, c_sq
-    is_qkey = bool(qclose and (not qopen or qopen == qclose))
+    is_qkey = bool(qopen or qclose)
     quoted, q_end = _scan_quoted_value(s, val_start, in_dq, in_sq)
     if q_end >= 0 and quoted is not None:
       val_q = s[val_start:val_start + 2] if s[val_start] == "\\" else s[val_start]
