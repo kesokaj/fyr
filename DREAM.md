@@ -6,4 +6,5 @@
 ## Auto / Proposals
 
 <!-- fyr:auto-proposals:start -->
+- 2027-01-02 · [harness/procedure] Guard database/sql rows.Err() under timeouts and avoid unescaped SQLite LIKE on… (`PROPOSAL-2027-01-02-0009-dream-harness-guard-database-sql-rows-err-under`)
 <!-- fyr:auto-proposals:end -->
