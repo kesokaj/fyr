@@ -22,15 +22,16 @@ _scan_to_line_or_quote_end = _unbound_dep("_scan_to_line_or_quote_end")
 _trim_val_end = _unbound_dep("_trim_val_end")
 _is_clean_close_end = _unbound_dep("_is_clean_close_end")
 _is_quoted_val_end = _unbound_dep("_is_quoted_val_end")
+_outer_quote_alt_end = _unbound_dep("_outer_quote_alt_end")
 _scan_compound_end = _unbound_dep("_scan_compound_end")
 _find_auth_spans = _unbound_dep("_find_auth_spans")
 _find_kv_auth_spans = _unbound_dep("_find_kv_auth_spans")
 
 
-def _bind_deps(pem_mod, scan_mod):
+def _bind_deps(pem_mod, scan_mod, kv_mod):
     global _find_pem_spans, _is_json_metric_number, _scan_quoted_value, _advance_quote_state
     global _advance_cred_state, _scan_to_line_or_quote_end, _trim_val_end, _is_clean_close_end
-    global _is_quoted_val_end, _scan_compound_end, _find_auth_spans, _find_kv_auth_spans
+    global _is_quoted_val_end, _outer_quote_alt_end, _scan_compound_end, _find_auth_spans, _find_kv_auth_spans
     _find_pem_spans = pem_mod._find_pem_spans
     _is_json_metric_number = scan_mod._is_json_metric_number
     _scan_quoted_value = scan_mod._scan_quoted_value
@@ -40,9 +41,10 @@ def _bind_deps(pem_mod, scan_mod):
     _trim_val_end = scan_mod._trim_val_end
     _is_clean_close_end = scan_mod._is_clean_close_end
     _is_quoted_val_end = scan_mod._is_quoted_val_end
+    _outer_quote_alt_end = scan_mod._outer_quote_alt_end
     _scan_compound_end = scan_mod._scan_compound_end
     _find_auth_spans = scan_mod._find_auth_spans
-    _find_kv_auth_spans = scan_mod._find_kv_auth_spans
+    _find_kv_auth_spans = kv_mod._find_kv_auth_spans
 
 
 _FENCE = f"====={os.urandom(8).hex()}====="
@@ -90,27 +92,30 @@ _TOK_PATS = (
     r"S" + r"G\.[A-Za-z0-9_\-]{16,}\.[A-Za-z0-9_\-]{16,}\b", r"hv" + r"[sbr]\.[A-Za-z0-9_\-]{20,}\b",
     r"[A-Za-z0-9]{6,}\.at" + r"lasv1\.[A-Za-z0-9_=\-]{13,}", r"ey" + r"J[A-Za-z0-9_\-]{8,}\.(?:[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]*|[A-Za-z0-9_\-]*\.[A-Za-z0-9_\-]{8,})",
 )
-_CK_RED = r"\[REDACTED\](?=$|[ \t\r\n]|[,;](?![,;])|[\]}]+(?=$|[\s,]))"
-_CK_ITEM = r"(?:(?:\"[^\"\r\n]+\"|'[^'\r\n]+')[ \t]*:|" + _CK_RED + r")"
+_CK_RED = r"(?:,[ \t]*\[REDACTED\][ \t]*|[\]}]+[ \t]*,[ \t]*(?:\{[ \t]*\[REDACTED\]|\[(?:REDACTED\]|[ \t]*\[REDACTED\]))[ \t]*)*"
+_CK_ITEM = r"(?:(?:\"[^\"\r\n]+\"|'[^'\r\n]+')[ \t]*:)"
 _CK_JSON_PAT = (
-    r"(?:\"(?:set-)?cook" + r"ie\"|'(?:set-)?cook" + r"ie')[ \t]*:[ \t]*(?![ \t])(?!(?:\"(?:\[REDACTED\]|)\"|'(?:\[REDACTED\]|)'|null|\[REDACTED\])[ \t]*(?:"
-    + r"[\]}]+(?=$|\s|,[ \t]*(?:$|[\r\n]|" + _CK_ITEM + r"|\{[ \t]*(?:\}|" + _CK_ITEM + r")|\[[ \t]*(?:\]|" + _CK_RED + r"|\{[ \t]*(?:\}|" + _CK_ITEM + r"))))"
+    r"(?:\"(?:set-)?cook" + r"ie\"|'(?:set-)?cook" + r"ie')[ \t]*:[ \t]*(?![ \t])(?!(?:\"(?:\[REDACTED\]|)\"|'(?:\[REDACTED\]|)'|null|\[REDACTED\])[ \t]*"
+    + _CK_RED
+    + r"(?:[\]}]+(?=$|\s|[\"'](?=$|\s|[,;)\]}])|,[ \t]*(?:$|[\r\n]|" + _CK_ITEM + r"|\{[ \t]*(?:\}|" + _CK_ITEM + r")|\[[ \t]*(?:\]|\{[ \t]*(?:\}|" + _CK_ITEM + r"))))"
     + r"|,[ \t]*(?:$|[\r\n]|" + _CK_ITEM + r")|\r|\n|$))[^\r\n]+"
 )
-_CK_EDQ_END = r"\"(?=$|\s|[,;)\]}])"
-_CK_EDQ_RED = r"\[REDACTED\](?=$|[ \t\r\n]|[,;](?![,;])|[\]}]+(?=$|[\s,]|" + _CK_EDQ_END + r")|" + _CK_EDQ_END + r")"
-_CK_EDQ_ITEM = r"(?:\\\"[^\"\\\r\n]+\\\"[ \t]*:|" + _CK_EDQ_RED + r")"
+_CK_EDQ_END = r"(?:\"(?=$|\s|[,;)\]}])|\\[nrt])"
+_CK_EDQ_RED = _CK_RED
+_CK_EDQ_ITEM = r"(?:\\\"[^\"\\\r\n]+\\\"[ \t]*:)"
 _CK_EDQ_PAT = (
-    r"\\\"(?:set-)?cook" + r"ie\\\"[ \t]*:[ \t]*(?![ \t])(?!(?:\\\"(?:\[REDACTED\]|)\\\"|null|\[REDACTED\])[ \t]*(?:"
-    + r"[\]}]+(?=$|\s|" + _CK_EDQ_END + r"|,[ \t]*(?:$|[\r\n]|" + _CK_EDQ_ITEM + r"|\{[ \t]*(?:\}|" + _CK_EDQ_ITEM + r")|\[[ \t]*(?:\]|" + _CK_EDQ_RED + r"|\{[ \t]*(?:\}|" + _CK_EDQ_ITEM + r"))))"
+    r"\\\"(?:set-)?cook" + r"ie\\\"[ \t]*:[ \t]*(?![ \t])(?!(?:\\\"(?:\[REDACTED\]|)\\\"|null|\[REDACTED\])[ \t]*"
+    + _CK_EDQ_RED
+    + r"(?:[\]}]+(?=$|\s|" + _CK_EDQ_END + r"|,[ \t]*(?:$|[\r\n]|" + _CK_EDQ_ITEM + r"|\{[ \t]*(?:\}|" + _CK_EDQ_ITEM + r")|\[[ \t]*(?:\]|\{[ \t]*(?:\}|" + _CK_EDQ_ITEM + r"))))"
     + r"|,[ \t]*(?:$|[\r\n]|" + _CK_EDQ_ITEM + r")|" + _CK_EDQ_END + r"|\r|\n|$))(?:\\.|[^\"\\\r\n]|\"(?![\s,;)\]}]|$))+"
 )
-_CK_ESQ_END = r"'(?=$|\s|[,;)\]}])"
-_CK_ESQ_RED = r"\[REDACTED\](?=$|[ \t\r\n]|[,;](?![,;])|[\]}]+(?=$|[\s,]|" + _CK_ESQ_END + r")|" + _CK_ESQ_END + r")"
-_CK_ESQ_ITEM = r"(?:\\'[^'\\\r\n]+\\'[ \t]*:|" + _CK_ESQ_RED + r")"
+_CK_ESQ_END = r"(?:'(?=$|\s|[,;)\]}])|\\[nrt])"
+_CK_ESQ_RED = _CK_RED
+_CK_ESQ_ITEM = r"(?:\\'[^'\\\r\n]+\\'[ \t]*:)"
 _CK_ESQ_PAT = (
-    r"\\'(?:set-)?cook" + r"ie\\'[ \t]*:[ \t]*(?![ \t])(?!(?:\\'(?:\[REDACTED\]|)\\'|null|\[REDACTED\])[ \t]*(?:"
-    + r"[\]}]+(?=$|\s|" + _CK_ESQ_END + r"|,[ \t]*(?:$|[\r\n]|" + _CK_ESQ_ITEM + r"|\{[ \t]*(?:\}|" + _CK_ESQ_ITEM + r")|\[[ \t]*(?:\]|" + _CK_ESQ_RED + r"|\{[ \t]*(?:\}|" + _CK_ESQ_ITEM + r"))))"
+    r"\\'(?:set-)?cook" + r"ie\\'[ \t]*:[ \t]*(?![ \t])(?!(?:\\'(?:\[REDACTED\]|)\\'|null|\[REDACTED\])[ \t]*"
+    + _CK_ESQ_RED
+    + r"(?:[\]}]+(?=$|\s|" + _CK_ESQ_END + r"|,[ \t]*(?:$|[\r\n]|" + _CK_ESQ_ITEM + r"|\{[ \t]*(?:\}|" + _CK_ESQ_ITEM + r")|\[[ \t]*(?:\]|\{[ \t]*(?:\}|" + _CK_ESQ_ITEM + r"))))"
     + r"|,[ \t]*(?:$|[\r\n]|" + _CK_ESQ_ITEM + r")|" + _CK_ESQ_END + r"|\r|\n|$))(?:\\.|[^'\\\r\n]|'(?![\s,;)\]}]|$))+"
 )
 _COOKIE_RE = re.compile(
@@ -173,37 +178,43 @@ def _eval_cred_assign_match(s, m, in_dq=False, in_sq=False, p_depth=0, b_depth=0
     if flag and key.endswith(("-file", "_file")):
         return None, sep_end
     span_start = m.start("flag") if flag else (m.start("qopen") if qopen and qopen == qclose else (m.start("qkey") if m.group("qkey") else m.start("key")))
-    val_start = m.end()
+    val_start, alt_end = m.end(), -1
+    if val_start < len(s) and ((s[val_start] == '"' and in_dq) or (s[val_start] == "'" and in_sq)):
+        c_dq, c_sq = False if s[val_start] == '"' else in_dq, False if s[val_start] == "'" else in_sq
+        if _is_clean_close_end(s, val_start + 1, c_dq, c_sq, True):
+            return None, sep_end
+        alt_end = _outer_quote_alt_end(s, val_start, in_dq, in_sq)
+        val_start, in_dq, in_sq = val_start + 1, c_dq, c_sq
     quoted, q_end = _scan_quoted_value(s, val_start, in_dq, in_sq)
     if q_end >= 0 and quoted is not None:
         val_q = s[val_start:val_start + 2] if s[val_start] == "\\" else s[val_start]
         if _is_quoted_val_end(s, q_end, val_q, in_dq, in_sq):
             if not quoted or quoted == "[REDACTED]":
-                return None, sep_end
+                return ((span_start, alt_end), alt_end) if alt_end > 0 else (None, sep_end)
             if qopen and qopen == qclose and sep == ":" and not flag and (key in _PROSE_COMPOUND_KEYS or _is_benign_numeric_token_count(key, quoted, strip_delim=False)):
-                return None, sep_end
-            return (span_start, q_end), q_end
+                return ((span_start, alt_end), alt_end) if alt_end > 0 else (None, sep_end)
+            end_pos = max(q_end, alt_end)
+            return (span_start, end_pos), end_pos
         c_dq, c_sq = in_dq and val_q != '"', in_sq and val_q != "'"
-        trim_end = _trim_val_end(s, q_end, _scan_compound_end(s, q_end, c_dq, c_sq, True), c_dq, c_sq)
+        trim_end = max(_trim_val_end(s, q_end, _scan_compound_end(s, q_end, c_dq, c_sq, True), c_dq, c_sq), alt_end)
         return (span_start, trim_end), trim_end
     if val_start < len(s) and (s[val_start] in ('"', "'") or s[val_start:val_start + 2] in ('\\"', "\\'")):
-        if (s[val_start] == '"' and in_dq) or (s[val_start] == "'" and in_sq):
-            if _is_clean_close_end(s, val_start + 1, False if s[val_start] == '"' else in_dq, False if s[val_start] == "'" else in_sq):
-                return None, sep_end
-        else:
-            step = 2 if s[val_start] == "\\" else 1
-            end = _scan_to_line_or_quote_end(s, val_start + step, in_dq, in_sq)
-            inner = s[val_start + step:end].strip()
-            if not inner or inner == "[REDACTED]":
-                return None, sep_end
-            if qopen and qopen == qclose and sep == ":" and not flag and (key in _PROSE_COMPOUND_KEYS or _is_benign_numeric_token_count(key, inner, strip_delim=False)):
-                return None, sep_end
-            return (span_start, end), end
+        step = 2 if s[val_start] == "\\" else 1
+        end = _scan_to_line_or_quote_end(s, val_start + step, in_dq, in_sq)
+        inner = s[val_start + step:end].strip()
+        if not inner or inner == "[REDACTED]":
+            return ((span_start, alt_end), alt_end) if alt_end > 0 else (None, sep_end)
+        if qopen and qopen == qclose and sep == ":" and not flag and (key in _PROSE_COMPOUND_KEYS or _is_benign_numeric_token_count(key, inner, strip_delim=False)):
+            return ((span_start, alt_end), alt_end) if alt_end > 0 else (None, sep_end)
+        end_pos = max(end, alt_end)
+        return (span_start, end_pos), end_pos
     if sep == ":" and not flag and key in _PROSE_COMPOUND_KEYS:
-        return None, sep_end
+        return ((span_start, alt_end), alt_end) if alt_end > 0 else (None, sep_end)
     allow_metric = not flag and _is_numeric_token_metric_key(key)
     end = _scan_compound_end(s, val_start, in_dq, in_sq, False, True, allow_metric)
     bare_end = _trim_val_end(s, val_start, end, in_dq, in_sq)
+    if alt_end > bare_end:
+        return (span_start, alt_end), alt_end
     v = s[val_start:bare_end]
     if not v or v == "[REDACTED]" or v.lower() in _BENIGN_BARE_LITERALS or (flag and not sep and v.startswith("-") and not any(c in v for c in ('"', "'", " ", "\t"))):
         return None, sep_end
@@ -261,7 +272,7 @@ def _scan_bearer_followup(s, cur_end, in_dq, in_sq):
         ws = cur_end
         while ws < n and s[ws] in (" ", "\t"):
             ws += 1
-        closing_outer = ws < n and ((s[ws] == '"' and in_dq) or (s[ws] == "'" and in_sq)) and _is_clean_close_end(s, ws + 1, False if s[ws] == '"' else in_dq, False if s[ws] == "'" else in_sq)
+        closing_outer = ws < n and ((s[ws] == '"' and in_dq) or (s[ws] == "'" and in_sq)) and _is_clean_close_end(s, ws + 1, False if s[ws] == '"' else in_dq, False if s[ws] == "'" else in_sq, True)
         if not (ws > cur_end and ws < n and s[ws] not in ("\n", "\r") and not closing_outer):
             return False, cur_end
         if s[ws] in ('"', "'") or s[ws:ws + 2] in ('\\"', "\\'"):
@@ -298,20 +309,15 @@ def _find_bearer_spans(s):
         if val_start >= n or s[val_start] in ("\n", "\r"):
             off = val_start + 1
             continue
-        if s[val_start] in ('"', "'") or s[val_start:val_start + 2] in ('\\"', "\\'"):
-            if (s[val_start] == '"' and in_dq) or (s[val_start] == "'" and in_sq):
-                c_dq, c_sq = False if s[val_start] == '"' else in_dq, False if s[val_start] == "'" else in_sq
-                if _is_clean_close_end(s, val_start + 1, c_dq, c_sq):
-                    off = val_start + 1
-                    continue
-                bare_end = _trim_val_end(s, val_start + 1, _scan_compound_end(s, val_start + 1, c_dq, c_sq, False), c_dq, c_sq)
-                tok = s[val_start + 1:bare_end]
-                if _BEARER_TOK_RE.match(tok) or _BEARER_TOK_RE.match(tok.strip("\"'")) or (tok.startswith("[REDACTED]") and tok != "[REDACTED]") or (len(tok) >= 12 and ('"' in tok or "'" in tok)):
-                    spans.append((span_start, bare_end))
-                    off = bare_end
-                else:
-                    off = val_start + 1
+        alt_end = -1
+        if (s[val_start] == '"' and in_dq) or (s[val_start] == "'" and in_sq):
+            c_dq, c_sq = False if s[val_start] == '"' else in_dq, False if s[val_start] == "'" else in_sq
+            if _is_clean_close_end(s, val_start + 1, c_dq, c_sq, True):
+                off = val_start + 1
                 continue
+            alt_end = _outer_quote_alt_end(s, val_start, in_dq, in_sq)
+            val_start, in_dq, in_sq = val_start + 1, c_dq, c_sq
+        if s[val_start] in ('"', "'") or s[val_start:val_start + 2] in ('\\"', "\\'"):
             quoted, q_end = _scan_quoted_value(s, val_start, in_dq, in_sq)
             if q_end >= 0 and quoted is not None:
                 val_q = s[val_start:val_start + 2] if s[val_start] == "\\" else s[val_start]
@@ -324,17 +330,19 @@ def _find_bearer_spans(s):
                     qs = quoted.strip()
                     if (not qs or qs == "[REDACTED]") and not prose_stop:
                         hit, end_pos = _scan_bearer_followup(s, q_end, in_dq, in_sq)
-                        if hit:
+                        if hit or alt_end > 0:
+                            end_pos = max(end_pos if hit else 0, alt_end)
                             spans.append((span_start, end_pos))
                         off = end_pos
                         continue
-                    if qs and qs != "[REDACTED]":
-                        spans.append((span_start, q_end))
-                    off = q_end
+                    end_pos = max(q_end, alt_end)
+                    if (qs and qs != "[REDACTED]") or alt_end > 0:
+                        spans.append((span_start, end_pos))
+                    off = end_pos
                     continue
                 c_dq, c_sq = in_dq and val_q != '"', in_sq and val_q != "'"
-                trim_end = _trim_val_end(s, q_end, _scan_compound_end(s, q_end, c_dq, c_sq, True), c_dq, c_sq)
-                while s[val_start:trim_end].lower().endswith("bear" + "er"):
+                trim_end = max(_trim_val_end(s, q_end, _scan_compound_end(s, q_end, c_dq, c_sq, True), c_dq, c_sq), alt_end)
+                while trim_end - val_start >= 6 and s[trim_end - 6:trim_end].lower() == "bear" + "er":
                     hit, end_pos = _scan_bearer_followup(s, trim_end, c_dq, c_sq)
                     if not hit or end_pos <= trim_end:
                         break
@@ -345,14 +353,24 @@ def _find_bearer_spans(s):
             step = 2 if s[val_start] == "\\" else 1
             end = _scan_to_line_or_quote_end(s, val_start + step, in_dq, in_sq)
             inner = s[val_start + step:end].strip()
-            if inner and inner != "[REDACTED]":
-                spans.append((span_start, end))
-                off = end
+            if (inner and inner != "[REDACTED]") or alt_end > 0:
+                end_pos = max(end, alt_end)
+                spans.append((span_start, end_pos))
+                off = end_pos
             else:
                 off = val_start + 1
             continue
         end = _scan_compound_end(s, val_start, in_dq, in_sq, False)
         bare_end = _trim_val_end(s, val_start, end, in_dq, in_sq)
+        if alt_end > bare_end:
+            while alt_end - val_start >= 6 and s[alt_end - 6:alt_end].lower() == "bear" + "er":
+                hit, end_pos = _scan_bearer_followup(s, alt_end, in_dq, in_sq)
+                if not hit or end_pos <= alt_end:
+                    break
+                alt_end = end_pos
+            spans.append((span_start, alt_end))
+            off = alt_end
+            continue
         prose_end = bare_end - 1 if (bare_end > val_start and s[bare_end - 1] in ("`", ".", "!", "?") and (bare_end == end or s[bare_end] in (",", ";", ")", "]", "}", '"', "'"))) else bare_end
         v = s[val_start:prose_end]
         if v == "[REDACTED]":
@@ -365,7 +383,7 @@ def _find_bearer_spans(s):
             off = end
             continue
         if (v.startswith("[REDACTED]") and v != "[REDACTED]") or _BEARER_TOK_RE.match(v) or (len(v) >= 12 and ('"' in v or "'" in v)):
-            while s[val_start:bare_end].lower().endswith("bear" + "er"):
+            while bare_end - val_start >= 6 and s[bare_end - 6:bare_end].lower() == "bear" + "er":
                 hit, end_pos = _scan_bearer_followup(s, bare_end, in_dq, in_sq)
                 if not hit or end_pos <= bare_end:
                     break

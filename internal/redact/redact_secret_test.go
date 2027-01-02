@@ -72,6 +72,14 @@ func TestRedactEmptyQuoteSuffixSmuggling(t *testing.T) {
 		{"escaped_squote_outside_sq_pass", j("pa", `ssword=\'a SyntheticSecret99\'`), "SyntheticSecret99"},
 		{"chained_flag_password_token", j("cmd --pa", "ssword --tok", "en SyntheticLiveSecret99"), "SyntheticLiveSecret99"},
 		{"post_rejected_prose_assign", j("must-pa", "ss:pa", "ssword=SyntheticLiveSecret99"), "SyntheticLiveSecret99"},
+		// Round 5 #1a: multi-[REDACTED] chain terminators must be validated to the end.
+		{"redacted_chain2_glued_tail", j("pa", `ssword="",[REDACTED],[REDACTED]SyntheticSecret99`), "SyntheticSecret99"},
+		{"redacted_chain2_double_comma", j("pa", `ssword="",[REDACTED],[REDACTED],,SyntheticSecret99`), "SyntheticSecret99"},
+		{"redacted_chain2_close_brace_tail", j("pa", `ssword="",[REDACTED],[REDACTED]}SyntheticSecret99`), "SyntheticSecret99"},
+		{"redacted_chain2_bare_tail", j("pa", `ssword="",[REDACTED],[REDACTED],SyntheticSecret99`), "SyntheticSecret99"},
+		{"redacted_chain2_outer_quote_tail", j(`msg="pa`, `ssword="",[REDACTED],[REDACTED]"SyntheticSecret99`), "SyntheticSecret99"},
+		{"redacted_array_chain3_glued_tail", j(`[{"pa`, `ssword":"",[REDACTED]},{[REDACTED]},{[REDACTED]},[REDACTED]SyntheticSecret99]`), "SyntheticSecret99"},
+		{"redacted_array_chain3_brace_tail", j(`[{"pa`, `ssword":"",[REDACTED]},{[REDACTED]},{[REDACTED]},{[REDACTED]}SyntheticSecret99]`), "SyntheticSecret99"},
 	}
 	for _, tc := range leaks {
 		t.Run(tc.name, func(t *testing.T) {
@@ -111,6 +119,10 @@ func TestRedactEmptyQuoteSuffixSmuggling(t *testing.T) {
 		{"json_compact_empty_quote_redacted_sibling", j(`{"pa`, `ssword":"",[REDACTED]}`)},
 		{"escaped_squote_empty_pass", j(`msg='{\'pa`, `ssword\': \'\', \'ok\': 1}'`)},
 		{"json_in_json_five_backslash_then_empty_pass", j(`{"msg": "{\"note\":\"C:\\\\\",\"pa`, `ssword\":\"\"}"}`)},
+		// Round 5 #1b & #13: >=2 and >=3-item compact JSON arrays and multi-[REDACTED] chains stay preserved.
+		{"json_compact_array_redacted_2item", j(`[{"pa`, `ssword":"",[REDACTED]},{"ok":1}]`)},
+		{"json_compact_array_redacted_3item", j(`[{"pa`, `ssword":"",[REDACTED]},{[REDACTED]},{[REDACTED]},{"ok":1}]`)},
+		{"empty_quote_redacted_chain3_clean", j("pa", `ssword="",[REDACTED],[REDACTED],[REDACTED]`)},
 	}
 	for _, tc := range benign {
 		t.Run(tc.name, func(t *testing.T) {
@@ -132,6 +144,7 @@ func TestRedactSecretScanCursorLinearTime(t *testing.T) {
 		{"repeated_parenthesized_short_pass", strings.Repeat(j("(pa", "ssword=abc) "), longLineRepeatCount)},
 		{"repeated_enclosed_empty_quotes", strings.Repeat(j(`cmd="cli --pa`, `ssword ''" `), longLineRepeatCount)},
 		{"repeated_escaped_json_and_empty_quotes", strings.Repeat(j(`{\"k\":\"v\"} pa`, `ssword="" `), longLineRepeatCount)},
+		{"repeated_redacted_chain_clean", j("pa", `ssword=""`) + strings.Repeat(",[REDACTED]", longLineRepeatCount)},
 	}
 	start := time.Now()
 	for _, tc := range cases {

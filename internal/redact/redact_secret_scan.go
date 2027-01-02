@@ -63,104 +63,105 @@ func isFieldSepBareKey(s string, j int) bool {
 	return nxt != '=' && nxt != '"' && nxt != '\'' && !isQuotedValueTerminator(nxt)
 }
 
-func isFieldSepRedactedClose(s string, end int, inDQ, inSQ bool) bool {
-	k := skipClosingDelims(s, end)
-	if isOuterQuoteAt(s, k, inDQ, inSQ) {
-		return isCleanCloseEnd(s, k+1, inDQ && s[k] != '"', inSQ && s[k] != '\'')
-	}
-	return k >= len(s) || isASCIIWhite(s[k])
-}
-
-func isFieldSepRedacted(s string, j int, inDQ, inSQ bool) bool {
-	if !strings.HasPrefix(s[j:], "[REDACTED]") {
-		return false
-	}
-	end, n := j+len("[REDACTED]"), len(s)
-	if end >= n || isASCIIWhite(s[end]) {
-		return true
-	}
-	if isClosingDelim(s[end]) {
-		return isFieldSepRedactedClose(s, end, inDQ, inSQ)
-	}
-	if s[end] == ',' || s[end] == ';' {
-		if end+1 >= n || s[end+1] == ',' || s[end+1] == ';' {
-			return false
-		}
-		return strings.HasPrefix(s[end+1:], "[REDACTED]") || isFieldSepNonRedacted(s, end, inDQ, inSQ)
-	}
-	return isOuterQuoteAt(s, end, inDQ, inSQ) && isCleanCloseEnd(s, end+1, inDQ && s[end] != '"', inSQ && s[end] != '\'')
-}
-
 func isEscapedFieldQuoteAt(s string, j int, inDQ, inSQ bool) bool {
 	return j+1 < len(s) && s[j] == '\\' && ((inDQ && s[j+1] == '"') || (inSQ && s[j+1] == '\''))
 }
 
-func isFieldSepNonRedacted(s string, i int, inDQ, inSQ bool) bool {
-	j, n := i+1, len(s)
-	if j >= n || isASCIIWhite(s[j]) {
-		return true
+func stepOuterQuoteAt(s string, idx int, inDQ, inSQ bool) (int, bool, bool, bool) {
+	if !isOuterQuoteAt(s, idx, inDQ, inSQ) {
+		return idx, inDQ, inSQ, false
 	}
+	return idx + 1, inDQ && s[idx] != '"', inSQ && s[idx] != '\'', true
+}
+
+func stepContainerOpen(s string, j int) (int, bool) {
+	n := len(s)
+	if j >= n || (s[j] != '{' && s[j] != '[') {
+		return j, false
+	}
+	if s[j] == '[' && j+1 < n && s[j+1] == '{' {
+		j += 2
+	} else {
+		j++
+	}
+	for j < n && (s[j] == ' ' || s[j] == '\t') {
+		j++
+	}
+	return j, true
+}
+
+func isFieldSepToken(s string, j int, inDQ, inSQ, inContainer bool) bool {
 	ch := s[j]
-	if isClosingDelim(ch) {
-		k := skipClosingDelims(s, j)
-		if isOuterQuoteAt(s, k, inDQ, inSQ) {
-			k++
-		}
-		return k >= n || isASCIIWhite(s[k])
-	}
 	if ch == '"' || ch == '\'' || isEscapedFieldQuoteAt(s, j, inDQ, inSQ) {
 		return isFieldSepQuotedKey(s, j, inDQ, inSQ)
 	}
-	if (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || ch == '_' {
+	if !inContainer && ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || ch == '_') {
 		return isFieldSepBareKey(s, j)
 	}
 	return false
 }
 
-func isFieldSep(s string, i int, inDQ, inSQ bool) bool {
-	j := i + 1
-	if j < len(s) && s[j] == '[' && isFieldSepRedacted(s, j, inDQ, inSQ) {
-		return true
+func stepSepChain(s string, sepIdx int, inDQ, inSQ, afterCloser bool) (int, bool, bool, bool, bool) {
+	j, n := sepIdx+1, len(s)
+	if j >= n || isASCIIWhite(s[j]) {
+		return j, inDQ, inSQ, true, true
 	}
-	return isFieldSepNonRedacted(s, i, inDQ, inSQ)
+	if s[j] == ',' || s[j] == ';' {
+		return j, inDQ, inSQ, true, false
+	}
+	inContainer := false
+	if afterCloser {
+		j, inContainer = stepContainerOpen(s, j)
+		if j >= n || s[j] == '\n' || s[j] == '\r' {
+			return j, inDQ, inSQ, true, true
+		}
+	}
+	if strings.HasPrefix(s[j:], "[REDACTED]") {
+		idx, dq, sq, _ := stepOuterQuoteAt(s, j+len("[REDACTED]"), inDQ, inSQ)
+		return idx, dq, sq, false, false
+	}
+	if isClosingDelim(s[j]) {
+		return j, inDQ, inSQ, false, false
+	}
+	return j, inDQ, inSQ, true, isFieldSepToken(s, j, inDQ, inSQ, inContainer)
 }
 
-func isContainerFollowSep(s string, k int, inDQ, inSQ bool) bool {
-	if isFieldSep(s, k, inDQ, inSQ) {
-		return true
+func stepCloserPrefix(s string, idx int, inDQ, inSQ bool) (int, bool, bool, bool, bool, bool) {
+	if !isClosingDelim(s[idx]) {
+		return idx, inDQ, inSQ, false, false, false
 	}
-	n := len(s)
-	if k+1 >= n {
-		return false
+	idx = skipClosingDelims(s, idx)
+	if idx >= len(s) || isASCIIWhite(s[idx]) {
+		return idx, inDQ, inSQ, true, true, true
 	}
-	if s[k+1] == '{' {
-		return isFieldSep(s, k+1, inDQ, inSQ)
-	}
-	if s[k+1] != '[' {
-		return false
-	}
-	return isFieldSep(s, k+1, inDQ, inSQ) || (k+2 < n && s[k+2] == '{' && isFieldSep(s, k+2, inDQ, inSQ))
+	var stepped bool
+	idx, inDQ, inSQ, stepped = stepOuterQuoteAt(s, idx, inDQ, inSQ)
+	return idx, inDQ, inSQ, true, false, stepped
 }
 
 func isCleanCloseEnd(s string, idx int, inDQ, inSQ bool) bool {
 	n := len(s)
-	if idx >= n || isASCIIWhite(s[idx]) {
-		return true
+	for {
+		if idx >= n || isASCIIWhite(s[idx]) {
+			return true
+		}
+		var afterCloser, done, stepped bool
+		idx, inDQ, inSQ, afterCloser, done, stepped = stepCloserPrefix(s, idx, inDQ, inSQ)
+		if done {
+			return true
+		}
+		if stepped {
+			continue
+		}
+		if s[idx] != ',' && s[idx] != ';' {
+			return false
+		}
+		var ok bool
+		idx, inDQ, inSQ, done, ok = stepSepChain(s, idx, inDQ, inSQ, afterCloser)
+		if done {
+			return ok
+		}
 	}
-	if s[idx] == ',' || s[idx] == ';' {
-		return isFieldSep(s, idx, inDQ, inSQ)
-	}
-	if !isClosingDelim(s[idx]) {
-		return false
-	}
-	k := skipClosingDelims(s, idx)
-	if isOuterQuoteAt(s, k, inDQ, inSQ) {
-		return isCleanCloseEnd(s, k+1, inDQ && s[k] != '"', inSQ && s[k] != '\'')
-	}
-	if k >= n || isASCIIWhite(s[k]) {
-		return true
-	}
-	return (s[k] == ',' || s[k] == ';') && isContainerFollowSep(s, k, inDQ, inSQ)
 }
 
 func isQuoteToggle(s string, i int, open bool) bool {
